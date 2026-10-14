@@ -254,7 +254,9 @@ impl PlaybackControl {
             self.wake.notify_all();
         }
         for slot in [&self.process, &self.encoder] {
-            if let Ok(mut process) = slot.lock() {
+            // The stop flag is durable; workers observe it before spawning and
+            // while supervising a child. Never block the GUI on their slots.
+            if let Ok(mut process) = slot.try_lock() {
                 if let Some(child) = process.as_mut() {
                     let _ = child.kill();
                 }
@@ -3959,6 +3961,25 @@ mod playback_tests {
         assert!(control.stop.load(Ordering::Relaxed));
         assert!(!control.wait_until_playing());
         assert!(!control.wait_for_frame(&mut Instant::now()));
+    }
+
+    #[test]
+    fn stop_does_not_wait_for_decoder_or_encoder_slots() {
+        let control = Arc::new(PlaybackControl::default());
+        let decoder = control.process.lock().unwrap();
+        let encoder = control.encoder.lock().unwrap();
+        let (done_sender, done_receiver) = mpsc::sync_channel(1);
+        let stopping = Arc::clone(&control);
+        let stopper = thread::spawn(move || {
+            stopping.stop();
+            done_sender.send(()).unwrap();
+        });
+        let stopped_while_slots_locked = done_receiver.recv_timeout(Duration::from_secs(2));
+        drop(decoder);
+        drop(encoder);
+        stopper.join().unwrap();
+        assert!(stopped_while_slots_locked.is_ok());
+        assert!(control.stop.load(Ordering::Relaxed));
     }
 
     const TEST_SIZE: ProxySize = ProxySize {
