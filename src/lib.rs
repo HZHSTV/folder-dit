@@ -8,11 +8,14 @@ use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
 pub mod file_ops;
+pub mod idle_proxy;
 pub mod media_identity;
 pub mod media_tree;
 pub mod preferences;
 pub mod project_storage;
 pub mod proxy;
+pub mod proxy_encoder;
+pub mod system_idle;
 pub mod tagging;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

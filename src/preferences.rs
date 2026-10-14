@@ -36,11 +36,21 @@ pub enum FileView {
     List,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProxyPreferences {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub directory: Option<PathBuf>,
+    pub idle_render: bool,
+}
+
+impl Default for ProxyPreferences {
+    fn default() -> Self {
+        Self {
+            directory: None,
+            idle_render: true,
+        }
+    }
 }
 
 impl ProjectConfig {
@@ -338,6 +348,7 @@ mod tests {
         let fixture = Fixture::new();
         let config = ProjectConfig::load(&fixture.0).unwrap();
         assert!(config.autoplay);
+        assert!(config.proxy.idle_render);
         assert_eq!(config.version, 1);
         assert_eq!(config.file_view, FileView::Tree);
         assert_eq!(config.resolved_proxy_directory(&fixture.0), None);
@@ -353,6 +364,7 @@ mod tests {
             file_view: FileView::List,
             proxy: ProxyPreferences {
                 directory: Some(PathBuf::from(".folder-dit-proxies")),
+                idle_render: false,
             },
             ..ProjectConfig::default()
         };
@@ -362,6 +374,7 @@ mod tests {
         let serialized: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(fixture.path()).unwrap()).unwrap();
         assert_eq!(serialized["file_view"], "list");
+        assert_eq!(serialized["proxy"]["idle_render"], false);
         assert_eq!(
             loaded.resolved_proxy_directory(&fixture.0),
             Some(fixture.0.join(".folder-dit-proxies"))
@@ -369,6 +382,7 @@ mod tests {
         let absolute = fixture.0.join("External SSD").join("代理 缓存");
         assert!(absolute.is_absolute());
         config.file_view = FileView::Tree;
+        config.proxy.idle_render = true;
         config.proxy.directory = Some(absolute.clone());
         config.save(&fixture.0).unwrap();
         let loaded = ProjectConfig::load(&fixture.0).unwrap();
@@ -405,6 +419,8 @@ mod tests {
             r#"{"file_view":"Tree"}"#,
             r#"{"file_view":null}"#,
             r#"{"proxy":{"path":"cache"}}"#,
+            r#"{"proxy":{"idle_render":"false"}}"#,
+            r#"{"proxy":{"idle_render":null}}"#,
             r#"{"proxy":[]}"#,
             r#"{"proxy":{"directory":""}}"#,
             r#"{"proxy":{"directory":"   "}}"#,
@@ -556,6 +572,7 @@ mod tests {
         let config = ProjectConfig {
             proxy: ProxyPreferences {
                 directory: Some(custom.clone()),
+                ..ProxyPreferences::default()
             },
             ..ProjectConfig::default()
         };
