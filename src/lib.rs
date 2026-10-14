@@ -11,6 +11,7 @@ pub mod file_ops;
 pub mod media_identity;
 pub mod preferences;
 pub mod project_storage;
+pub mod proxy;
 pub mod tagging;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

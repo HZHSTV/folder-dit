@@ -112,6 +112,8 @@ fn rule(name: &str, tree: TagTree) -> TagRule {
 
 struct ActiveSession {
     playback: Arc<PlaybackControl>,
+    preview: Arc<PlaybackControl>,
+    cache: Arc<ProxyCache>,
     texture: egui::TextureId,
     selected: Option<usize>,
     source: PathBuf,
@@ -122,19 +124,24 @@ struct ActiveSession {
 }
 
 impl ActiveSession {
-    fn install(app: &mut FolderApp, _fixture: &Fixture) -> Self {
+    fn install(app: &mut FolderApp, fixture: &Fixture) -> Self {
         let source = app.items[app.selected.unwrap()].absolute_path.clone();
         let playback = Arc::new(PlaybackControl::default());
+        let preview = Arc::new(PlaybackControl::default());
+        let cache = Arc::new(ProxyCache::new(fixture.root.join("proxies")));
         let (sender, receiver) = mpsc::sync_channel(2);
         app.playback = Some(PlaybackState {
             control: Arc::clone(&playback),
             receiver,
         });
+        app.preview_control = Some(Arc::clone(&preview));
+        app.proxy_cache = Some(Arc::clone(&cache));
         app.is_playing = true;
         app.preview_path = Some(source.clone());
         app.preview_seconds = 1.25;
         app.loaded_preview_seconds = Some(1.25);
         app.preview_request = Some((source.clone(), 1250));
+        app.preview_generation = 42;
         let selected_at = Instant::now();
         let preview_change_at = Instant::now();
         app.selected_at = Some(selected_at);
@@ -154,6 +161,8 @@ impl ActiveSession {
         app.pending_probes.insert(source.clone());
         Self {
             playback,
+            preview,
+            cache,
             texture: texture_id,
             selected: app.selected,
             source,
@@ -170,11 +179,18 @@ impl ActiveSession {
             &app.playback.as_ref().unwrap().control,
             &self.playback
         ));
+        assert!(Arc::ptr_eq(
+            app.preview_control.as_ref().unwrap(),
+            &self.preview
+        ));
+        assert!(Arc::ptr_eq(app.proxy_cache.as_ref().unwrap(), &self.cache));
         assert!(!self.playback.stop.load(Ordering::Relaxed));
+        assert!(!self.preview.stop.load(Ordering::Relaxed));
         assert_eq!(app.preview_path.as_ref(), Some(&self.source));
         assert_eq!(app.preview_seconds, 1.25);
         assert_eq!(app.loaded_preview_seconds, Some(1.25));
         assert_eq!(app.preview_request, Some((self.source.clone(), 1250)));
+        assert_eq!(app.preview_generation, 42);
         assert_eq!(app.selected_at, Some(self.selected_at));
         assert_eq!(app.preview_change_at, Some(self.preview_change_at));
         assert_eq!(app.preview_texture.as_ref().unwrap().id(), self.texture);

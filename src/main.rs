@@ -2,11 +2,13 @@
 mod label_tests;
 #[cfg(test)]
 mod project_tests;
+
 use eframe::egui;
 use folder::media_identity::{
     ScannedMediaIdentity, reconcile_media_identities, scan_media_identities,
 };
 use folder::preferences::ProjectConfig;
+use folder::proxy::{CHUNK_SECONDS, PROXY_FPS, ProxyCache, ProxyChunk, ProxySize};
 use folder::tagging::{TagRule, TagStore, TagTree, validate_shortcut};
 use folder::{AppConfig, MediaScanner, ProjectRegistry, ScanOptions};
 use std::collections::HashSet;
@@ -97,6 +99,12 @@ struct FolderApp {
     preview_seconds: f64,
     loaded_preview_seconds: Option<f64>,
     playback: Option<PlaybackState>,
+    preview_control: Option<Arc<PlaybackControl>>,
+    preferences: ProjectConfig,
+    autoplay_pending: bool,
+    proxy_cache: Option<Arc<ProxyCache>>,
+    show_proxy_location: bool,
+    config_error: Option<String>,
     playback_texture: Option<egui::TextureHandle>,
     is_playing: bool,
     worker_sender: Sender<WorkerResult>,
@@ -106,6 +114,7 @@ struct FolderApp {
     pending_thumbnails: HashSet<PathBuf>,
     failed_thumbnails: HashSet<PathBuf>,
     preview_request: Option<(PathBuf, u64)>,
+    preview_generation: u64,
     preview_change_at: Option<Instant>,
     selected_at: Option<Instant>,
     preview_available_width: f32,
@@ -138,7 +147,7 @@ enum WorkerResult {
     ),
     Probe(PathBuf, Result<folder::MediaMetadata, folder::ProbeError>),
     ImageValidation(PathBuf, Result<(), String>),
-    Preview(PathBuf, u64, Result<egui::ColorImage, String>),
+    Preview(u64, PathBuf, u64, Result<egui::ColorImage, String>),
     Thumbnail(PathBuf, Result<egui::ColorImage, String>),
 }
 
@@ -153,6 +162,7 @@ struct PlaybackControl {
     paused: Mutex<bool>,
     wake: Condvar,
     process: Mutex<Option<std::process::Child>>,
+    encoder: Mutex<Option<std::process::Child>>,
     audio: Mutex<Option<std::process::Child>>,
 }
 
@@ -161,6 +171,7 @@ impl PlaybackControl {
         if let Ok(mut paused) = self.paused.lock() {
             *paused = true;
         }
+        self.wake.notify_all();
         self.stop_audio();
     }
 
@@ -174,9 +185,11 @@ impl PlaybackControl {
     fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
         self.wake.notify_all();
-        if let Ok(mut process) = self.process.lock() {
-            if let Some(child) = process.as_mut() {
-                let _ = child.kill();
+        for slot in [&self.process, &self.encoder] {
+            if let Ok(mut process) = slot.lock() {
+                if let Some(child) = process.as_mut() {
+                    let _ = child.kill();
+                }
             }
         }
         self.stop_audio();
@@ -211,33 +224,6 @@ struct PlaybackFrame {
     size: ProxySize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ProxySize {
-    width: usize,
-    height: usize,
-}
-
-impl ProxySize {
-    fn for_preview_width(width: f32) -> Self {
-        if width >= 1100.0 {
-            Self {
-                width: 1280,
-                height: 720,
-            }
-        } else if width >= 700.0 {
-            Self {
-                width: 854,
-                height: 480,
-            }
-        } else {
-            Self {
-                width: 640,
-                height: 360,
-            }
-        }
-    }
-}
-
 enum PlaybackEvent {
     Frame(PlaybackFrame),
     Error(String),
@@ -263,6 +249,12 @@ impl Default for FolderApp {
             preview_seconds: 0.0,
             loaded_preview_seconds: None,
             playback: None,
+            preview_control: None,
+            preferences: ProjectConfig::default(),
+            autoplay_pending: false,
+            proxy_cache: None,
+            show_proxy_location: false,
+            config_error: None,
             playback_texture: None,
             is_playing: false,
             worker_sender,
@@ -272,6 +264,7 @@ impl Default for FolderApp {
             pending_thumbnails: HashSet::new(),
             failed_thumbnails: HashSet::new(),
             preview_request: None,
+            preview_generation: 0,
             preview_change_at: None,
             selected_at: None,
             preview_available_width: 800.0,
@@ -1074,7 +1067,7 @@ impl eframe::App for FolderApp {
         self.update_preview(context);
 
         egui::TopBottomPanel::top("toolbar").show(context, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.heading("Folder DIT");
                 ui.separator();
                 if ui.button("选择项目文件夹").clicked() {
@@ -1115,10 +1108,42 @@ impl eframe::App for FolderApp {
                         self.project_root.is_some() && self.tag_path.is_some(),
                         egui::Button::new("导出 SQLite"),
                     )
-                    .on_hover_text("导出标签、快捷键、素材标记和显示名称映射")
+                    .on_hover_text("导出标签、快捷键、素材标记和文件名与显示名称的映射")
                     .clicked()
                 {
                     self.export_tag_database();
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(
+                        self.project_root.is_some() && self.config_error.is_none(),
+                        egui::Checkbox::new(&mut self.preferences.autoplay, "自动播放视频"),
+                    )
+                    .on_hover_text(
+                        "选择视频后自动播放；关闭后显示静态预览，点击播放开始。设置会保存在本机。",
+                    )
+                    .changed()
+                {
+                    self.autoplay_pending = false;
+                    if !self.preferences.autoplay && self.is_playing {
+                        if let Some(playback) = &self.playback {
+                            playback.control.pause();
+                            while playback.receiver.try_recv().is_ok() {}
+                        }
+                        self.is_playing = false;
+                    }
+                    if let Some(root) = &self.project_root {
+                        if let Err(error) = self.preferences.save(root) {
+                            self.message = format!("播放设置保存失败：{error}");
+                        }
+                    }
+                }
+                if ui
+                    .add_enabled(self.project_root.is_some(), egui::Button::new("代理位置"))
+                    .clicked()
+                {
+                    self.stop_playback();
+                    self.show_proxy_location = true;
                 }
                 ui.separator();
                 ui.label("项目：");
@@ -1154,8 +1179,9 @@ impl eframe::App for FolderApp {
                     if ui
                         .add_enabled(
                             self.project_root.is_some() && self.selected.is_some(),
-                            egui::Button::new("生成显示名称 (R)"),
+                            egui::Button::new("生成名称 (R)"),
                         )
+                        .on_hover_text("生成显示名称并保存到 SQLite，原文件名不变")
                         .clicked()
                     {
                         self.rename_selected();
@@ -1176,9 +1202,11 @@ impl eframe::App for FolderApp {
                                 && self.tag_path.is_some()
                                 && !self.scanning
                                 && !probe_in_progress,
-                            egui::Button::new("批量生成显示名称"),
+                            egui::Button::new("批量生成名称"),
                         )
-                        .on_hover_text("按当前标记生成显示名称；原文件名不变")
+                        .on_hover_text(
+                            "按当前标记生成所有已分类素材的显示名称，仅保存到 SQLite，原文件名不变",
+                        )
                         .clicked()
                     {
                         self.rename_all(context);
@@ -1262,131 +1290,7 @@ impl eframe::App for FolderApp {
                 } else {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         for (index, name) in visible_items {
-                            let item = &self.items[index];
-                            let display_name = self
-                                .tags
-                                .display_label(&item.relative_path)
-                                .unwrap_or(&name)
-                                .to_owned();
-                            let thumbnail_path = item.absolute_path.clone();
-                            let thumbnail_type = item.media_type;
-                            let fully_marked = self
-                                .tags
-                                .marks
-                                .get(&item.relative_path)
-                                .is_some_and(|mark| !mark.category.is_empty());
-                            let media_label = format!(
-                                "{}  {}{}",
-                                status_icon(item.status),
-                                media_type_label(item.media_type),
-                                if fully_marked { "  • 已标记" } else { "" }
-                            );
-                            let selected = self.selected == Some(index);
-                            let abnormal = item.status != folder::MediaStatus::Ready
-                                || item.probe_error.is_some()
-                                || (selected && self.preview_error.is_some());
-                            let marked_video =
-                                item.media_type == folder::MediaType::Video && fully_marked;
-                            let color_frame = egui::Frame::none()
-                                .inner_margin(egui::Margin::same(0.0))
-                                .fill(if abnormal {
-                                    egui::Color32::from_rgb(255, 224, 224)
-                                } else {
-                                    egui::Color32::TRANSPARENT
-                                })
-                                .stroke(if abnormal {
-                                    egui::Stroke::new(
-                                        1.0_f32,
-                                        egui::Color32::from_rgb(238, 150, 150),
-                                    )
-                                } else if marked_video {
-                                    egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(55, 175, 90))
-                                } else {
-                                    egui::Stroke::NONE
-                                });
-                            let mut thumbnail_clicked = false;
-                            let response = color_frame
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let thumb_size = egui::vec2(112.0, 63.0);
-                                        if let Some(texture) = self.thumbnails.get(&thumbnail_path)
-                                        {
-                                            thumbnail_clicked = ui
-                                                .add(
-                                                    egui::Image::new(texture)
-                                                        .fit_to_exact_size(thumb_size)
-                                                        .sense(egui::Sense::click()),
-                                                )
-                                                .clicked();
-                                        } else {
-                                            let (rect, response) = ui.allocate_exact_size(
-                                                thumb_size,
-                                                egui::Sense::click(),
-                                            );
-                                            let fill =
-                                                if self.failed_thumbnails.contains(&thumbnail_path)
-                                                {
-                                                    egui::Color32::from_gray(52)
-                                                } else {
-                                                    egui::Color32::from_gray(38)
-                                                };
-                                            ui.painter().rect_filled(rect, 2.0, fill);
-                                            ui.painter().text(
-                                                rect.center(),
-                                                egui::Align2::CENTER_CENTER,
-                                                if self.failed_thumbnails.contains(&thumbnail_path)
-                                                {
-                                                    "无预览"
-                                                } else {
-                                                    "生成中"
-                                                },
-                                                egui::FontId::proportional(11.0),
-                                                egui::Color32::LIGHT_GRAY,
-                                            );
-                                            thumbnail_clicked = response.clicked();
-                                        }
-                                        ui.add_space(6.0);
-                                        ui.vertical(|ui| {
-                                            ui.label(media_label);
-                                            ui.add_sized(
-                                                [ui.available_width(), 40.0],
-                                                egui::Button::new(display_name.clone())
-                                                    .selected(selected)
-                                                    .truncate()
-                                                    .frame(false),
-                                            )
-                                            .on_hover_text(format!(
-                                                "显示名称：{display_name}\n磁盘文件：{name}"
-                                            ))
-                                        })
-                                        .inner
-                                    })
-                                    .inner
-                                })
-                                .inner;
-                            if response.rect.intersects(ui.clip_rect())
-                                && !self.thumbnails.contains_key(&thumbnail_path)
-                                && !self.pending_thumbnails.contains(&thumbnail_path)
-                                && !self.failed_thumbnails.contains(&thumbnail_path)
-                                && self.pending_thumbnails.insert(thumbnail_path.clone())
-                            {
-                                let sender = self.worker_sender.clone();
-                                let context = context.clone();
-                                thread::spawn(move || {
-                                    let result = load_thumbnail(&thumbnail_path, thumbnail_type);
-                                    let _ = sender
-                                        .send(WorkerResult::Thumbnail(thumbnail_path, result));
-                                    context.request_repaint();
-                                });
-                            }
-                            if selected && self.scroll_to_selected {
-                                ui.scroll_to_rect(response.rect, Some(egui::Align::Center));
-                                self.scroll_to_selected = false;
-                            }
-                            if response.clicked() || thumbnail_clicked {
-                                self.selected = Some(index);
-                                context.request_repaint();
-                            }
+                            self.show_media_row(ui, context, index, name);
                         }
                     });
                 }
@@ -1440,7 +1344,11 @@ impl eframe::App for FolderApp {
                                     if self.is_playing {
                                         "正在启动播放…"
                                     } else {
-                                        "正在加载预览…"
+                                        if self.proxy_cache.is_none() {
+                                            "请先选择代理缓存位置"
+                                        } else {
+                                            "正在加载预览…"
+                                        }
                                     }
                                 } else {
                                     "当前素材暂无可用预览"
@@ -1484,9 +1392,8 @@ impl eframe::App for FolderApp {
                                         if response.changed() {
                                             self.loaded_preview_seconds = None;
                                             self.preview_change_at = Some(Instant::now());
-                                            if self.playback.is_some() {
-                                                self.stop_playback();
-                                            }
+                                            self.stop_playback();
+                                            self.autoplay_pending = false;
                                             self.playback_texture = None;
                                             context
                                                 .request_repaint_after(Duration::from_millis(150));
@@ -1505,7 +1412,7 @@ impl eframe::App for FolderApp {
                                         self.toggle_playback(&item, context);
                                     }
                                     ui.label(format!(
-                                        "代理 {}p · 24 fps",
+                                        "分段代理 {}p · 24 fps",
                                         ProxySize::for_preview_width(self.preview_available_width)
                                             .height
                                     ));
@@ -1605,6 +1512,7 @@ impl eframe::App for FolderApp {
                                         egui::TextEdit::singleline(&mut self.manual_date_input)
                                             .hint_text("YYYYMMDD"),
                                     );
+                                    self.text_input_focused |= response.has_focus();
                                     if response.changed() {
                                         let value = self.manual_date_input.trim().to_string();
                                         let mut next = self.tags.clone();
@@ -1684,11 +1592,275 @@ impl eframe::App for FolderApp {
         });
         self.show_tag_rules(context);
         self.show_organize_plan(context);
+        self.proxy_location_dialog(context);
     }
 }
 
 impl FolderApp {
+    fn show_media_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        context: &egui::Context,
+        index: usize,
+        name: String,
+    ) {
+        let item = &self.items[index];
+        let full_path = item.relative_path.display().to_string();
+        let display_label = self
+            .tags
+            .display_label(&item.relative_path)
+            .map(str::to_owned);
+        let display_name = display_label.as_deref().unwrap_or(&name);
+        let hover_text = display_label.as_ref().map_or_else(
+            || full_path.clone(),
+            |label| format!("显示名称：{label}\n磁盘文件：{full_path}"),
+        );
+        let thumbnail_path = item.absolute_path.clone();
+        let thumbnail_type = item.media_type;
+        let fully_marked = self
+            .tags
+            .marks
+            .get(&item.relative_path)
+            .is_some_and(|mark| !mark.category.is_empty());
+        let media_label = format!(
+            "{}  {}{}",
+            status_icon(item.status),
+            media_type_label(item.media_type),
+            if fully_marked { "  • 已标记" } else { "" }
+        );
+        let selected = self.selected == Some(index);
+        let abnormal = item.status != folder::MediaStatus::Ready
+            || item.probe_error.is_some()
+            || (selected && self.preview_error.is_some());
+        let marked_video = item.media_type == folder::MediaType::Video && fully_marked;
+        let color_frame = egui::Frame::none()
+            .inner_margin(egui::Margin::same(0.0))
+            .fill(if abnormal {
+                egui::Color32::from_rgb(255, 224, 224)
+            } else {
+                egui::Color32::TRANSPARENT
+            })
+            .stroke(if abnormal {
+                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(238, 150, 150))
+            } else if marked_video {
+                egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(55, 175, 90))
+            } else {
+                egui::Stroke::NONE
+            });
+        let mut thumbnail_clicked = false;
+        let response = color_frame
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let thumb_size = egui::vec2(112.0, 63.0);
+                    let thumbnail_response =
+                        if let Some(texture) = self.thumbnails.get(&thumbnail_path) {
+                            ui.add(
+                                egui::Image::new(texture)
+                                    .fit_to_exact_size(thumb_size)
+                                    .sense(egui::Sense::click()),
+                            )
+                        } else {
+                            let (rect, response) =
+                                ui.allocate_exact_size(thumb_size, egui::Sense::click());
+                            let fill = if self.failed_thumbnails.contains(&thumbnail_path) {
+                                egui::Color32::from_gray(52)
+                            } else {
+                                egui::Color32::from_gray(38)
+                            };
+                            ui.painter().rect_filled(rect, 2.0, fill);
+                            ui.painter().text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                if self.failed_thumbnails.contains(&thumbnail_path) {
+                                    "无预览"
+                                } else {
+                                    "生成中"
+                                },
+                                egui::FontId::proportional(11.0),
+                                egui::Color32::LIGHT_GRAY,
+                            );
+                            response
+                        };
+                    thumbnail_clicked = thumbnail_response.clicked();
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.label(media_label);
+                        let response = ui
+                            .add_sized(
+                                [
+                                    ui.available_width(),
+                                    if display_label.is_some() { 24.0 } else { 40.0 },
+                                ],
+                                egui::Button::new(display_name)
+                                    .selected(selected)
+                                    .truncate()
+                                    .frame(false),
+                            )
+                            .on_hover_text(hover_text);
+                        if display_label.is_some() {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("源文件：{name}"))
+                                        .small()
+                                        .weak(),
+                                )
+                                .truncate(),
+                            );
+                        }
+                        response
+                    })
+                    .inner
+                })
+                .inner
+            })
+            .inner;
+        if response.rect.intersects(ui.clip_rect())
+            && !self.thumbnails.contains_key(&thumbnail_path)
+            && !self.pending_thumbnails.contains(&thumbnail_path)
+            && !self.failed_thumbnails.contains(&thumbnail_path)
+            && self.pending_thumbnails.insert(thumbnail_path.clone())
+        {
+            let sender = self.worker_sender.clone();
+            let context = context.clone();
+            thread::spawn(move || {
+                let result = load_thumbnail(&thumbnail_path, thumbnail_type);
+                let _ = sender.send(WorkerResult::Thumbnail(thumbnail_path, result));
+                context.request_repaint();
+            });
+        }
+        if selected && self.scroll_to_selected {
+            ui.scroll_to_rect(response.rect, Some(egui::Align::Center));
+            self.scroll_to_selected = false;
+        }
+        if response.clicked() || thumbnail_clicked {
+            self.selected = Some(index);
+            context.request_repaint();
+        }
+    }
+
+    fn load_project_config(&mut self) {
+        self.stop_playback();
+        self.proxy_cache = None;
+        self.show_proxy_location = true;
+        self.config_error = None;
+        let Some(root) = &self.project_root else {
+            return;
+        };
+        match ProjectConfig::migrate_legacy(root) {
+            Ok(config) => {
+                self.proxy_cache = config
+                    .resolved_proxy_directory(root)
+                    .map(|directory| Arc::new(ProxyCache::new(directory)));
+                self.preferences = config;
+                self.show_proxy_location = self.proxy_cache.is_none();
+            }
+            Err(error) => {
+                self.preferences = ProjectConfig::default();
+                self.message = format!("项目设置读取失败：{error}");
+                self.config_error = Some(error);
+            }
+        }
+    }
+
+    fn set_proxy_location(&mut self, base: PathBuf) {
+        let Some(root) = self.project_root.clone() else {
+            return;
+        };
+        if self.config_error.is_some() {
+            return;
+        }
+        let result = (|| -> Result<(), String> {
+            let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
+            let canonical_base = base.canonicalize().map_err(|error| error.to_string())?;
+            let directory = if canonical_base == canonical_root {
+                canonical_root.join(".dit-folder/proxies")
+            } else {
+                canonical_base.join(".folder-dit-proxies")
+            };
+            std::fs::create_dir_all(&directory)
+                .map_err(|error| format!("无法创建代理目录：{error}"))?;
+            let mut config = self.preferences.clone();
+            config.proxy.directory = Some(if canonical_base == canonical_root {
+                PathBuf::from(".dit-folder/proxies")
+            } else {
+                directory.clone()
+            });
+            config.save(&root)?;
+            self.stop_playback();
+            self.preferences = config;
+            self.proxy_cache = Some(Arc::new(ProxyCache::new(directory)));
+            self.show_proxy_location = false;
+            self.loaded_preview_seconds = None;
+            self.autoplay_pending = self.preferences.autoplay
+                && self
+                    .selected
+                    .and_then(|index| self.items.get(index))
+                    .is_some_and(|item| item.media_type == folder::MediaType::Video);
+            self.message = "代理位置已保存到 .dit-folder/config.json".into();
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.message = error;
+        }
+    }
+
+    fn proxy_location_dialog(&mut self, context: &egui::Context) {
+        if !self.show_proxy_location {
+            return;
+        }
+        let Some(root) = self.project_root.clone() else {
+            return;
+        };
+        let mut choice = None;
+        let mut reload = false;
+        let mut open = true;
+        egui::Window::new("代理缓存位置")
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(context, |ui| {
+                if let Some(error) = &self.config_error {
+                    ui.colored_label(
+                        egui::Color32::LIGHT_RED,
+                        format!("项目 config.json 无法读取：{error}"),
+                    );
+                    ui.label("请修复配置文件后重新读取，原文件不会被覆盖。");
+                    reload = ui.button("重新读取配置").clicked();
+                    return;
+                }
+                ui.label("此项目的预览代理保存在什么位置？");
+                ui.label("仅按需生成短片段；设置保存在项目内的 .dit-folder/config.json。");
+                if let Some(directory) = self.preferences.resolved_proxy_directory(&root) {
+                    ui.label(format!("当前：{}", directory.display()));
+                }
+                ui.add_space(8.0);
+                if ui
+                    .button("项目文件夹内")
+                    .on_hover_text(root.join(".dit-folder/proxies").display().to_string())
+                    .clicked()
+                {
+                    choice = Some(root.clone());
+                }
+                if ui.button("选择其他位置…").clicked() {
+                    choice = rfd::FileDialog::new()
+                        .set_title("选择代理缓存的存储位置")
+                        .pick_folder();
+                }
+                ui.label("项目内缓存放在 .dit-folder/proxies；外部位置使用 .folder-dit-proxies 子文件夹。");
+                ui.label("更换位置不会移动或删除旧缓存。");
+            });
+        if reload {
+            self.load_project_config();
+        } else if let Some(base) = choice {
+            self.set_proxy_location(base);
+        } else if !open {
+            self.show_proxy_location = false;
+            self.loaded_preview_seconds = None;
+        }
+    }
+
     fn toggle_playback(&mut self, item: &folder::MediaItem, context: &egui::Context) {
+        self.autoplay_pending = false;
         if self.is_playing {
             if let Some(playback) = &self.playback {
                 playback.control.pause();
@@ -1707,14 +1879,6 @@ impl FolderApp {
             );
         }
         context.request_repaint();
-    }
-
-    fn load_project_config(&mut self) {
-        if let Some(root) = &self.project_root {
-            if let Err(error) = ProjectConfig::migrate_legacy(root) {
-                self.message = format!("项目设置读取失败：{error}");
-            }
-        }
     }
 
     fn choose_project_folder(&mut self, context: &egui::Context) {
@@ -1773,7 +1937,12 @@ impl FolderApp {
     }
 
     fn handle_keyboard(&mut self, context: &egui::Context) {
-        if self.text_input_focused || self.show_rules || context.wants_keyboard_input() {
+        if self.text_input_focused
+            || self.show_rules
+            || self.show_proxy_location
+            || self.show_organize_plan
+            || context.wants_keyboard_input()
+        {
             return;
         }
         let shortcuts: Vec<String> = context.input(|input| {
@@ -1836,12 +2005,12 @@ impl FolderApp {
         if !next && !previous {
             return;
         }
-        let visible: Vec<usize> = self
+        let matching = self
             .items
             .iter()
             .enumerate()
-            .filter_map(|(index, item)| self.item_matches_search(item).then_some(index))
-            .collect();
+            .filter(|(_, item)| self.item_matches_search(item));
+        let visible: Vec<usize> = matching.map(|(index, _)| index).collect();
         if visible.is_empty() {
             return;
         }
@@ -2000,9 +2169,12 @@ impl FolderApp {
                         }
                     }
                 }
-                WorkerResult::Preview(path, position, result) => {
-                    if self.preview_request.as_ref() == Some(&(path.clone(), position)) {
+                WorkerResult::Preview(generation, path, position, result) => {
+                    if generation == self.preview_generation
+                        && self.preview_request.as_ref() == Some(&(path.clone(), position))
+                    {
                         self.preview_request = None;
+                        self.preview_control = None;
                         let current_position = (self.preview_seconds * 1000.0) as u64;
                         if !self.is_playing
                             && self.preview_path.as_ref() == Some(&path)
@@ -2056,13 +2228,30 @@ impl FolderApp {
             self.preview_seconds = 0.0;
             self.loaded_preview_seconds = None;
             self.selected_at = Some(Instant::now());
-            if item.media_type == folder::MediaType::Video {
-                self.start_playback(
-                    path.clone(),
-                    item.metadata.as_ref().is_none_or(|data| data.has_audio),
-                    context,
-                );
-            }
+            self.autoplay_pending =
+                item.media_type == folder::MediaType::Video && self.preferences.autoplay;
+        }
+        if item.media_type == folder::MediaType::Video
+            && (self.proxy_cache.is_none() || self.show_proxy_location)
+        {
+            return;
+        }
+        // Avoid starting encoders for selections the user only passes through.
+        if item.media_type == folder::MediaType::Video
+            && self
+                .selected_at
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(200))
+        {
+            context.request_repaint_after(Duration::from_millis(200));
+            return;
+        }
+        if self.autoplay_pending && item.media_type == folder::MediaType::Video {
+            self.autoplay_pending = false;
+            self.start_playback(
+                path.clone(),
+                item.metadata.as_ref().is_none_or(|data| data.has_audio),
+                context,
+            );
         }
         if item.media_type == folder::MediaType::Video
             && item.metadata.is_none()
@@ -2110,18 +2299,40 @@ impl FolderApp {
         {
             return;
         }
+        if let Some(control) = self.preview_control.take() {
+            control.stop();
+        }
+        let cache = self.proxy_cache.clone();
+        let proxy_size = ProxySize::for_preview_width(self.preview_available_width);
+        let control = Arc::new(PlaybackControl::default());
+        self.preview_control = Some(Arc::clone(&control));
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        let generation = self.preview_generation;
         self.preview_request = Some((path.clone(), position));
         self.preview_error = None;
         let sender = self.worker_sender.clone();
         let context = context.clone();
         thread::spawn(move || {
-            let result = load_preview_image(&path, item.media_type, position as f64 / 1000.0);
-            let _ = sender.send(WorkerResult::Preview(path, position, result));
-            context.request_repaint();
+            let result = load_preview_image(
+                &path,
+                item.media_type,
+                position as f64 / 1000.0,
+                &control,
+                cache.as_deref(),
+                proxy_size,
+            );
+            if !control.stop.load(Ordering::Relaxed) {
+                let _ = sender.send(WorkerResult::Preview(generation, path, position, result));
+                context.request_repaint();
+            }
         });
     }
 
     fn start_playback(&mut self, path: PathBuf, has_audio: bool, context: &egui::Context) {
+        let Some(cache) = self.proxy_cache.clone() else {
+            self.show_proxy_location = true;
+            return;
+        };
         self.stop_playback();
         self.preview_request = None;
         self.preview_error = None;
@@ -2141,6 +2352,7 @@ impl FolderApp {
                 thread_control,
                 sender,
                 worker_context,
+                cache,
             )
         });
         self.playback = Some(PlaybackState { control, receiver });
@@ -2148,6 +2360,11 @@ impl FolderApp {
     }
 
     fn stop_playback(&mut self) {
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        if let Some(control) = self.preview_control.take() {
+            control.stop();
+        }
+        self.preview_request = None;
         if let Some(playback) = self.playback.take() {
             playback.control.stop();
         }
@@ -2198,13 +2415,15 @@ impl FolderApp {
         if disconnected {
             self.playback = None;
             self.is_playing = false;
-            self.loaded_preview_seconds = Some(self.preview_seconds);
+            self.loaded_preview_seconds =
+                Some((self.preview_seconds * 1000.0) as u64 as f64 / 1000.0);
         }
     }
 }
 
 impl Drop for FolderApp {
     fn drop(&mut self) {
+        self.stop_playback();
         if let Some(path) = &self.tag_path {
             if let Err(error) = self.tags.save_sqlite(path) {
                 eprintln!("退出前保存项目数据库失败：{error}");
@@ -2275,56 +2494,136 @@ fn shortcut_from_key(key: egui::Key, modifiers: egui::Modifiers) -> Option<Strin
     Some(result)
 }
 
-fn hardware_decoder_backend() -> Option<&'static str> {
-    #[cfg(target_os = "macos")]
-    {
-        // VideoToolbox uses the Intel iGPU on Intel Macs and the media engine on Apple silicon.
-        return Some("videotoolbox");
+fn seek_frame(seconds: f64) -> Result<(u64, u64), String> {
+    if !seconds.is_finite() || seconds < 0.0 || seconds > u32::MAX as f64 {
+        return Err("预览时间无效".into());
     }
-    #[cfg(target_os = "windows")]
-    {
-        return Some("qsv");
-    }
-    #[cfg(target_os = "linux")]
-    {
-        return Some("vaapi");
-    }
-    #[allow(unreachable_code)]
-    None
+    let frame = (seconds * PROXY_FPS - 1e-7).ceil().max(0.0) as u64;
+    let frames_per_chunk = (CHUNK_SECONDS * PROXY_FPS) as u64;
+    Ok((frame / frames_per_chunk, frame % frames_per_chunk))
 }
 
-fn spawn_proxy_process(
-    executable: &std::ffi::OsStr,
-    path: &std::path::Path,
-    offset_seconds: f64,
-    filter: &str,
-    hardware_backend: Option<&str>,
-) -> std::io::Result<std::process::Child> {
-    let mut command = std::process::Command::new(executable);
-    command.args(["-hide_banner", "-loglevel", "error"]);
-    if let Some(backend) = hardware_backend {
-        command.args(["-hwaccel", backend]);
+fn finish_process(slot: &Mutex<Option<std::process::Child>>, kill: bool) -> Result<(), String> {
+    let child = slot.lock().map_err(|_| "播放进程锁不可用")?.take();
+    if let Some(mut child) = child {
+        if kill {
+            let _ = child.kill();
+        }
+        let status = child
+            .wait()
+            .map_err(|error| format!("无法回收播放进程：{error}"))?;
+        if !kill && !status.success() {
+            return Err(format!("代理解码失败：{status}"));
+        }
     }
-    command
-        // 预览省略环路滤波，并限制为 480p24 等级的解码输出。
+    Ok(())
+}
+
+fn spawn_cached_decoder(
+    chunk: &ProxyChunk,
+    control: &PlaybackControl,
+) -> Result<std::process::ChildStdout, String> {
+    let executable = env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+    let mut child = std::process::Command::new(executable)
         .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
             "-threads",
-            "4",
-            "-skip_loop_filter",
-            "all",
-            "-skip_frame",
-            "noref",
-            "-ss",
+            "2",
+            "-i",
         ])
-        .arg(format!("{offset_seconds:.3}"))
-        .args(["-re", "-i"])
-        .arg(path)
-        .args(["-map", "0:v:0", "-an", "-sn", "-dn", "-vf"])
-        .arg(filter)
-        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .arg(&chunk.path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-fps_mode",
+            "passthrough",
+            "-threads",
+            "2",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-",
+        ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
+        .map_err(|error| format!("无法启动代理解码：{error}"))?;
+    let stdout = child.stdout.take().ok_or("无法读取代理帧")?;
+    let mut slot = control.process.lock().map_err(|_| "播放进程锁不可用")?;
+    if control.stop.load(Ordering::Relaxed) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("播放已取消".into());
+    }
+    *slot = Some(child);
+    Ok(stdout)
+}
+
+impl PlaybackControl {
+    fn wait_for_frame(&self, deadline: &mut Instant) -> bool {
+        let Ok(mut paused) = self.paused.lock() else {
+            return false;
+        };
+        loop {
+            if self.stop.load(Ordering::Relaxed) {
+                return false;
+            }
+            if *paused {
+                let Ok(guard) = self.wake.wait(paused) else {
+                    return false;
+                };
+                paused = guard;
+                *deadline = Instant::now();
+            } else {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return true;
+                }
+                let Ok((guard, _)) = self.wake.wait_timeout(paused, remaining) else {
+                    return false;
+                };
+                paused = guard;
+            }
+        }
+    }
+
+    fn start_audio(&self, path: &std::path::Path, seconds: f64) -> Result<(), String> {
+        let paused = self.paused.lock().map_err(|_| "播放状态不可用")?;
+        if *paused || self.stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let mut audio = self.audio.lock().map_err(|_| "音频进程锁不可用")?;
+        if audio.is_some() {
+            return Ok(());
+        }
+        let executable = env::var_os("FOLDER_FFPLAY").unwrap_or_else(|| "ffplay".into());
+        *audio = Some(
+            std::process::Command::new(executable)
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-nodisp",
+                    "-autoexit",
+                    "-vn",
+                    "-ss",
+                ])
+                .arg(format!("{seconds:.9}"))
+                .arg(path)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|error| format!("音频无法播放：{error}"))?,
+        );
+        Ok(())
+    }
 }
 
 fn run_proxy_decoder(
@@ -2335,164 +2634,111 @@ fn run_proxy_decoder(
     control: Arc<PlaybackControl>,
     sender: SyncSender<PlaybackEvent>,
     context: egui::Context,
+    cache: Arc<ProxyCache>,
 ) {
-    let executable = std::env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
-    let filter = format!(
-        "fps=24,scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2",
-        proxy_size.width, proxy_size.height, proxy_size.width, proxy_size.height
-    );
-    let hardware_backend = hardware_decoder_backend();
-    let mut child = match spawn_proxy_process(
-        &executable,
-        &path,
-        offset_seconds,
-        &filter,
-        hardware_backend,
-    ) {
-        Ok(child) => child,
-        Err(error) => {
-            let _ = sender.try_send(PlaybackEvent::Error(format!("无法启动 FFmpeg：{error}")));
-            context.request_repaint();
-            return;
-        }
-    };
-
-    let Some(mut stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        return;
-    };
-    if let Ok(mut guard) = control.process.lock() {
-        *guard = Some(child);
-    }
-    let frame_size = proxy_size.width * proxy_size.height * 4;
-    let mut first_frame = vec![0_u8; frame_size];
-    let mut first_frame_ready = stdout.read_exact(&mut first_frame).is_ok();
-    if !first_frame_ready && hardware_backend.is_some() && !control.stop.load(Ordering::Relaxed) {
-        drop(stdout);
-        if let Ok(mut guard) = control.process.lock() {
-            if let Some(mut failed_child) = guard.take() {
-                let _ = failed_child.kill();
-                let _ = failed_child.wait();
+    let mut prefetch: Option<thread::JoinHandle<Result<Option<ProxyChunk>, String>>> = None;
+    let result = (|| -> Result<(), String> {
+        let (mut index, mut skip) = seek_frame(offset_seconds)?;
+        let frame_interval = Duration::from_secs_f64(1.0 / PROXY_FPS);
+        let mut audio_enabled = has_audio;
+        let mut deadline = Instant::now();
+        loop {
+            if !control.wait_until_playing() {
+                return Ok(());
             }
-        }
-        match spawn_proxy_process(&executable, &path, offset_seconds, &filter, None) {
-            Ok(mut software_child) => {
-                stdout = match software_child.stdout.take() {
-                    Some(stdout) => stdout,
-                    None => return,
-                };
-                if let Ok(mut guard) = control.process.lock() {
-                    *guard = Some(software_child);
+            let chunk = if let Some(worker) = prefetch.take() {
+                if !worker.is_finished() {
+                    control.stop_audio();
                 }
-                let _ = sender.try_send(PlaybackEvent::Warning(
-                    "硬件解码不可用，已切换软件解码".into(),
-                ));
-                first_frame_ready = stdout.read_exact(&mut first_frame).is_ok();
-            }
-            Err(error) => {
-                let _ = sender.try_send(PlaybackEvent::Error(format!(
-                    "硬件解码失败，软件解码也无法启动：{error}"
-                )));
-                context.request_repaint();
-                return;
-            }
-        }
-    }
-    if first_frame_ready {
-        if let Some(backend) = hardware_backend {
-            let label = match backend {
-                "videotoolbox" => "VideoToolbox",
-                "qsv" => "Intel Quick Sync",
-                "vaapi" => "VAAPI",
-                _ => backend,
+                worker.join().map_err(|_| "代理生成线程异常退出")??
+            } else {
+                cache.ensure_chunk(&path, index, proxy_size, &control.stop, &control.encoder)?
             };
-            let _ = sender.try_send(PlaybackEvent::Warning(format!("硬件解码：{label}")));
-        }
-    }
-    let mut frame_index = 0_u64;
-    let mut first_pending = first_frame_ready;
-    loop {
-        if !control.wait_until_playing() {
-            break;
-        }
-        let rgba = if first_pending {
-            first_pending = false;
-            std::mem::take(&mut first_frame)
-        } else {
-            let mut rgba = vec![0_u8; frame_size];
-            if stdout.read_exact(&mut rgba).is_err() {
-                break;
+            let Some(chunk) = chunk else {
+                return Ok(());
+            };
+            if !control.wait_until_playing() {
+                return Ok(());
             }
-            rgba
-        };
-        if !control.wait_until_playing() {
-            break;
-        }
-        let frame = PlaybackEvent::Frame(PlaybackFrame {
-            rgba,
-            seconds: offset_seconds + frame_index as f64 / 24.0,
-            size: proxy_size,
-        });
-        frame_index += 1;
-        let audio_seconds = offset_seconds + (frame_index - 1) as f64 / 24.0;
-        match sender.try_send(frame) {
-            Ok(()) => {
-                if has_audio {
-                    if let Ok(paused) = control.paused.lock() {
-                        if !*paused {
-                            if let Ok(mut audio) = control.audio.lock() {
-                                if audio.is_none() {
-                                    let executable = std::env::var_os("FOLDER_FFPLAY")
-                                        .unwrap_or_else(|| "ffplay".into());
-                                    match std::process::Command::new(&executable)
-                                        .args([
-                                            "-hide_banner",
-                                            "-loglevel",
-                                            "error",
-                                            "-nodisp",
-                                            "-autoexit",
-                                            "-vn",
-                                            "-ss",
-                                        ])
-                                        .arg(format!("{audio_seconds:.3}"))
-                                        .arg(&path)
-                                        .stdout(std::process::Stdio::null())
-                                        .stderr(std::process::Stdio::null())
-                                        .spawn()
-                                    {
-                                        Ok(child) => *audio = Some(child),
-                                        Err(error) => {
-                                            let _ = sender.try_send(PlaybackEvent::Warning(
-                                                format!("音频无法播放：{error}"),
-                                            ));
-                                        }
-                                    }
-                                }
+            // The next chunk is the only speculative work, even for very long clips.
+            let full_chunk = chunk.frame_count == (CHUNK_SECONDS * PROXY_FPS) as u64;
+            if full_chunk {
+                let cache = Arc::clone(&cache);
+                let control = Arc::clone(&control);
+                let path = path.clone();
+                prefetch = Some(thread::spawn(move || {
+                    if !control.wait_until_playing() {
+                        return Ok(None);
+                    }
+                    cache.ensure_chunk(
+                        &path,
+                        index + 1,
+                        proxy_size,
+                        &control.stop,
+                        &control.encoder,
+                    )
+                }));
+            }
+            let mut stdout = spawn_cached_decoder(&chunk, &control)?;
+            for frame_index in 0..chunk.frame_count {
+                if control.stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let mut rgba = vec![0; proxy_size.width * proxy_size.height * 4];
+                stdout
+                    .read_exact(&mut rgba)
+                    .map_err(|error| format!("无法读取代理帧：{error}"))?;
+                if frame_index < skip {
+                    continue;
+                }
+                // A cold chunk or a slow decoder can stall. Rebase video and audio together.
+                if Instant::now().saturating_duration_since(deadline) > frame_interval {
+                    control.stop_audio();
+                    deadline = Instant::now();
+                }
+                if !control.wait_for_frame(&mut deadline) {
+                    return Ok(());
+                }
+                let seconds = chunk.start_seconds + frame_index as f64 / PROXY_FPS;
+                match sender.try_send(PlaybackEvent::Frame(PlaybackFrame {
+                    rgba,
+                    seconds,
+                    size: proxy_size,
+                })) {
+                    Ok(()) => {
+                        if audio_enabled {
+                            if let Err(error) = control.start_audio(&path, seconds) {
+                                audio_enabled = false;
+                                let _ = sender.try_send(PlaybackEvent::Warning(error));
                             }
                         }
+                        context.request_repaint();
                     }
+                    Err(mpsc::TrySendError::Full(_)) => {}
+                    Err(mpsc::TrySendError::Disconnected(_)) => return Ok(()),
                 }
-                context.request_repaint();
+                deadline += frame_interval;
             }
-            Err(mpsc::TrySendError::Full(_)) => {}
-            Err(mpsc::TrySendError::Disconnected(_)) => {
-                control.stop();
-                break;
+            drop(stdout);
+            finish_process(&control.process, false)?;
+            if !full_chunk {
+                return Ok(());
             }
+            index += 1;
+            skip = 0;
         }
+    })();
+    let cancelled = control.stop.load(Ordering::Relaxed);
+    control.stop();
+    let _ = finish_process(&control.process, true);
+    if let Some(worker) = prefetch {
+        let _ = worker.join();
     }
-    control.stop_audio();
-    let child = control
-        .process
-        .lock()
-        .ok()
-        .and_then(|mut guard| guard.take());
-    if let Some(mut child) = child {
-        if let Ok(status) = child.wait() {
-            if !status.success() && !control.stop.load(Ordering::Relaxed) {
-                let _ = sender.try_send(PlaybackEvent::Error(format!("FFmpeg 解码失败：{status}")));
-                context.request_repaint();
-            }
+    let _ = finish_process(&control.encoder, true);
+    if let Err(error) = result {
+        if !cancelled {
+            let _ = sender.try_send(PlaybackEvent::Error(error));
+            context.request_repaint();
         }
     }
 }
@@ -2561,12 +2807,23 @@ fn load_preview_image(
     path: &std::path::Path,
     media_type: folder::MediaType,
     seconds: f64,
+    control: &PlaybackControl,
+    cache: Option<&ProxyCache>,
+    size: ProxySize,
 ) -> Result<egui::ColorImage, String> {
     let image = match media_type {
         folder::MediaType::Image => {
             image::open(path).map_err(|error| format!("图片无法读取：{error}"))?
         }
-        folder::MediaType::Video => return extract_video_frame(path, seconds),
+        folder::MediaType::Video => {
+            return extract_video_frame(
+                path,
+                seconds,
+                control,
+                cache.ok_or("请先选择代理缓存位置")?,
+                size,
+            );
+        }
         folder::MediaType::Unknown => return Err("不支持预览此文件".to_string()),
     };
     let image = image.thumbnail(960, 540).to_rgba8();
@@ -2576,70 +2833,42 @@ fn load_preview_image(
     ))
 }
 
-fn extract_video_frame(path: &std::path::Path, seconds: f64) -> Result<egui::ColorImage, String> {
-    if let Some(backend) = hardware_decoder_backend() {
-        match extract_video_frame_with_backend(path, seconds, Some(backend)) {
-            Ok(image) => Ok(image),
-            Err(hardware_error) => {
-                extract_video_frame_with_backend(path, seconds, None).map_err(|software_error| {
-                    format!("硬件解码失败：{hardware_error}；软件解码失败：{software_error}")
-                })
-            }
-        }
-    } else {
-        extract_video_frame_with_backend(path, seconds, None)
-    }
-}
-
-fn extract_video_frame_with_backend(
+fn extract_video_frame(
     path: &std::path::Path,
     seconds: f64,
-    hardware_backend: Option<&str>,
+    control: &PlaybackControl,
+    cache: &ProxyCache,
+    size: ProxySize,
 ) -> Result<egui::ColorImage, String> {
-    let executable = std::env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
-    let mut command = std::process::Command::new(&executable);
-    command.args(["-hide_banner", "-loglevel", "error"]);
-    if let Some(backend) = hardware_backend {
-        command.args(["-hwaccel", backend]);
+    let (mut index, mut frame) = seek_frame(seconds)?;
+    let mut chunk = cache.ensure_chunk(path, index, size, &control.stop, &control.encoder)?;
+    // The slider includes the duration endpoint. Show the last frame there.
+    if chunk.is_none() && index > 0 {
+        index -= 1;
+        chunk = cache.ensure_chunk(path, index, size, &control.stop, &control.encoder)?;
+        frame = u64::MAX;
     }
-    let output = command
-        .arg("-ss")
-        .arg(format!("{seconds:.3}"))
-        .arg("-i")
-        .arg(path)
-        .args([
-            "-map",
-            "0:v:0",
-            "-an",
-            "-sn",
-            "-dn",
-            "-frames:v",
-            "1",
-            "-vf",
-            "scale=854:480:force_original_aspect_ratio=decrease,pad=854:480:(ow-iw)/2:(oh-ih)/2",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-",
-        ])
-        .output()
-        .map_err(|error| format!("无法启动 FFmpeg：{error}"))?;
-    if !output.status.success() {
-        let error = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if error.is_empty() {
-            format!("FFmpeg 退出码：{}", output.status)
-        } else {
-            error
-        });
-    }
-    if output.stdout.len() != 854 * 480 * 3 {
-        return Err(format!(
-            "FFmpeg 预览帧大小不正确：{} 字节",
-            output.stdout.len()
-        ));
-    }
-    Ok(egui::ColorImage::from_rgb([854, 480], &output.stdout))
+    let chunk = chunk.ok_or("此位置没有可预览的视频帧")?;
+    let target = frame.min(chunk.frame_count.saturating_sub(1));
+    let mut stdout = spawn_cached_decoder(&chunk, control)?;
+    let result = (|| {
+        let mut rgba = vec![0; size.width * size.height * 4];
+        for _ in 0..=target {
+            if control.stop.load(Ordering::Relaxed) {
+                return Err("预览已取消".into());
+            }
+            stdout
+                .read_exact(&mut rgba)
+                .map_err(|error| format!("无法读取代理预览：{error}"))?;
+        }
+        Ok(egui::ColorImage::from_rgba_unmultiplied(
+            [size.width, size.height],
+            &rgba,
+        ))
+    })();
+    drop(stdout);
+    let _ = finish_process(&control.process, true);
+    result
 }
 
 fn configure_chinese_font(context: &egui::Context) {
@@ -2842,100 +3071,324 @@ fn human_size(bytes: u64) -> String {
 #[cfg(test)]
 mod playback_tests {
     use super::*;
+    static NEXT_FIXTURE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    #[test]
-    fn ffmpeg_proxy_delivers_frames_in_order() {
-        let executable = std::env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
-        if std::process::Command::new(&executable)
-            .arg("-version")
-            .output()
-            .is_err()
-        {
-            return;
-        }
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("folder-playback-{unique}.mp4"));
-        let generation = std::process::Command::new(&executable)
-            .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
-            .arg("testsrc2=duration=2:size=640x360:rate=30")
-            .args(["-c:v", "mpeg4", "-y"])
-            .arg(&path)
-            .status()
-            .unwrap();
-        assert!(generation.success());
-        let preview = extract_video_frame(&path, 0.0).unwrap();
-        assert_eq!(preview.size, [854, 480]);
+    const TEST_SIZE: ProxySize = ProxySize {
+        width: 160,
+        height: 90,
+    };
 
-        let control = Arc::new(PlaybackControl::default());
-        let (sender, receiver) = mpsc::sync_channel(2);
-        let worker_control = Arc::clone(&control);
-        let worker_path = path.clone();
-        let worker = thread::spawn(move || {
-            run_proxy_decoder(
-                worker_path,
-                0.0,
-                false,
-                ProxySize {
-                    width: 640,
-                    height: 360,
-                },
-                worker_control,
-                sender,
-                egui::Context::default(),
-            )
-        });
-        let mut times = Vec::new();
-        for _ in 0..3 {
-            match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
-                PlaybackEvent::Frame(frame) => {
-                    assert_eq!(frame.rgba.len(), 640 * 360 * 4);
-                    assert_eq!(
-                        frame.size,
-                        ProxySize {
-                            width: 640,
-                            height: 360
-                        }
-                    );
-                    times.push(frame.seconds);
+    struct Fixture {
+        directory: PathBuf,
+        source: PathBuf,
+        cache: Arc<ProxyCache>,
+    }
+
+    impl Fixture {
+        fn new() -> Option<Self> {
+            let executable = env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+            let version = match std::process::Command::new(&executable)
+                .arg("-version")
+                .output()
+            {
+                Ok(output) => output,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    eprintln!("FFmpeg unavailable; skipping playback integration test");
+                    return None;
                 }
-                PlaybackEvent::Error(error) => panic!("{error}"),
-                PlaybackEvent::Warning(message) => panic!("{message}"),
+                Err(error) => panic!("cannot check FFmpeg: {error}"),
+            };
+            assert!(version.status.success(), "FFmpeg -version failed");
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
+            let directory = env::temp_dir().join(format!(
+                "folder-playback-{}-{unique}-{sequence}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&directory).unwrap();
+            let fixture = Self {
+                source: directory.join("source.mp4"),
+                cache: Arc::new(ProxyCache::new(directory.join("cache"))),
+                directory,
+            };
+            let output = std::process::Command::new(&executable)
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-nostdin",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=duration=9:size=160x90:rate=24",
+                    "-c:v",
+                    "mpeg4",
+                    "-q:v",
+                    "2",
+                    "-threads",
+                    "2",
+                ])
+                .arg(&fixture.source)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "fixture encoding failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Some(fixture)
+        }
+
+        fn playback(&self, seconds: f64) -> PlaybackRun {
+            let control = Arc::new(PlaybackControl::default());
+            let (sender, receiver) = mpsc::sync_channel(64);
+            let worker_control = Arc::clone(&control);
+            let source = self.source.clone();
+            let cache = Arc::clone(&self.cache);
+            let worker = thread::spawn(move || {
+                run_proxy_decoder(
+                    source,
+                    seconds,
+                    false,
+                    TEST_SIZE,
+                    worker_control,
+                    sender,
+                    egui::Context::default(),
+                    cache,
+                )
+            });
+            PlaybackRun {
+                control,
+                receiver,
+                worker: Some(worker),
             }
         }
-        assert!(times[0] < times[1] && times[1] < times[2]);
-        let original_process = control.process.lock().unwrap().as_ref().unwrap().id();
-        control.pause();
-        thread::sleep(Duration::from_millis(100));
-        while receiver.try_recv().is_ok() {}
-        assert!(matches!(
-            receiver.recv_timeout(Duration::from_millis(150)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
-        control.resume();
-        let resumed = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
-        match resumed {
-            PlaybackEvent::Frame(frame) => assert!(frame.seconds > times[2]),
-            PlaybackEvent::Error(error) => panic!("{error}"),
-            PlaybackEvent::Warning(message) => panic!("{message}"),
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.directory);
         }
-        assert_eq!(
-            control.process.lock().unwrap().as_ref().unwrap().id(),
-            original_process
-        );
-        control.stop();
-        drop(receiver);
-        worker.join().unwrap();
-        std::fs::remove_file(path).unwrap();
+    }
+
+    struct PlaybackRun {
+        control: Arc<PlaybackControl>,
+        receiver: Receiver<PlaybackEvent>,
+        worker: Option<thread::JoinHandle<()>>,
+    }
+
+    impl PlaybackRun {
+        fn frame(&self) -> PlaybackFrame {
+            loop {
+                match self
+                    .receiver
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("playback did not produce a frame")
+                {
+                    PlaybackEvent::Frame(frame) => {
+                        assert_eq!(frame.size, TEST_SIZE);
+                        assert_eq!(frame.rgba.len(), TEST_SIZE.width * TEST_SIZE.height * 4);
+                        return frame;
+                    }
+                    PlaybackEvent::Error(error) => panic!("{error}"),
+                    PlaybackEvent::Warning(message) => eprintln!("playback warning: {message}"),
+                }
+            }
+        }
+
+        fn stop_and_check(&mut self) {
+            self.control.stop();
+            if let Some(worker) = self.worker.take() {
+                worker.join().unwrap();
+            }
+            assert!(self.control.process.lock().unwrap().is_none());
+            assert!(self.control.encoder.lock().unwrap().is_none());
+            assert!(self.control.audio.lock().unwrap().is_none());
+        }
+    }
+
+    impl Drop for PlaybackRun {
+        fn drop(&mut self) {
+            self.control.stop();
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
     }
 
     #[test]
-    fn proxy_size_tracks_preview_width() {
-        assert_eq!(ProxySize::for_preview_width(500.0).height, 360);
-        assert_eq!(ProxySize::for_preview_width(800.0).height, 480);
-        assert_eq!(ProxySize::for_preview_width(1200.0).height, 720);
+    fn playback_crosses_proxy_chunk_boundary_in_source_time() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let mut playback = fixture.playback(3.9);
+        for index in 94..100 {
+            let frame = playback.frame();
+            assert!(
+                (frame.seconds - index as f64 / 24.0).abs() < 1e-8,
+                "unexpected source time {} for frame {index}",
+                frame.seconds
+            );
+        }
+        playback.stop_and_check();
+    }
+
+    #[test]
+    fn nonaligned_seek_uses_the_next_proxy_frame() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let mut playback = fixture.playback(5.14);
+        assert!((playback.frame().seconds - 124.0 / 24.0).abs() < 1e-8);
+        assert!((playback.frame().seconds - 125.0 / 24.0).abs() < 1e-8);
+        playback.stop_and_check();
+    }
+
+    #[test]
+    fn pause_resume_keeps_decoder_and_paces_frames() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let mut playback = fixture.playback(0.5);
+        let first = playback.frame();
+        let process_id = playback
+            .control
+            .process
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .id();
+        playback.control.pause();
+        thread::sleep(Duration::from_millis(50));
+        while let Ok(event) = playback.receiver.try_recv() {
+            if let PlaybackEvent::Error(error) = event {
+                panic!("{error}");
+            }
+        }
+        assert!(matches!(
+            playback.receiver.recv_timeout(Duration::from_millis(150)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        playback.control.resume();
+        let resumed = playback.frame();
+        assert!(resumed.seconds > first.seconds);
+        let start = Instant::now();
+        for offset in 1..=3 {
+            let next = playback.frame();
+            assert!((next.seconds - resumed.seconds - offset as f64 / 24.0).abs() < 1e-8);
+        }
+        assert!(
+            start.elapsed() >= Duration::from_millis(80),
+            "frames burst after resume instead of following the playback clock"
+        );
+        assert_eq!(
+            playback
+                .control
+                .process
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .id(),
+            process_id
+        );
+        playback.stop_and_check();
+    }
+
+    #[test]
+    fn playback_finishes_at_last_partial_chunk() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let mut playback = fixture.playback(7.9);
+        let mut times = Vec::new();
+        loop {
+            match playback.receiver.recv_timeout(Duration::from_secs(10)) {
+                Ok(PlaybackEvent::Frame(frame)) => times.push(frame.seconds),
+                Ok(PlaybackEvent::Warning(message)) => eprintln!("playback warning: {message}"),
+                Ok(PlaybackEvent::Error(error)) => panic!("{error}"),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => panic!("playback did not finish at EOF"),
+            }
+        }
+        assert_eq!(times.len(), 26);
+        for (offset, seconds) in times.iter().enumerate() {
+            assert!((*seconds - (190 + offset) as f64 / 24.0).abs() < 1e-8);
+        }
+        assert!(times.last().copied().unwrap() < 9.0);
+        playback.stop_and_check();
+    }
+
+    #[test]
+    fn still_preview_reuses_chunk_and_cleans_decoder() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let control = PlaybackControl::default();
+        let first = extract_video_frame(&fixture.source, 5.14, &control, &fixture.cache, TEST_SIZE)
+            .unwrap();
+        let second =
+            extract_video_frame(&fixture.source, 5.14, &control, &fixture.cache, TEST_SIZE)
+                .unwrap();
+        assert_eq!(first.size, [160, 90]);
+        assert_eq!(first.pixels, second.pixels);
+        assert!(control.process.lock().unwrap().is_none());
+        assert!(control.encoder.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn seek_frame_rounds_up_and_rejects_invalid_positions() {
+        assert_eq!(seek_frame(0.0).unwrap(), (0, 0));
+        assert_eq!(seek_frame(3.9).unwrap(), (0, 94));
+        assert_eq!(seek_frame(3.99).unwrap(), (1, 0));
+        assert_eq!(seek_frame(4.0).unwrap(), (1, 0));
+        assert_eq!(seek_frame(5.14).unwrap(), (1, 28));
+        assert_eq!(seek_frame(124.0 / 24.0).unwrap(), (1, 28));
+        for invalid in [
+            -0.1,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            u32::MAX as f64 + 1.0,
+        ] {
+            assert!(seek_frame(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn proxy_size_tracks_preview_width_thresholds() {
+        assert_eq!(
+            ProxySize::for_preview_width(699.0),
+            ProxySize {
+                width: 640,
+                height: 360
+            }
+        );
+        assert_eq!(
+            ProxySize::for_preview_width(700.0),
+            ProxySize {
+                width: 854,
+                height: 480
+            }
+        );
+        assert_eq!(
+            ProxySize::for_preview_width(1099.0),
+            ProxySize {
+                width: 854,
+                height: 480
+            }
+        );
+        assert_eq!(
+            ProxySize::for_preview_width(1100.0),
+            ProxySize {
+                width: 1280,
+                height: 720
+            }
+        );
     }
 }
