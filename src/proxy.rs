@@ -1,12 +1,13 @@
 //! Small, reusable video proxies generated only when a playback position needs them.
 
 use crate::proxy_encoder::{self, ProxyEncoder};
+use crate::proxy_process::{self, Files, Limits, Permit};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread;
@@ -574,7 +575,37 @@ fn encode_chunk_with_executable(
     process: &Mutex<Option<Child>>,
     executable: &std::ffi::OsStr,
 ) -> Result<u64, String> {
+    encode_chunk_with_limits(
+        source,
+        destination,
+        index,
+        size,
+        cancelled,
+        process,
+        executable,
+        Limits::encode,
+        |hardware| Permit::acquire(cancelled, hardware),
+    )
+}
+
+fn encode_chunk_with_limits(
+    source: &Path,
+    destination: &Path,
+    index: u64,
+    size: ProxySize,
+    cancelled: &AtomicBool,
+    process: &Mutex<Option<Child>>,
+    executable: &std::ffi::OsStr,
+    limits: impl Fn(bool) -> Limits,
+    acquire: impl Fn(bool) -> Result<Option<Permit>, String>,
+) -> Result<u64, String> {
     for encoder in proxy_encoder::candidates(executable, cancelled, process)? {
+        let Some(permit) = acquire(encoder.is_hardware())? else {
+            continue;
+        };
+        if encoder.is_hardware() && proxy_encoder::has_failed(executable, encoder) {
+            continue;
+        }
         match encode_chunk_using(
             source,
             destination,
@@ -584,12 +615,14 @@ fn encode_chunk_with_executable(
             process,
             executable,
             encoder,
+            permit,
+            limits(encoder.is_hardware()),
         ) {
             Ok(frames) => return Ok(frames),
             Err(error) => {
                 // Cancellation is never a hardware failure and must not start
-                // another process. An unsuccessful hardware attempt is reaped
-                // before retrying this same chunk with the next encoder.
+                // another process. Each encoder owns a distinct staging path,
+                // including an old attempt awaiting deferred reaping.
                 check_cancelled(cancelled)?;
                 if encoder == ProxyEncoder::Software {
                     return Err(error);
@@ -610,18 +643,14 @@ fn encode_chunk_using(
     process: &Mutex<Option<Child>>,
     executable: &std::ffi::OsStr,
     encoder: ProxyEncoder,
+    permit: Permit,
+    limits: Limits,
 ) -> Result<u64, String> {
     let filter = format!(
         "fps={PROXY_FPS},scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS",
         size.width, size.height, size.width, size.height
     );
-    // Holding the slot lock while checking cancellation and installing the child
-    // ensures a concurrent stop cannot miss a newly spawned encoder.
-    let mut slot = process.lock().map_err(|_| "代理进程锁已失效")?;
-    check_cancelled(cancelled)?;
-    if slot.is_some() {
-        return Err("代理编码进程仍在运行".into());
-    }
+    let files = Files::new(destination)?;
     let mut command = Command::new(executable);
     command
         .args([
@@ -647,7 +676,7 @@ fn encode_chunk_using(
         PROXY_MAX_RATE_KBPS,
         PROXY_BUFFER_KBITS,
     );
-    let mut child = command
+    command
         .args(["-threads", "2", "-pix_fmt", "yuv420p", "-g"])
         .arg(PROXY_FPS.to_string())
         .args([
@@ -663,87 +692,47 @@ fn encode_chunk_using(
             "-f",
             "mpegts",
         ])
-        .arg(destination)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("无法启动代理编码：{error}"))?;
-    let stdout = child.stdout.take().expect("piped FFmpeg stdout");
-    let stderr = child.stderr.take().expect("piped FFmpeg stderr");
-    let child_id = child.id();
-    *slot = Some(child);
-    drop(slot);
-    let progress = thread::spawn(move || {
+        .arg(&files.output);
+    let completed = proxy_process::run(command, files, permit, cancelled, process, limits, || {
+        proxy_encoder::mark_failed(executable, encoder)
+    })?;
+    check_cancelled(cancelled)?;
+    let result = (|| {
+        if !completed.status.success() {
+            return Err(format!(
+                "代理编码失败（{}）：{}",
+                completed.status,
+                String::from_utf8_lossy(&completed.stderr).trim()
+            ));
+        }
+        let progress = String::from_utf8_lossy(&completed.stdout);
         let mut frames = 0;
         let mut complete = false;
-        for line in BufReader::new(stdout).lines() {
-            let line = line.map_err(|error| format!("无法读取代理编码进度：{error}"))?;
-            if let Some(value) = line.strip_prefix("frame=") {
-                if let Ok(value) = value.trim().parse::<u64>() {
-                    frames = value;
-                }
+        for line in progress.lines() {
+            if let Some(value) = line
+                .strip_prefix("frame=")
+                .and_then(|value| value.trim().parse::<u64>().ok())
+            {
+                frames = value;
             }
             complete |= line == "progress=end";
         }
-        if complete {
-            Ok(frames)
-        } else {
-            Err("代理编码进度没有完成标记".to_string())
+        if !complete {
+            return Err("代理编码进度没有完成标记".into());
         }
-    });
-    let errors = thread::spawn(move || {
-        let mut reader = BufReader::new(stderr);
-        let mut captured = Vec::new();
-        let mut buffer = [0_u8; 4096];
-        while let Ok(count) = reader.read(&mut buffer) {
-            if count == 0 {
-                break;
-            }
-            let keep = count.min(16_384_usize.saturating_sub(captured.len()));
-            captured.extend_from_slice(&buffer[..keep]);
+        if frames > CHUNK_FRAMES {
+            return Err("代理片段超过预定长度".into());
         }
-        String::from_utf8_lossy(&captured).trim().to_string()
-    });
-    let status = loop {
-        let mut slot = process.lock().map_err(|_| "代理进程锁已失效")?;
-        let Some(child) = slot.as_mut().filter(|child| child.id() == child_id) else {
-            break Err("代理编码进程已被移除".to_string());
-        };
-        if cancelled.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            slot.take();
-            break Err("代理生成已取消".to_string());
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                slot.take();
-                break Ok(status);
-            }
-            Ok(None) => {}
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                slot.take();
-                break Err(format!("无法等待代理编码：{error}"));
-            }
-        }
-        drop(slot);
-        thread::sleep(Duration::from_millis(20));
-    };
-    let frames = progress.join().map_err(|_| "代理编码进度读取失败")?;
-    let errors = errors.join().map_err(|_| "代理编码错误读取失败")?;
-    let status = status?;
-    check_cancelled(cancelled)?;
-    if !status.success() {
-        return Err(format!("代理编码失败（{status}）：{errors}"));
+        check_cancelled(cancelled)?;
+        fs::rename(&completed.files.output, destination)
+            .map_err(|error| format!("无法暂存代理片段：{error}"))?;
+        Ok(frames)
+    })();
+    // Completed retains the hardware permit through validation/quarantine.
+    if result.is_err() && !cancelled.load(Ordering::Acquire) {
+        proxy_encoder::mark_failed(executable, encoder);
     }
-    let frames = frames?;
-    if frames > CHUNK_FRAMES {
-        return Err("代理片段超过预定长度".into());
-    }
-    Ok(frames)
+    result
 }
 
 #[cfg(test)]
@@ -872,16 +861,20 @@ mod tests {
         };
         let executable = failing_hardware_wrapper(&fixture, false);
         let process = Mutex::new(None);
+        let cancel = AtomicBool::new(false);
+        let admission = proxy_process::isolated_admission();
         for index in 0..2 {
             let output = fixture.0.join(format!("fallback-{index}.ts"));
-            let frames = encode_chunk_with_executable(
+            let frames = encode_chunk_with_limits(
                 &fixture.source(),
                 &output,
                 index,
                 size(),
-                &AtomicBool::new(false),
+                &cancel,
                 &process,
                 executable.as_os_str(),
+                Limits::encode,
+                |hardware| admission(&cancel, hardware),
             )
             .unwrap();
             assert_eq!(frames, CHUNK_FRAMES);
@@ -907,8 +900,9 @@ mod tests {
         let process = Arc::new(Mutex::new(None));
         let job_cancelled = Arc::clone(&cancelled);
         let job_process = Arc::clone(&process);
+        let admission = proxy_process::isolated_admission();
         let worker = thread::spawn(move || {
-            encode_chunk_with_executable(
+            encode_chunk_with_limits(
                 &source,
                 &destination,
                 0,
@@ -916,6 +910,8 @@ mod tests {
                 &job_cancelled,
                 &job_process,
                 executable.as_os_str(),
+                Limits::encode,
+                |hardware| admission(&job_cancelled, hardware),
             )
         });
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -928,6 +924,150 @@ mod tests {
         assert!(worker.join().unwrap().unwrap_err().contains("取消"));
         assert!(process.lock().unwrap().is_none());
         assert_eq!(fs::read_to_string(log).unwrap(), "hardware\n");
+    }
+
+    #[cfg(target_os = "macos")]
+    fn supervised_wrapper(fixture: &Fixture, stalled: bool) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = fixture.0.join("supervised-ffmpeg");
+        let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+        let hardware = if stalled {
+            "while :; do printf 'frame=0\nout_time_us=0\nprogress=continue\n'; sleep 0.02; done"
+                .to_string()
+        } else {
+            format!(
+                "mkdir {lock} || exit 9\nsleep 0.1\nprintf packet > \"$output\"\nrmdir {lock}\nprintf 'frame=48\nprogress=end\n'\nexit 0",
+                lock = quote(&fixture.0.join("hardware-active"))
+            )
+        };
+        let body = format!(
+            "#!/bin/sh\nfor output in \"$@\"; do :; done\nfor arg in \"$@\"; do\nif [ \"$arg\" = -encoders ]; then echo ' V..... h264_videotoolbox hardware'; exit 0; fi\nif [ \"$arg\" = h264_videotoolbox ]; then\necho hardware >> {log}\nprintf '%s\n' \"$output\" >> {paths}\n{hardware}\nfi\nif [ \"$arg\" = libx264 ]; then echo software >> {log}; printf '%s\n' \"$output\" >> {paths}; fi\ndone\nexec {ffmpeg} \"$@\"\n",
+            log = quote(&fixture.0.join("attempts")),
+            paths = quote(&fixture.0.join("attempt-paths")),
+            ffmpeg = quote(Path::new(&ffmpeg()))
+        );
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stalled_hardware_falls_back_on_distinct_paths_and_queued_worker_rechecks_failure() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let executable = supervised_wrapper(&fixture, true);
+        let admission = Arc::new(proxy_process::isolated_admission());
+        let mut workers = Vec::new();
+        for index in 0..2 {
+            let executable = executable.clone();
+            let admission = Arc::clone(&admission);
+            let source = fixture.source();
+            let destination = fixture.0.join(format!("timeout-{index}.ts"));
+            workers.push(thread::spawn(move || {
+                let cancelled = AtomicBool::new(false);
+                let frames = encode_chunk_with_limits(
+                    &source,
+                    &destination,
+                    index,
+                    size(),
+                    &cancelled,
+                    &Mutex::new(None),
+                    executable.as_os_str(),
+                    |hardware| {
+                        if hardware {
+                            Limits {
+                                wall: Duration::from_secs(2),
+                                stalled: Some(Duration::from_millis(300)),
+                                stdout_bytes: 256 * 1024,
+                            }
+                        } else {
+                            Limits::encode(false)
+                        }
+                    },
+                    |hardware| admission(&cancelled, hardware),
+                )
+                .unwrap();
+                assert_eq!(frames, CHUNK_FRAMES);
+                assert!(fs::metadata(&destination).unwrap().len() > 0);
+                let pixel = first_pixel(&destination);
+                assert!(
+                    pixel[0] > 200 && pixel[1] < 20 && pixel[2] < 20,
+                    "{pixel:?}"
+                );
+            }));
+            if index == 0 {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while !fixture.0.join("attempts").exists() {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert_eq!(
+            fs::read_to_string(fixture.0.join("attempts")).unwrap(),
+            "hardware\nsoftware\nsoftware\n"
+        );
+        let paths = fs::read_to_string(fixture.0.join("attempt-paths")).unwrap();
+        let paths: Vec<_> = paths.lines().collect();
+        assert_eq!(paths.len(), 3);
+        assert_eq!(
+            paths.iter().collect::<std::collections::HashSet<_>>().len(),
+            3
+        );
+        assert!(paths.iter().all(|path| !Path::new(path).exists()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn separate_sources_serialize_hardware_attempts() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let executable = supervised_wrapper(&fixture, false);
+        let admission = Arc::new(proxy_process::isolated_admission());
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let workers: Vec<_> = (0..2)
+            .map(|index| {
+                let executable = executable.clone();
+                let admission = Arc::clone(&admission);
+                let barrier = Arc::clone(&barrier);
+                let source = fixture.0.join(format!("source-{index}.mp4"));
+                fs::copy(fixture.source(), &source).unwrap();
+                let destination = fixture.0.join(format!("serialized-{index}.ts"));
+                thread::spawn(move || {
+                    barrier.wait();
+                    let cancel = AtomicBool::new(false);
+                    assert_eq!(
+                        encode_chunk_with_limits(
+                            &source,
+                            &destination,
+                            0,
+                            size(),
+                            &cancel,
+                            &Mutex::new(None),
+                            executable.as_os_str(),
+                            Limits::encode,
+                            |hardware| admission(&cancel, hardware)
+                        )
+                        .unwrap(),
+                        CHUNK_FRAMES
+                    );
+                    assert_eq!(fs::read(destination).unwrap(), b"packet");
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert_eq!(
+            fs::read_to_string(fixture.0.join("attempts")).unwrap(),
+            "hardware\nhardware\n"
+        );
     }
 
     #[test]
