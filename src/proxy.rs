@@ -14,13 +14,22 @@ use std::time::{Duration, SystemTime};
 pub const CHUNK_SECONDS: f64 = 2.0;
 pub const PROXY_FPS: f64 = 24.0;
 pub const CHUNK_FRAMES: u64 = (CHUNK_SECONDS * PROXY_FPS) as u64;
-const FORMAT_VERSION: &str = "folder-dit-proxy-v2-h264-crf28-24fps-2s";
+const PROXY_CRF: u8 = 32;
+const PROXY_MAX_RATE_KBPS: u32 = 1000;
+const PROXY_BUFFER_KBITS: u32 = 2000;
+const FORMAT_VERSION: &str = "folder-dit-proxy-v3";
 const CACHE_LIMIT: u64 = 512 * 1024 * 1024;
 const EVICTION_AGE: Duration = Duration::from_secs(60);
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 type LockMap = HashMap<PathBuf, Weak<Mutex<()>>>;
 static CHUNK_LOCKS: OnceLock<Mutex<LockMap>> = OnceLock::new();
 static LEASES: OnceLock<Mutex<HashMap<PathBuf, Weak<()>>>> = OnceLock::new();
+
+fn encoding_signature() -> String {
+    format!(
+        "{FORMAT_VERSION}-h264-crf{PROXY_CRF}-{PROXY_FPS}fps-{CHUNK_SECONDS}s-maxrate{PROXY_MAX_RATE_KBPS}k-bufsize{PROXY_BUFFER_KBITS}k"
+    )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ProxySize {
@@ -101,7 +110,7 @@ impl SourceIdentity {
 
     fn key(&self) -> String {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        FORMAT_VERSION.hash(&mut hasher);
+        encoding_signature().hash(&mut hasher);
         self.hash(&mut hasher);
         format!("source-{:016x}", hasher.finish())
     }
@@ -109,7 +118,7 @@ impl SourceIdentity {
     fn marker(&self) -> String {
         // Debug formatting escapes embedded newlines in paths, and the complete
         // identity is checked in addition to the directory's compact hash.
-        format!("{FORMAT_VERSION}\n{self:?}\n")
+        format!("{}\n{self:?}\n", encoding_signature())
     }
 }
 
@@ -419,19 +428,13 @@ fn encode_chunk(
         .arg(filter)
         .arg("-frames:v")
         .arg(CHUNK_FRAMES.to_string())
-        .args([
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-crf",
-            "28",
-            "-threads",
-            "2",
-            "-pix_fmt",
-            "yuv420p",
-            "-g",
-        ])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-crf"])
+        .arg(PROXY_CRF.to_string())
+        .arg("-maxrate")
+        .arg(format!("{PROXY_MAX_RATE_KBPS}k"))
+        .arg("-bufsize")
+        .arg(format!("{PROXY_BUFFER_KBITS}k"))
+        .args(["-threads", "2", "-pix_fmt", "yuv420p", "-g"])
         .arg(PROXY_FPS.to_string())
         .args([
             "-bf",
