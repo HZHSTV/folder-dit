@@ -242,8 +242,17 @@ impl PlaybackControl {
     }
 
     fn stop(&self) {
-        self.stop.store(true, Ordering::Relaxed);
-        self.wake.notify_all();
+        {
+            // Use the same mutex as both paused waits so stop cannot notify in
+            // between their predicate check and registration on the condvar.
+            // Poisoning must not prevent cancellation or child cleanup.
+            let _paused = self
+                .paused
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.stop.store(true, Ordering::Relaxed);
+            self.wake.notify_all();
+        }
         for slot in [&self.process, &self.encoder] {
             if let Ok(mut process) = slot.lock() {
                 if let Some(child) = process.as_mut() {
@@ -3874,6 +3883,83 @@ mod playback_tests {
     use super::*;
     static NEXT_FIXTURE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn stop_synchronizes_with_the_paused_predicate_check() {
+        let control = Arc::new(PlaybackControl::default());
+        let mut paused = control.paused.lock().unwrap();
+        *paused = true;
+        let (entered_sender, entered_receiver) = mpsc::sync_channel(1);
+        let (done_sender, done_receiver) = mpsc::sync_channel(1);
+        let stopping = Arc::clone(&control);
+        let stopper = thread::spawn(move || {
+            entered_sender.send(()).unwrap();
+            stopping.stop();
+            done_sender.send(()).unwrap();
+        });
+        entered_receiver
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        // A waiter still owns the mutex after checking its predicate. Stop
+        // must not publish/notify until wait atomically releases that mutex.
+        let finished_while_locked = done_receiver.recv_timeout(Duration::from_millis(100));
+        let stopped_while_locked = control.stop.load(Ordering::Relaxed);
+        let (paused, _) = control
+            .wake
+            .wait_timeout_while(paused, Duration::from_secs(2), |_| {
+                !control.stop.load(Ordering::Relaxed)
+            })
+            .unwrap();
+        let stopped_after_wait = control.stop.load(Ordering::Relaxed);
+        drop(paused);
+        stopper.join().unwrap();
+        assert!(matches!(
+            finished_while_locked,
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert!(!stopped_while_locked);
+        assert!(stopped_after_wait, "stop must wake the paused waiter");
+    }
+
+    #[test]
+    fn stop_cancels_both_paused_wait_paths() {
+        let control = Arc::new(PlaybackControl::default());
+        control.pause();
+        let (sender, receiver) = mpsc::channel();
+        let waiting = Arc::clone(&control);
+        let first_sender = sender.clone();
+        let first = thread::spawn(move || {
+            first_sender.send(waiting.wait_until_playing()).unwrap();
+        });
+        let waiting = Arc::clone(&control);
+        let second = thread::spawn(move || {
+            let mut deadline = Instant::now() + Duration::from_secs(60);
+            sender.send(waiting.wait_for_frame(&mut deadline)).unwrap();
+        });
+        control.stop();
+        assert!(!receiver.recv_timeout(Duration::from_secs(2)).unwrap());
+        assert!(!receiver.recv_timeout(Duration::from_secs(2)).unwrap());
+        first.join().unwrap();
+        second.join().unwrap();
+    }
+
+    #[test]
+    fn stop_recovers_a_poisoned_pause_mutex() {
+        let control = Arc::new(PlaybackControl::default());
+        let poisoning = Arc::clone(&control);
+        assert!(
+            thread::spawn(move || {
+                let _paused = poisoning.paused.lock().unwrap();
+                panic!("poison pause state for cancellation test");
+            })
+            .join()
+            .is_err()
+        );
+        control.stop();
+        assert!(control.stop.load(Ordering::Relaxed));
+        assert!(!control.wait_until_playing());
+        assert!(!control.wait_for_frame(&mut Instant::now()));
+    }
 
     const TEST_SIZE: ProxySize = ProxySize {
         width: 160,
