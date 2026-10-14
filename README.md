@@ -55,9 +55,13 @@ Video thumbnails, including tree leaves, show a duration badge in the bottom-rig
 
 ### Video preview proxies
 
-Playback uses reusable H.264 `.ts` proxy chunks of up to two seconds at 24 fps. Preview encoding uses CRF 32 with a 500 kbps VBV maximum rate and a 1 Mb buffer to reduce proxy size. Short clips and container overhead can make the measured average bitrate higher. Selecting a video immediately starts preparing its current chunk in the background, even with autoplay off. Pressing Play reuses that preparation instead of restarting it. During playback, the app prepares at most one chunk ahead; it does not transcode the entire collection when a project opens. An uncached position can still require FFmpeg processing, but preparation begins before you press Play and later visits reuse the completed chunk.
+Playback uses reusable H.264 `.ts` proxy chunks of up to two seconds at 24 fps. Preview encoding first tries available H.264 hardware encoders (VideoToolbox on macOS; NVENC, QSV, or AMF on Windows), then falls back to software if hardware encoding fails. Hardware encoding targets 500 kbps; the software fallback uses CRF 32. Both use a 500 kbps VBV maximum rate and a 1 Mb buffer to reduce proxy size. Short clips and container overhead can make the measured average bitrate higher. Selecting a video immediately starts preparing its current chunk in the background, even with autoplay off. Pressing Play reuses that preparation instead of restarting it. During playback, the app prepares at most one chunk ahead. An uncached position can still require FFmpeg processing, but preparation begins before you press Play and later visits reuse the completed chunk.
 
-Paused previews prepare only the current chunk; pausing playback defers further lookahead. Stopping, seeking, switching files, or changing preview resolution cancels obsolete work. Proxies contain video only; audio is played from the original file with `ffplay`. Proxy resolution follows the preview size. Changes to the source path, file size, modification time, or proxy resolution prevent reuse of an incompatible cached chunk.
+Foreground paused previews prepare only the current chunk; pausing playback defers further lookahead. Stopping, seeking, switching files, or changing preview resolution cancels obsolete work. Proxies contain video only; audio is played from the original file with `ffplay`. Proxy resolution follows the preview size. Changes to the source path, file size, modification time, or proxy resolution prevent reuse of an incompatible cached chunk.
+
+**闲时准备代理** (Prepare proxies while idle) is enabled by default and saved per project as `proxy.idle_render`. While the app remains open, 60 seconds without keyboard or pointer input anywhere in the current desktop session allows it to prepare all project videos, one at a time. Input or foreground preview/playback work cancels the current background chunk promptly; completed chunks remain reusable, and preparation resumes during a later idle period. Background preparation pauses when the 512 MiB cache budget is full instead of evicting and regenerating the library. This is input-idle detection, not a CPU-load or power-state measurement.
+
+The blue line below the timeline shows completed proxy ranges, and **已代理** (Proxied) reports their total duration and percentage. Only complete chunks at the current preview resolution count; unfinished work, gaps, and evicted chunks are excluded.
 
 Proxy generation and playback are local; the app does not upload proxies to a cloud service. Each chosen cache root has a best-effort 512 MiB limit. Cleanup removes older unused completed chunks, protecting active and recently generated chunks, so disk usage can temporarily exceed that limit.
 
@@ -153,12 +157,13 @@ Playback, media view, and proxy settings use `.dit-folder/config.json`. For exam
   "autoplay": true,
   "file_view": "tree",
   "proxy": {
-    "directory": ".dit-folder/proxies"
+    "directory": ".dit-folder/proxies",
+    "idle_render": true
   }
 }
 ```
 
-`autoplay` defaults to enabled. The optional `file_view` accepts `"tree"` or `"list"` and defaults to `"tree"` when omitted. Relative proxy paths are resolved from the project root, not from `.dit-folder`; an absolute path can place proxies elsewhere. The location chooser uses `<project>/.dit-folder/proxies` for the in-project option or `<chosen-folder>/.folder-dit-proxies` for a custom folder. Changing autoplay, media view, or proxy location saves it to this JSON file. The location prompt appears only when the project has no saved proxy location.
+`autoplay` defaults to enabled. The optional `file_view` accepts `"tree"` or `"list"` and defaults to `"tree"` when omitted. Relative proxy paths are resolved from the project root, not from `.dit-folder`; an absolute path can place proxies elsewhere. The location chooser uses `<project>/.dit-folder/proxies` for the in-project option or `<chosen-folder>/.folder-dit-proxies` for a custom folder. Changing autoplay, media view, idle preparation, or proxy location saves it to this JSON file. The location prompt appears only when the project has no saved proxy location.
 
 The scanner skips `.dit-folder`, legacy `dit-config.json`, `.folder-dit-proxies` directories, and the configured cache location, so generated metadata and proxy chunks do not appear as source media. Proxy data is disposable; the database, config, and backups are not. A config is created when project settings are saved or migrated, rather than during compilation.
 
