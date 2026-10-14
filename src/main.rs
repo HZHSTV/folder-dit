@@ -7,7 +7,8 @@ use eframe::egui;
 use folder::media_identity::{
     ScannedMediaIdentity, reconcile_media_identities, scan_media_identities,
 };
-use folder::preferences::ProjectConfig;
+use folder::media_tree::MediaTree;
+use folder::preferences::{FileView, ProjectConfig};
 use folder::proxy::{CHUNK_SECONDS, PROXY_FPS, ProxyCache, ProxyChunk, ProxySize};
 use folder::tagging::{TagRule, TagStore, TagTree, validate_shortcut};
 use folder::{AppConfig, MediaScanner, ProjectRegistry, ScanOptions};
@@ -1173,7 +1174,27 @@ impl eframe::App for FolderApp {
             .resizable(true)
             .default_width(390.0)
             .show(context, |ui| {
-                ui.heading("素材区");
+                ui.horizontal(|ui| {
+                    ui.heading("素材区");
+                    let before = self.preferences.file_view;
+                    ui.selectable_value(&mut self.preferences.file_view, FileView::Tree, "目录树");
+                    ui.selectable_value(&mut self.preferences.file_view, FileView::List, "列表");
+                    if before != self.preferences.file_view {
+                        self.scroll_to_selected = true;
+                        if self.config_error.is_none() {
+                            if let Some(root) = &self.project_root {
+                                if let Err(error) = self.preferences.save(root) {
+                                    self.message = format!("视图设置保存失败：{error}");
+                                }
+                            }
+                        }
+                    }
+                });
+                if self.preferences.file_view == FileView::Tree {
+                    if let Some(root) = &self.project_root {
+                        ui.strong(root.file_name().unwrap_or_default().to_string_lossy());
+                    }
+                }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui
@@ -1289,8 +1310,16 @@ impl eframe::App for FolderApp {
                     });
                 } else {
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        for (index, name) in visible_items {
-                            self.show_media_row(ui, context, index, name);
+                        if self.preferences.file_view == FileView::Tree {
+                            let tree =
+                                MediaTree::from_paths(visible_items.iter().map(|(index, _)| {
+                                    (*index, self.items[*index].relative_path.as_path())
+                                }));
+                            self.show_media_tree(ui, context, &tree);
+                        } else {
+                            for (index, name) in visible_items {
+                                self.show_media_row(ui, context, index, name);
+                            }
                         }
                     });
                 }
@@ -1473,10 +1502,16 @@ impl eframe::App for FolderApp {
                                             "无音频"
                                         });
                                         ui.end_row();
-                                        ui.label("拍摄时间");
-                                        ui.label(
-                                            metadata.capture_time.as_deref().unwrap_or("未读取到"),
-                                        );
+                                        ui.label("拍摄时间（本地）");
+                                        ui.label(metadata.capture_time.as_deref().map_or_else(
+                                            || "未读取到".to_string(),
+                                            |timestamp| {
+                                                folder::file_ops::display_capture_time(timestamp)
+                                                    .unwrap_or_else(|| {
+                                                        format!("{timestamp}（原始值，无有效时区）")
+                                                    })
+                                            },
+                                        ));
                                         ui.end_row();
                                     }
                                     if let Some(error) = &item.probe_error {
@@ -1617,6 +1652,15 @@ impl FolderApp {
         );
         let thumbnail_path = item.absolute_path.clone();
         let thumbnail_type = item.media_type;
+        let duration_pending = self.pending_probes.contains(&thumbnail_path);
+        let duration_label = (thumbnail_type == folder::MediaType::Video).then(|| {
+            format_thumbnail_duration(
+                item.metadata
+                    .as_ref()
+                    .and_then(|data| data.duration_seconds),
+            )
+            .unwrap_or_else(|| if duration_pending { "…" } else { "--:--" }.to_string())
+        });
         let fully_marked = self
             .tags
             .marks
@@ -1682,6 +1726,16 @@ impl FolderApp {
                             response
                         };
                     thumbnail_clicked = thumbnail_response.clicked();
+                    if let Some(duration) = &duration_label {
+                        draw_thumbnail_duration(ui, thumbnail_response.rect, duration);
+                        thumbnail_response.on_hover_text(if duration_pending {
+                            "正在读取视频时长".to_string()
+                        } else if duration == "--:--" {
+                            "无法读取视频时长".to_string()
+                        } else {
+                            format!("视频时长：{duration}")
+                        });
+                    }
                     ui.add_space(6.0);
                     ui.vertical(|ui| {
                         ui.label(media_label);
@@ -1735,6 +1789,40 @@ impl FolderApp {
         if response.clicked() || thumbnail_clicked {
             self.selected = Some(index);
             context.request_repaint();
+        }
+    }
+
+    fn show_media_tree(&mut self, ui: &mut egui::Ui, context: &egui::Context, tree: &MediaTree) {
+        let searching = !self.query.trim().is_empty()
+            || !self.tag_query.trim().is_empty()
+            || !self.date_from_query.trim().is_empty()
+            || !self.date_to_query.trim().is_empty();
+        for directory in &tree.directories {
+            let reveal = self.scroll_to_selected
+                && self
+                    .selected
+                    .and_then(|index| self.items.get(index))
+                    .is_some_and(|item| item.relative_path.starts_with(&directory.path));
+            egui::CollapsingHeader::new(format!(
+                "{} ({})",
+                directory.name,
+                directory.children.file_count()
+            ))
+            .id_salt(("media-directory", &self.project_root, &directory.path))
+            .default_open(true)
+            .open((searching || reveal).then_some(true))
+            .show(ui, |ui| {
+                self.show_media_tree(ui, context, &directory.children)
+            });
+        }
+        for &index in &tree.files {
+            let name = self.items[index]
+                .relative_path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            self.show_media_row(ui, context, index, name);
         }
     }
 
@@ -2010,7 +2098,14 @@ impl FolderApp {
             .iter()
             .enumerate()
             .filter(|(_, item)| self.item_matches_search(item));
-        let visible: Vec<usize> = matching.map(|(index, _)| index).collect();
+        let visible: Vec<usize> = if self.preferences.file_view == FileView::Tree {
+            MediaTree::from_paths(
+                matching.map(|(index, item)| (index, item.relative_path.as_path())),
+            )
+            .file_indices()
+        } else {
+            matching.map(|(index, _)| index).collect()
+        };
         if visible.is_empty() {
             return;
         }
@@ -2940,6 +3035,39 @@ fn status_color(status: folder::MediaStatus) -> egui::Color32 {
     }
 }
 
+fn format_thumbnail_duration(seconds: Option<f64>) -> Option<String> {
+    let seconds = seconds
+        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0 && *seconds < u64::MAX as f64)?;
+    let total_seconds = seconds.floor() as u64;
+    let seconds = total_seconds % 60;
+    let minutes = (total_seconds / 60) % 60;
+    let hours = total_seconds / 3600;
+    Some(if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    })
+}
+
+fn draw_thumbnail_duration(ui: &egui::Ui, thumbnail_rect: egui::Rect, duration: &str) {
+    let painter = ui
+        .painter()
+        .with_clip_rect(thumbnail_rect.intersect(ui.clip_rect()));
+    let galley = painter.layout_no_wrap(
+        duration.to_string(),
+        egui::FontId::monospace(11.0),
+        egui::Color32::WHITE,
+    );
+    let padding = egui::vec2(4.0, 2.0);
+    let badge_size = galley.size() + 2.0 * padding;
+    let badge_rect = egui::Rect::from_min_size(
+        thumbnail_rect.right_bottom() - egui::vec2(3.0, 3.0) - badge_size,
+        badge_size,
+    );
+    painter.rect_filled(badge_rect, 2.0, egui::Color32::from_black_alpha(210));
+    painter.galley(badge_rect.min + padding, galley, egui::Color32::WHITE);
+}
+
 fn format_duration(seconds: f64) -> String {
     let total_seconds = seconds.max(0.0).round() as u64;
     let minutes = total_seconds / 60;
@@ -3065,6 +3193,44 @@ fn human_size(bytes: u64) -> String {
         format!("{} {}", bytes, UNITS[unit])
     } else {
         format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+#[cfg(test)]
+mod thumbnail_duration_tests {
+    use super::format_thumbnail_duration;
+
+    #[test]
+    fn duration_badges_handle_seconds_minutes_and_hours() {
+        for (seconds, expected) in [
+            (0.0, "00:00"),
+            (9.9, "00:09"),
+            (59.99, "00:59"),
+            (60.0, "01:00"),
+            (3599.99, "59:59"),
+            (3600.0, "1:00:00"),
+            (3661.9, "1:01:01"),
+            (360000.0, "100:00:00"),
+        ] {
+            assert_eq!(
+                format_thumbnail_duration(Some(seconds)).as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn unavailable_and_invalid_durations_do_not_show_a_false_length() {
+        for seconds in [
+            None,
+            Some(-1.0),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(f64::NEG_INFINITY),
+            Some(f64::MAX),
+        ] {
+            assert_eq!(format_thumbnail_duration(seconds), None);
+        }
     }
 }
 
