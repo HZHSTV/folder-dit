@@ -6,13 +6,19 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
 def run(arguments):
-    return subprocess.run(
-        arguments, check=True, capture_output=True, text=True, timeout=60
-    ).stdout
+    try:
+        return subprocess.run(
+            arguments, check=True, capture_output=True, text=True, timeout=60
+        ).stdout
+    except subprocess.CalledProcessError as error:
+        sys.stderr.write(error.stderr or "")
+        sys.stderr.flush()
+        raise
 
 
 def main():
