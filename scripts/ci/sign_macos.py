@@ -17,13 +17,13 @@ import sys
 
 SECRET_NAMES = (
     "MACOS_SIGNING_CERTIFICATE_BASE64", "MACOS_SIGNING_CERTIFICATE_PASSWORD",
-    "MACOS_SIGNING_IDENTITY", "APPLE_TEAM_ID", "APPLE_API_KEY_BASE64",
-    "APPLE_API_KEY_ID", "APPLE_API_ISSUER_ID",
+    "MACOS_SIGNING_IDENTITY", "APPLE_TEAM_ID", "APPLE_ID",
+    "APPLE_APP_SPECIFIC_PASSWORD",
 )
 
 
 def run(arguments, timeout=120):
-    # Never print command arguments or raw errors: security takes passwords in argv.
+    # Never print command arguments or raw errors: credential setup uses secrets.
     environment = {k: v for k, v in os.environ.items() if k not in SECRET_NAMES}
     label = " ".join(str(value) for value in arguments[:2]) if arguments[0] in ("security", "xcrun") else str(arguments[0])
     try:
@@ -58,16 +58,11 @@ def validate_request():
             or os.environ.get("GITHUB_REF") != "refs/heads/main"
             or os.environ.get("SIGN_MACOS") != "true"):
         raise RuntimeError("Signing requires a manually requested macOS CI build from main")
-    missing = [name for name in SECRET_NAMES if not os.environ.get(name)]
+    missing = [name for name in SECRET_NAMES if not os.environ.get(name, "").strip()]
     if missing:
         raise RuntimeError("Missing signing secrets: " + ", ".join(missing))
     if not re.fullmatch(r"[A-Z0-9]{10}", os.environ["APPLE_TEAM_ID"]):
         raise RuntimeError("APPLE_TEAM_ID must be a 10-character team identifier")
-    if not re.fullmatch(r"[A-Za-z0-9]{10,}", os.environ["APPLE_API_KEY_ID"]):
-        raise RuntimeError("APPLE_API_KEY_ID must be an App Store Connect key identifier")
-    if not re.fullmatch(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}",
-                        os.environ["APPLE_API_ISSUER_ID"]):
-        raise RuntimeError("APPLE_API_ISSUER_ID must be a team API issuer UUID")
 
 
 def workspace():
@@ -137,12 +132,11 @@ def sign_and_notarize(app):
     directory.mkdir(mode=0o700)  # Refuse to reuse another signing attempt's credentials.
     keychain = directory / "signing.keychain-db"
     certificate = directory / "certificate.p12"
-    api_key = directory / "AuthKey.p8"
+    notary_profile = "folder-dit-notarization"
     try:
         original = shlex.split(run(["security", "list-keychains", "-d", "user"]))
         (directory / "keychains.json").write_text(json.dumps(original), encoding="utf-8")
         write_secret(certificate, "MACOS_SIGNING_CERTIFICATE_BASE64")
-        write_secret(api_key, "APPLE_API_KEY_BASE64")
         password = secrets.token_urlsafe(32)
         run(["security", "create-keychain", "-p", password, keychain])
         run(["security", "set-keychain-settings", "-lut", "21600", keychain])
@@ -153,6 +147,13 @@ def sign_and_notarize(app):
         run(["security", "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:",
              "-s", "-k", password, keychain])
         run(["security", "list-keychains", "-d", "user", "-s", str(keychain), *original])
+        # Validate once and keep the password out of the long-running submit
+        # process. The profile lives only in this attempt's temporary keychain.
+        run(["xcrun", "notarytool", "store-credentials", notary_profile,
+             "--apple-id", os.environ["APPLE_ID"],
+             "--team-id", os.environ["APPLE_TEAM_ID"],
+             "--password", os.environ["APPLE_APP_SPECIFIC_PASSWORD"],
+             "--keychain", keychain])
         identity = signing_identity(run(["security", "find-identity", "-v", "-p",
                                          "codesigning", keychain]))
         for target in (app / "Contents/MacOS/folder", app):
@@ -162,9 +163,9 @@ def sign_and_notarize(app):
         submission = directory / "notarization.zip"
         run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, submission])
         result = json.loads(run([
-            "xcrun", "notarytool", "submit", submission, "--key", api_key,
-            "--key-id", os.environ["APPLE_API_KEY_ID"],
-            "--issuer", os.environ["APPLE_API_ISSUER_ID"], "--wait", "--timeout", "30m",
+            "xcrun", "notarytool", "submit", submission,
+            "--keychain-profile", notary_profile, "--keychain", keychain,
+            "--wait", "--timeout", "30m",
             "--output-format", "json",
         ], timeout=1900))
         submission_id = result.get("id", "unavailable")

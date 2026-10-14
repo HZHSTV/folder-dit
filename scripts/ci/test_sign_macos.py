@@ -28,9 +28,8 @@ class SigningTests(unittest.TestCase):
             "MACOS_SIGNING_CERTIFICATE_PASSWORD": "DO-NOT-LOG-THIS",
             "MACOS_SIGNING_IDENTITY": "Developer ID Application: Test (A123456789)",
             "APPLE_TEAM_ID": "A123456789",
-            "APPLE_API_KEY_BASE64": base64.b64encode(b"fake private key").decode(),
-            "APPLE_API_KEY_ID": "K123456789",
-            "APPLE_API_ISSUER_ID": "11111111-2222-3333-4444-555555555555",
+            "APPLE_ID": "developer@example.invalid",
+            "APPLE_APP_SPECIFIC_PASSWORD": "abcd-efgh-ijkl-mnop",
         }
         self.addCleanup(patch.stopall)
         patch.dict(os.environ, self.environment, clear=True).start()
@@ -65,9 +64,14 @@ class SigningTests(unittest.TestCase):
         self.assertFalse(sign_macos.workspace().exists())
 
     def test_missing_credentials_and_mismatched_team_fail_closed(self):
-        with patch.dict(os.environ, {"APPLE_API_KEY_BASE64": ""}):
-            with self.assertRaisesRegex(RuntimeError, "Missing signing secrets"):
-                sign_macos.validate_request()
+        with patch.object(sign_macos, "run") as execute:
+            for name in ("APPLE_ID", "APPLE_APP_SPECIFIC_PASSWORD"):
+                for value in ("", "   "):
+                    with self.subTest(name=name, value=value), patch.dict(os.environ, {name: value}):
+                        with self.assertRaisesRegex(RuntimeError, "Missing signing secrets: " + name):
+                            sign_macos.sign_and_notarize(self.app)
+            execute.assert_not_called()
+        self.assertFalse(sign_macos.workspace().exists())
         with patch.dict(os.environ, {"APPLE_TEAM_ID": "B123456789"}):
             with self.assertRaisesRegex(RuntimeError, "Expected one valid"):
                 sign_macos.signing_identity(self.command(["security", "find-identity"]))
@@ -84,6 +88,57 @@ class SigningTests(unittest.TestCase):
         self.assertIn(["security", "list-keychains", "-d", "user", "-s", "/test/login.keychain-db"], self.commands)
         self.assertTrue(any(c[:2] == ["security", "delete-keychain"] for c in self.commands))
         self.assertFalse(sign_macos.workspace().exists())
+
+    def test_notarization_uses_password_profile_in_temporary_keychain(self):
+        with patch.object(sign_macos, "run", side_effect=self.command), \
+                patch.object(sign_macos, "write_secret", wraps=sign_macos.write_secret) as write:
+            sign_macos.sign_and_notarize(self.app)
+        write.assert_called_once_with(sign_macos.workspace() / "certificate.p12",
+                                      "MACOS_SIGNING_CERTIFICATE_BASE64")
+        store = next(c for c in self.commands if c[:3] == ["xcrun", "notarytool", "store-credentials"])
+        submit = next(c for c in self.commands if c[:3] == ["xcrun", "notarytool", "submit"])
+        self.assertEqual(store[store.index("--apple-id") + 1], self.environment["APPLE_ID"])
+        self.assertEqual(store[store.index("--team-id") + 1], self.environment["APPLE_TEAM_ID"])
+        self.assertEqual(store[store.index("--password") + 1], self.environment["APPLE_APP_SPECIFIC_PASSWORD"])
+        self.assertEqual(submit[submit.index("--keychain-profile") + 1], store[3])
+        for command in (store, submit):
+            self.assertEqual(command[command.index("--keychain") + 1],
+                             str(sign_macos.workspace() / "signing.keychain-db"))
+            self.assertFalse(set(command) & {"--key", "--key-id", "--issuer", "--sync"})
+        self.assertLess(self.commands.index(store), self.commands.index(submit))
+        self.assertNotIn(self.environment["APPLE_APP_SPECIFIC_PASSWORD"], submit)
+        self.assertNotIn("--password", submit)
+
+    def test_password_validation_failure_cleans_keychain_before_signing(self):
+        def failed(arguments, timeout=120):
+            result = self.command(arguments, timeout)
+            if arguments[:3] == ["xcrun", "notarytool", "store-credentials"]:
+                raise RuntimeError("credential validation failed")
+            return result
+        with patch.object(sign_macos, "run", side_effect=failed):
+            with self.assertRaisesRegex(RuntimeError, "credential validation failed"):
+                sign_macos.sign_and_notarize(self.app)
+        self.assertFalse(any(c[0] == "codesign" or c[:3] == ["xcrun", "notarytool", "submit"]
+                             for c in self.commands))
+        self.assertTrue(any(c[:2] == ["security", "delete-keychain"] for c in self.commands))
+        self.assertFalse(sign_macos.workspace().exists())
+
+    def test_notary_auth_errors_and_timeouts_do_not_expose_credentials(self):
+        apple_id = self.environment["APPLE_ID"]
+        password = self.environment["APPLE_APP_SPECIFIC_PASSWORD"]
+        command = ["xcrun", "notarytool", "store-credentials", "test",
+                   "--apple-id", apple_id, "--password", password]
+        for error in (False, True):
+            with self.subTest(timeout=error):
+                result = subprocess.CompletedProcess(command, 1, apple_id, password)
+                with patch.object(sign_macos.subprocess, "run", return_value=result,
+                                  side_effect=subprocess.TimeoutExpired(command, 120) if error else None) as execute:
+                    with self.assertRaises(RuntimeError) as failure:
+                        sign_macos.run(command)
+                self.assertNotIn(apple_id, str(failure.exception))
+                self.assertNotIn(password, str(failure.exception))
+                for name in sign_macos.SECRET_NAMES:
+                    self.assertNotIn(name, execute.call_args.kwargs["env"])
 
     def test_rejected_notarization_cleans_credentials_without_stapling(self):
         def rejected(arguments, timeout=120):

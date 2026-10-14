@@ -41,7 +41,7 @@ SQLite 通过 `libsqlite3-sys` 的 `bundled` 功能链接，无需单独安装 S
 
 GitHub Actions 运行成功后，可从产物中下载 `folder-dit-macos-arm64` 或 `folder-dit-windows-x86_64`。ZIP 包包含 macOS `.app` 或 Windows `.exe` 及运行说明，产物还附有独立的 SHA-256 校验文件。FFmpeg 仍需单独安装。普通推送/PR 构建，以及保持默认 `sign_macos=false` 的手动运行，均生成未签名测试包；其中 macOS 应用未经公证。
 
-所有者配置 [desktop.yml](.github/workflows/desktop.yml) 签名步骤列出的七个仓库 Secrets 后，可从 `main` 手动运行 **Desktop builds** 并设置 `sign_macos=true`，使用 Developer ID 签名和 Apple 公证。签名仅允许在 `refs/heads/main` 上手动触发。签名运行成功后，`folder-dit-macos-arm64-signed-notarized` 产物包含 `folder-dit-macos-arm64-signed-notarized.zip` 及校验文件。Windows 仍不签名。所有路径均不会发布 GitHub release 或部署应用。目前尚未使用真实凭据验证公证流程；是否成功应以实际运行记录及下载后的应用验证为准。
+所有者配置 [desktop.yml](.github/workflows/desktop.yml) 签名步骤列出的六个仓库 Secrets 后，可从 `main` 手动运行 **Desktop builds** 并设置 `sign_macos=true`，使用 Developer ID 签名和 Apple 公证。公证使用 `APPLE_ID`、`APPLE_TEAM_ID` 和 `APPLE_APP_SPECIFIC_PASSWORD`；启用双重认证后，在 [Apple Account → Sign-In and Security → App-Specific Passwords](https://support.apple.com/en-us/102654) 生成专用密码。必须使用 App 专用密码，不能填入日常登录 Apple 账户的密码。不需要 `.p8`、API Key ID 或 Issuer ID，但仍需仓库 Secrets 和 Actions 权限。签名仅允许在 `refs/heads/main` 上手动触发。签名运行成功后，`folder-dit-macos-arm64-signed-notarized` 产物包含 `folder-dit-macos-arm64-signed-notarized.zip` 及校验文件。Windows 仍不签名。所有路径均不会发布 GitHub release 或部署应用。真实签名及公证仍待验证；是否成功应以实际运行记录及下载后的应用验证为准。
 
 ## 使用桌面应用
 
