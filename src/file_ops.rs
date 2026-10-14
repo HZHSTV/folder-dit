@@ -117,6 +117,39 @@ pub fn move_file_without_overwrite(source: &Path, destination: &Path) -> std::io
     Ok(())
 }
 
+/// Publish a completed temporary file on the same filesystem without replacing
+/// any destination. macOS's exclusive rename also works on volumes without
+/// hard-link support. Other platforms use an atomic hard-link publication.
+pub fn publish_file_without_overwrite(source: &Path, destination: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        unsafe extern "C" {
+            fn renamex_np(
+                from: *const std::ffi::c_char,
+                to: *const std::ffi::c_char,
+                flags: u32,
+            ) -> i32;
+        }
+        let from = CString::new(source.as_os_str().as_bytes())?;
+        let to = CString::new(destination.as_os_str().as_bytes())?;
+        // RENAME_EXCL from the macOS SDK's sys/stdio.h.
+        if unsafe { renamex_np(from.as_ptr(), to.as_ptr(), 0x00000004) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fs::hard_link(source, destination)?;
+        // Publication has succeeded even if cleanup of the temporary name fails.
+        let _ = fs::remove_file(source);
+        Ok(())
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub fn move_to_trash(path: &Path) -> Result<(), String> {
     let script = "on run argv\n    tell application \"Finder\" to delete POSIX file (item 1 of argv)\nend run";

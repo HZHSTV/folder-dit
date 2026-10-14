@@ -1,4 +1,12 @@
+#[cfg(test)]
+mod label_tests;
+#[cfg(test)]
+mod project_tests;
 use eframe::egui;
+use folder::media_identity::{
+    ScannedMediaIdentity, reconcile_media_identities, scan_media_identities,
+};
+use folder::preferences::ProjectConfig;
 use folder::tagging::{TagRule, TagStore, TagTree, validate_shortcut};
 use folder::{AppConfig, MediaScanner, ProjectRegistry, ScanOptions};
 use std::collections::HashSet;
@@ -104,8 +112,10 @@ struct FolderApp {
     text_input_focused: bool,
     scroll_to_selected: bool,
     scanning: bool,
+    scan_generation: u64,
     tags: TagStore,
     tag_path: Option<PathBuf>,
+    tag_load_error: Option<String>,
     show_rules: bool,
     show_organize_plan: bool,
     organize_plan: Vec<OrganizeMove>,
@@ -121,7 +131,11 @@ struct OrganizeMove {
 }
 
 enum WorkerResult {
-    Scan(PathBuf, Result<folder::ScanReport, String>),
+    Scan(
+        u64,
+        PathBuf,
+        Result<(folder::ScanReport, Vec<ScannedMediaIdentity>), String>,
+    ),
     Probe(PathBuf, Result<folder::MediaMetadata, folder::ProbeError>),
     ImageValidation(PathBuf, Result<(), String>),
     Preview(PathBuf, u64, Result<egui::ColorImage, String>),
@@ -264,8 +278,10 @@ impl Default for FolderApp {
             text_input_focused: false,
             scroll_to_selected: false,
             scanning: false,
+            scan_generation: 0,
             tags: TagStore::default(),
             tag_path: None,
+            tag_load_error: None,
             show_rules: false,
             show_organize_plan: false,
             organize_plan: Vec::new(),
@@ -285,58 +301,50 @@ impl FolderApp {
         let Some(root) = &self.project_root else {
             return;
         };
-        let result = AppConfig::default_path().and_then(|registry_path| {
+        let result = (|| {
+            if folder::project_storage::project_database_path(root).exists() {
+                return folder::project_storage::open_project_database(root, None, None);
+            }
+            let registry_path = AppConfig::default_path()?;
             let mut registry = ProjectRegistry::load(registry_path.clone())?;
             let project = registry.register(root)?;
-            Ok(registry_path
+            let legacy_database = registry_path
                 .parent()
                 .unwrap()
                 .join("projects")
                 .join(project.id)
-                .join("project.sqlite3"))
-        });
+                .join("project.sqlite3");
+            folder::project_storage::open_project_database(
+                root,
+                Some(&legacy_database),
+                Some(&legacy_database.with_file_name("tags.tsv")),
+            )
+        })();
         match result {
-            Ok(path) => {
-                let legacy_path = path.with_file_name("tags.tsv");
-                let loaded = if !path.exists() && legacy_path.exists() {
-                    TagStore::load(&legacy_path).and_then(|tags| {
-                        tags.save_sqlite(&path)?;
-                        Ok(tags)
-                    })
-                } else {
-                    TagStore::load_sqlite(&path)
-                };
-                match loaded {
-                    Ok(tags) => {
-                        self.tags = tags;
-                        self.message = "标签规则已加载".into();
-                    }
-                    Err(error) => {
-                        self.tags = TagStore::default();
-                        self.tag_path = None;
-                        self.message = format!("标签规则加载失败：{error}");
-                        return;
-                    }
-                }
+            Ok((path, tags)) => {
+                self.tags = tags;
+                self.tag_load_error = None;
+                self.message = "项目数据库已加载（.dit-folder/project.sqlite3）".into();
                 self.tag_path = Some(path);
             }
             Err(error) => {
                 self.tag_path = None;
                 self.tags = TagStore::default();
+                self.tag_load_error = Some(error.clone());
                 self.message = format!("标签配置路径失败：{error}");
             }
         }
     }
 
-    fn commit_tags(&mut self, next: TagStore) -> bool {
+    fn commit_tags(&mut self, mut next: TagStore) -> bool {
         let Some(path) = &self.tag_path else {
             self.message = "请先选择项目文件夹，或修复无法读取的标签配置".into();
             return false;
         };
-        match next.save_sqlite(path) {
+        match next.save_sqlite_refresh(path) {
             Ok(()) => {
                 self.tags = next;
-                self.message = "标签与标记已保存".into();
+                self.message = "标签、标记与显示名称已保存".into();
                 true
             }
             Err(error) => {
@@ -356,7 +364,11 @@ impl FolderApp {
             .relative_path
             .to_string_lossy()
             .to_lowercase()
-            .contains(&file_query);
+            .contains(&file_query)
+            || self
+                .tags
+                .display_label(&item.relative_path)
+                .is_some_and(|label| label.to_lowercase().contains(&file_query));
         let tag_match = self
             .tags
             .marks
@@ -660,33 +672,18 @@ impl FolderApp {
         }
     }
 
-    fn rename_selected(&mut self) {
-        let Some(index) = self.selected else {
-            self.message = "请先选择一个素材，再按 R 重命名".into();
-            return;
-        };
-        if self.project_root.is_none() || self.tag_path.is_none() {
-            self.message = "请先打开项目，再重命名素材".into();
-            return;
-        }
-        let Some(item) = self.items.get(index).cloned() else {
-            self.message = "当前素材不存在，请刷新项目".into();
-            return;
-        };
-        let Some(mark) = self.tags.marks.get(&item.relative_path) else {
-            self.message = "请先完成分类标记，再按 R 重命名".into();
-            return;
-        };
-        if mark.category.is_empty() {
-            self.message = "完成分类标记后即可按 R 重命名；镜头类别为可选项".into();
-            return;
-        }
+    fn generated_display_label(&self, item: &folder::MediaItem) -> Result<String, String> {
+        let mark = self
+            .tags
+            .marks
+            .get(&item.relative_path)
+            .filter(|mark| !mark.category.is_empty())
+            .ok_or("请先完成分类标记，再生成显示名称；镜头类别为可选项")?;
         if item.media_type == folder::MediaType::Video
             && item.metadata.is_none()
             && self.pending_probes.contains(&item.absolute_path)
         {
-            self.message = "正在读取视频拍摄时间，请稍后再按 R 重命名".into();
-            return;
+            return Err("正在读取视频拍摄时间，请稍后再生成显示名称".into());
         }
         let date = item
             .metadata
@@ -697,17 +694,15 @@ impl FolderApp {
                 item.modified
                     .and_then(folder::file_ops::media_date_from_modified)
             })
-            .or_else(|| self.tags.manual_dates.get(&item.relative_path).cloned());
-        let Some(date) = date else {
-            self.message = "素材没有可用日期，无法生成文件名".into();
-            return;
-        };
+            .or_else(|| self.tags.manual_dates.get(&item.relative_path).cloned())
+            .ok_or("素材没有可用日期，无法生成显示名称")?;
         let category = self.tags.path_names(&mark.category).join("-");
         let shot = self.tags.path_names(&mark.shot).join("-");
         if category.is_empty() {
-            self.message = "分类路径无效，无法重命名".into();
-            return;
+            return Err("分类路径无效，无法生成显示名称".into());
         }
+        // Keep legacy stems for files physically renamed by older releases. New labels
+        // never change either the source path or that historical record.
         let original_stem = self
             .tags
             .original_names
@@ -718,151 +713,100 @@ impl FolderApp {
                     .file_stem()
                     .map(|stem| stem.to_string_lossy().into_owned())
             })
-            .unwrap_or_default();
-        if original_stem.is_empty() {
-            self.message = "无法读取素材原始名称".into();
-            return;
-        }
+            .filter(|stem| !stem.is_empty())
+            .ok_or("无法读取素材原始名称")?;
         let category = safe_filename_component(&category);
         let original_stem = safe_filename_component(&original_stem);
         let base = if shot.is_empty() {
             format!("{date}_{category}_{original_stem}")
         } else {
             format!(
-                "{date}_{category}_{}_{}",
-                safe_filename_component(&shot),
-                original_stem
+                "{date}_{category}_{}_{original_stem}",
+                safe_filename_component(&shot)
             )
         };
-        let extension = item
-            .absolute_path
-            .extension()
-            .map(|extension| extension.to_string_lossy().into_owned());
-        let Some(parent) = item.absolute_path.parent() else {
-            self.message = "无法确定素材所在目录".into();
-            return;
-        };
+        Ok(item.absolute_path.extension().map_or_else(
+            || base.clone(),
+            |extension| format!("{base}.{}", extension.to_string_lossy()),
+        ))
+    }
 
-        self.stop_playback();
-        self.preview_path = None;
-        self.preview_texture = None;
-        self.playback_texture = None;
-        let mut renamed = None;
-        for suffix in 0_u32.. {
-            let stem = if suffix == 0 {
-                base.clone()
-            } else {
-                format!("{base}_{suffix}")
-            };
-            let file_name = extension
-                .as_ref()
-                .map_or_else(|| stem.clone(), |extension| format!("{stem}.{extension}"));
-            let target = parent.join(file_name);
-            if target == item.absolute_path {
-                renamed = Some(target);
-                break;
-            }
-            match folder::file_ops::move_file_without_overwrite(&item.absolute_path, &target) {
-                Ok(()) => {
-                    renamed = Some(target);
-                    break;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => {
-                    self.message = format!("重命名失败，原文件已保留：{error}");
-                    return;
-                }
-            }
-        }
-        let Some(target) = renamed else {
-            self.message = "无法找到不冲突的文件名".into();
+    fn rename_selected(&mut self) {
+        let Some(index) = self.selected else {
+            self.message = "请先选择一个素材，再按 R 生成显示名称".into();
             return;
         };
-        let relative_target = target
-            .strip_prefix(self.project_root.as_ref().unwrap())
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(|_| target.clone());
-        let mut next = self.tags.clone();
-        next.move_media_record(&item.relative_path, relative_target.clone(), original_stem);
-        if !self.commit_tags(next) {
-            if target != item.absolute_path {
-                if let Err(error) =
-                    folder::file_ops::move_file_without_overwrite(&target, &item.absolute_path)
-                {
-                    self.message = format!(
-                        "数据库保存失败；文件已重命名为 {}，回滚也失败：{error}",
-                        target.display()
-                    );
-                }
-            }
+        if self.project_root.is_none() || self.tag_path.is_none() {
+            self.message = "请先打开项目，再生成显示名称".into();
             return;
         }
-        if let Some(item) = self.items.get_mut(index) {
-            item.relative_path = relative_target;
-            item.absolute_path = target.clone();
+        let Some(item) = self.items.get(index) else {
+            self.message = "当前素材不存在，请刷新项目".into();
+            return;
+        };
+        let label = match self.generated_display_label(item) {
+            Ok(label) => label,
+            Err(error) => {
+                self.message = error;
+                return;
+            }
+        };
+        let mut next = self.tags.clone();
+        next.display_labels
+            .insert(item.relative_path.clone(), label.clone());
+        if self.commit_tags(next) {
+            self.message = format!("已保存显示名称：{label}（原文件名未改变）");
         }
-        self.stop_playback();
-        self.preview_path = None;
-        self.preview_request = None;
-        self.preview_texture = None;
-        self.playback_texture = None;
-        self.selected_at = None;
-        self.message = format!(
-            "已重命名：{}",
-            target.file_name().unwrap_or_default().to_string_lossy()
-        );
     }
 
     fn rename_all(&mut self, context: &egui::Context) {
         if self.project_root.is_none() || self.tag_path.is_none() {
-            self.message = "请先打开项目，再执行全部重命名".into();
+            self.message = "请先打开项目，再批量生成显示名称".into();
             return;
         }
-        let candidates: Vec<usize> = self
+        let candidates: Vec<_> = self
             .items
             .iter()
-            .enumerate()
-            .filter_map(|(index, item)| {
+            .filter(|item| {
                 self.tags
                     .marks
                     .get(&item.relative_path)
                     .is_some_and(|mark| !mark.category.is_empty())
-                    .then_some(index)
             })
             .collect();
-        if candidates.iter().any(|index| {
-            let item = &self.items[*index];
+        if candidates.iter().any(|item| {
             item.media_type == folder::MediaType::Video
                 && item.metadata.is_none()
                 && self.pending_probes.contains(&item.absolute_path)
         }) {
-            self.message = "正在读取已分类视频的拍摄时间，请稍后再执行全部重命名".into();
+            self.message = "正在读取已分类视频的拍摄时间，请稍后再批量生成显示名称".into();
             return;
         }
-        let previous_selection = self.selected;
-        let mut renamed = 0;
-        for index in &candidates {
-            self.selected = Some(*index);
-            self.rename_selected();
-            if self.message.starts_with("已重命名：") {
-                renamed += 1;
+        let mut next = self.tags.clone();
+        let mut saved = 0;
+        let mut errors = Vec::new();
+        for item in &candidates {
+            match self.generated_display_label(item) {
+                Ok(label) => {
+                    next.display_labels
+                        .insert(item.relative_path.clone(), label);
+                    saved += 1;
+                }
+                Err(error) => errors.push(format!("{}：{error}", item.relative_path.display())),
             }
         }
-        self.selected = previous_selection.filter(|index| *index < self.items.len());
-        self.stop_playback();
-        self.preview_path = None;
-        self.preview_request = None;
-        self.preview_texture = None;
-        self.playback_texture = None;
-        self.loaded_preview_seconds = None;
-        self.selected_at = None;
-        self.thumbnails.clear();
-        self.failed_thumbnails.clear();
-        self.pending_thumbnails.clear();
         let unclassified = self.items.len().saturating_sub(candidates.len());
+        // Publish all new mappings together; a failed save leaves every previous
+        // label in memory and on disk intact. Playback and source paths stay valid.
+        if saved > 0 && !self.commit_tags(next) {
+            return;
+        }
         self.message = format!(
-            "批量重命名完成：成功 {renamed} 个，已分类但未完成 {} 个，未分类跳过 {unclassified} 个",
-            candidates.len().saturating_sub(renamed),
+            "显示名称已保存 {saved} 个，未完成 {} 个，未分类跳过 {unclassified} 个；原文件名未改变{}",
+            errors.len(),
+            errors
+                .first()
+                .map_or(String::new(), |error| format!("。{error}")),
         );
         context.request_repaint();
     }
@@ -952,7 +896,7 @@ impl FolderApp {
             .resizable(true)
             .show(context, |ui| {
                 ui.label("分类和镜头类别使用独立标签树。选择左侧标签可编辑；新增根标签或子标签后，在右侧填写并保存。");
-                ui.label("快捷键支持 A–Z、0–9 和 Ctrl / Alt / Shift / Cmd 组合。R 用于重命名，D 用于删除，不能分配给标签。");
+                ui.label("快捷键支持 A–Z、0–9 和 Ctrl / Alt / Shift / Cmd 组合。R 用于生成显示名称，D 用于删除，不能分配给标签。");
                 ui.add_space(8.0);
                 ui.columns(2, |columns| {
                     columns[0].set_min_width(390.0);
@@ -1159,7 +1103,9 @@ impl eframe::App for FolderApp {
                         self.project_root.is_some() && self.tag_path.is_some(),
                         egui::Button::new("导入 SQLite"),
                     )
-                    .on_hover_text("用 SQLite 数据库中的标签规则和素材标记替换当前项目数据")
+                    .on_hover_text(
+                        "用 SQLite 数据库中的标签规则、素材标记和显示名称映射替换当前项目数据",
+                    )
                     .clicked()
                 {
                     self.import_tag_database();
@@ -1169,7 +1115,7 @@ impl eframe::App for FolderApp {
                         self.project_root.is_some() && self.tag_path.is_some(),
                         egui::Button::new("导出 SQLite"),
                     )
-                    .on_hover_text("导出标签、快捷键、素材标记和重命名信息")
+                    .on_hover_text("导出标签、快捷键、素材标记和显示名称映射")
                     .clicked()
                 {
                     self.export_tag_database();
@@ -1208,7 +1154,7 @@ impl eframe::App for FolderApp {
                     if ui
                         .add_enabled(
                             self.project_root.is_some() && self.selected.is_some(),
-                            egui::Button::new("重命名 (R)"),
+                            egui::Button::new("生成显示名称 (R)"),
                         )
                         .clicked()
                     {
@@ -1230,9 +1176,9 @@ impl eframe::App for FolderApp {
                                 && self.tag_path.is_some()
                                 && !self.scanning
                                 && !probe_in_progress,
-                            egui::Button::new("全部重命名"),
+                            egui::Button::new("批量生成显示名称"),
                         )
-                        .on_hover_text("按当前标记重命名所有已分类素材")
+                        .on_hover_text("按当前标记生成显示名称；原文件名不变")
                         .clicked()
                     {
                         self.rename_all(context);
@@ -1252,7 +1198,10 @@ impl eframe::App for FolderApp {
                 });
                 ui.add_space(6.0);
                 self.text_input_focused |= ui
-                    .add(egui::TextEdit::singleline(&mut self.query).hint_text("搜索文件名"))
+                    .add(
+                        egui::TextEdit::singleline(&mut self.query)
+                            .hint_text("搜索文件名或显示名称"),
+                    )
                     .has_focus();
                 self.text_input_focused |= ui
                     .add(
@@ -1314,6 +1263,11 @@ impl eframe::App for FolderApp {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         for (index, name) in visible_items {
                             let item = &self.items[index];
+                            let display_name = self
+                                .tags
+                                .display_label(&item.relative_path)
+                                .unwrap_or(&name)
+                                .to_owned();
                             let thumbnail_path = item.absolute_path.clone();
                             let thumbnail_type = item.media_type;
                             let fully_marked = self
@@ -1396,12 +1350,14 @@ impl eframe::App for FolderApp {
                                             ui.label(media_label);
                                             ui.add_sized(
                                                 [ui.available_width(), 40.0],
-                                                egui::Button::new(name.clone())
+                                                egui::Button::new(display_name.clone())
                                                     .selected(selected)
                                                     .truncate()
                                                     .frame(false),
                                             )
-                                            .on_hover_text(name)
+                                            .on_hover_text(format!(
+                                                "显示名称：{display_name}\n磁盘文件：{name}"
+                                            ))
                                         })
                                         .inner
                                     })
@@ -1561,8 +1517,15 @@ impl eframe::App for FolderApp {
                                 .num_columns(2)
                                 .spacing([24.0, 8.0])
                                 .show(ui, |ui| {
-                                    ui.label("文件名");
+                                    ui.label("磁盘文件");
                                     ui.monospace(item.relative_path.display().to_string());
+                                    ui.end_row();
+                                    ui.label("显示名称");
+                                    ui.label(
+                                        self.tags
+                                            .display_label(&item.relative_path)
+                                            .unwrap_or("未设置"),
+                                    );
                                     ui.end_row();
                                     ui.label("类型");
                                     ui.label(media_type_label(item.media_type));
@@ -1615,6 +1578,16 @@ impl eframe::App for FolderApp {
                                         ui.end_row();
                                     }
                                 });
+                            if self.tags.display_label(&item.relative_path).is_some()
+                                && ui
+                                    .button("清除显示名称")
+                                    .on_hover_text("删除 SQLite 中的名称映射，显示原文件名")
+                                    .clicked()
+                            {
+                                let mut next = self.tags.clone();
+                                next.display_labels.remove(&item.relative_path);
+                                self.commit_tags(next);
+                            }
                             let has_automatic_date = item
                                 .metadata
                                 .as_ref()
@@ -1736,6 +1709,14 @@ impl FolderApp {
         context.request_repaint();
     }
 
+    fn load_project_config(&mut self) {
+        if let Some(root) = &self.project_root {
+            if let Err(error) = ProjectConfig::migrate_legacy(root) {
+                self.message = format!("项目设置读取失败：{error}");
+            }
+        }
+    }
+
     fn choose_project_folder(&mut self, context: &egui::Context) {
         let Some(path) = rfd::FileDialog::new()
             .set_title("选择 Folder DIT 项目文件夹")
@@ -1747,6 +1728,7 @@ impl FolderApp {
         self.project_root = Some(path);
         self.selected = None;
         self.load_tags();
+        self.load_project_config();
         self.register_project();
         self.scan_current_project(context);
     }
@@ -1772,15 +1754,20 @@ impl FolderApp {
             return;
         };
         self.scanning = true;
-        self.message = "正在扫描项目文件夹…".to_string();
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        let generation = self.scan_generation;
+        self.message = "正在扫描项目文件夹并读取文件指纹…".to_string();
         let sender = self.worker_sender.clone();
         let context = context.clone();
         thread::spawn(move || {
             let mut options = ScanOptions::default();
             options.probe_video = false;
             options.include_unknown = false;
-            let result = MediaScanner::new(options).scan(&root);
-            let _ = sender.send(WorkerResult::Scan(root, result));
+            let result = MediaScanner::new(options).scan(&root).map(|report| {
+                let identities = scan_media_identities(&report.items);
+                (report, identities)
+            });
+            let _ = sender.send(WorkerResult::Scan(generation, root, result));
             context.request_repaint();
         });
     }
@@ -1878,10 +1865,26 @@ impl FolderApp {
     fn poll_workers(&mut self, context: &egui::Context) {
         while let Ok(result) = self.worker_receiver.try_recv() {
             match result {
-                WorkerResult::Scan(root, result) if self.project_root.as_ref() == Some(&root) => {
+                WorkerResult::Scan(generation, root, result)
+                    if generation == self.scan_generation
+                        && self.project_root.as_ref() == Some(&root) =>
+                {
                     self.scanning = false;
                     match result {
-                        Ok(report) => {
+                        Ok((report, identities)) => {
+                            let mut next = self.tags.clone();
+                            let identity_report =
+                                reconcile_media_identities(&mut next, &identities);
+                            let identity_saved = if self.tag_path.is_some() {
+                                !identity_report.changed || self.commit_tags(next)
+                            } else {
+                                self.message = self
+                                    .tag_load_error
+                                    .clone()
+                                    .unwrap_or_else(|| "项目数据库不可用".into());
+                                false
+                            };
+                            let identity_error = (!identity_saved).then(|| self.message.clone());
                             self.stop_playback();
                             self.items = report.items;
                             self.pending_probes.clear();
@@ -1932,6 +1935,27 @@ impl FolderApp {
                             self.preview_seconds = 0.0;
                             self.selected_at = None;
                             self.message = format!("扫描完成：{} 个素材", self.items.len());
+                            if identity_report.relocated > 0 && identity_saved {
+                                self.message.push_str(&format!(
+                                    "；已识别 {} 个移动文件",
+                                    identity_report.relocated
+                                ));
+                            }
+                            if let Some(error) = identity_error {
+                                self.message.push_str(&format!("；{error}"));
+                            }
+                            let warnings: Vec<_> = report
+                                .warnings
+                                .into_iter()
+                                .chain(identity_report.messages)
+                                .collect();
+                            if let Some(first) = warnings.first() {
+                                self.message.push_str(&format!(
+                                    "；{} 条提示：{}",
+                                    warnings.len(),
+                                    first
+                                ));
+                            }
                         }
                         Err(error) => self.message = format!("扫描失败：{error}"),
                     }
