@@ -1,0 +1,10 @@
+[package]
+name = "folder"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = "0.29"
+image = "0.25"
+rfd = "0.15"
+libsqlite3-sys = { version = "0.30", features = ["bundled"] }
