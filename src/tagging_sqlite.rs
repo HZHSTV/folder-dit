@@ -271,7 +271,8 @@ fn read_normalized(db: Db) -> Result<TagStore, String> {
                 id: Some(id),
                 size_bytes: optional_u64(&row, 2)?,
                 first_chunk_sha256: optional_cell(&row, 3).map(str::to_owned),
-                hashed_bytes: optional_u64(&row, 2)?.map(|size| size.min(1048576)),
+                hashed_bytes: optional_u64(&row, 2)?
+                    .map(|size| size.min(crate::media_identity::FIRST_CHUNK_BYTES)),
             },
         );
     }
@@ -402,7 +403,7 @@ pub(super) fn validate_media(store: &TagStore) -> Result<(), String> {
             (None, None, None) => {}
             (Some(size), Some(hash), Some(count))
                 if size <= i64::MAX as u64
-                    && count == size.min(1048576)
+                    && count == size.min(crate::media_identity::FIRST_CHUNK_BYTES)
                     && hash.len() == 64
                     && hash
                         .bytes()
