@@ -1,4 +1,4 @@
-//! One-at-a-time proxy preparation gated by system-wide inactivity.
+//! One-at-a-time selected-video buffering and system-idle project preparation.
 
 use crate::proxy::{CHUNK_FRAMES, IdleChunkResult, ProxyCache, ProxySize};
 use std::path::PathBuf;
@@ -13,6 +13,12 @@ const ACTIVITY_POLL: Duration = Duration::from_millis(100);
 const FULL_CACHE_RETRY: Duration = Duration::from_secs(5);
 
 type IdleClock = Arc<dyn Fn() -> Option<Duration> + Send + Sync>;
+
+#[derive(Clone, Copy)]
+enum PreparationMode {
+    SystemIdle,
+    Selected,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IdleProxyStatus {
@@ -52,10 +58,11 @@ struct Shared {
 }
 
 impl Shared {
-    fn allowed(&self, clock: &IdleClock) -> bool {
+    fn allowed(&self, clock: &IdleClock, mode: PreparationMode) -> bool {
         !self.stopped.load(Ordering::Acquire)
             && !self.foreground_busy.load(Ordering::Acquire)
-            && clock().is_some_and(|idle| idle >= IDLE_THRESHOLD)
+            && (matches!(mode, PreparationMode::Selected)
+                || clock().is_some_and(|idle| idle >= IDLE_THRESHOLD))
     }
 
     fn set_status(&self, status: IdleProxyStatus) {
@@ -92,11 +99,42 @@ impl IdleProxyWorker {
         Self::start_with_clock(paths, cache, size, Arc::new(crate::system_idle::idle_for))
     }
 
+    /// Buffer the selected clip once from `start_chunk` to EOF, including while
+    /// the user is active. Foreground encoders still have priority. Unlike idle
+    /// preparation this uses normal cache eviction, and never cycles back to
+    /// regenerate earlier chunks that were evicted. Initially foreground-busy.
+    pub fn start_selected(
+        path: PathBuf,
+        start_chunk: u64,
+        cache: Arc<ProxyCache>,
+        size: ProxySize,
+    ) -> Self {
+        Self::start_mode(
+            vec![path],
+            cache,
+            size,
+            Arc::new(|| None),
+            PreparationMode::Selected,
+            start_chunk,
+        )
+    }
+
     fn start_with_clock(
         paths: Vec<PathBuf>,
         cache: Arc<ProxyCache>,
         size: ProxySize,
         clock: IdleClock,
+    ) -> Self {
+        Self::start_mode(paths, cache, size, clock, PreparationMode::SystemIdle, 0)
+    }
+
+    fn start_mode(
+        paths: Vec<PathBuf>,
+        cache: Arc<ProxyCache>,
+        size: ProxySize,
+        clock: IdleClock,
+        mode: PreparationMode,
+        start_chunk: u64,
     ) -> Self {
         let shared = Arc::new(Shared {
             stopped: AtomicBool::new(false),
@@ -109,7 +147,8 @@ impl IdleProxyWorker {
             wait_lock: Mutex::new(()),
         });
         let worker_shared = Arc::clone(&shared);
-        let thread = thread::spawn(move || run(paths, cache, size, clock, worker_shared));
+        let thread =
+            thread::spawn(move || run(paths, cache, size, clock, worker_shared, mode, start_chunk));
         Self {
             shared,
             thread: Some(thread),
@@ -156,12 +195,14 @@ fn run(
     size: ProxySize,
     clock: IdleClock,
     shared: Arc<Shared>,
+    mode: PreparationMode,
+    start_chunk: u64,
 ) {
     let mut file_index = 0;
-    let mut chunk_index = 0;
+    let mut chunk_index = start_chunk;
     let mut last_error = None;
     while file_index < paths.len() && !shared.stopped.load(Ordering::Acquire) {
-        if !shared.allowed(&clock) {
+        if !shared.allowed(&clock, mode) {
             shared.set_status(IdleProxyStatus::Waiting);
             shared.wait(ACTIVITY_POLL);
             continue;
@@ -176,8 +217,8 @@ fn run(
         } else {
             break;
         }
-        // Close the race between the first idle check and installing the job.
-        if !shared.allowed(&clock) {
+        // Close the race between the first eligibility check and installing the job.
+        if !shared.allowed(&clock, mode) {
             control.cancel();
         }
         shared.set_status(IdleProxyStatus::Preparing {
@@ -187,17 +228,26 @@ fn run(
         let job_cache = Arc::clone(&cache);
         let job_control = control.clone();
         let job_path = path.clone();
-        let job = thread::spawn(move || {
-            job_cache.ensure_idle_chunk(
+        let job = thread::spawn(move || match mode {
+            PreparationMode::SystemIdle => job_cache.ensure_idle_chunk(
                 &job_path,
                 chunk_index,
                 size,
                 &job_control.cancelled,
                 &job_control.process,
-            )
+            ),
+            PreparationMode::Selected => job_cache
+                .ensure_chunk(
+                    &job_path,
+                    chunk_index,
+                    size,
+                    &job_control.cancelled,
+                    &job_control.process,
+                )
+                .map(IdleChunkResult::Ready),
         });
         while !job.is_finished() {
-            if !shared.allowed(&clock) {
+            if !shared.allowed(&clock, mode) {
                 control.cancel();
             }
             shared.wait(ACTIVITY_POLL);
@@ -213,7 +263,7 @@ fn run(
         }
         if control.cancelled.load(Ordering::Acquire) {
             // Activity preserves the exact cursor. A completed chunk is reused
-            // on the next idle period, and incomplete output is never published.
+            // when work resumes, and incomplete output is never published.
             continue;
         }
         match result {
@@ -229,7 +279,7 @@ fn run(
                 let revision = cache.revision();
                 let retry_at = Instant::now() + FULL_CACHE_RETRY;
                 while !shared.stopped.load(Ordering::Acquire)
-                    && shared.allowed(&clock)
+                    && shared.allowed(&clock, mode)
                     && cache.revision() == revision
                     && Instant::now() < retry_at
                 {
@@ -511,6 +561,159 @@ mod tests {
         worker.set_foreground_busy(false);
         wait_until(|| worker.thread.as_ref().unwrap().is_finished());
         assert!(matches!(worker.status(), IdleProxyStatus::Error { file, .. } if file == missing));
+        assert_eq!(
+            cache.completed_ranges(&source, size).unwrap(),
+            vec![(0.0, 2.5)]
+        );
+        stop_and_join(worker);
+    }
+
+    #[test]
+    fn selected_clip_ignores_system_activity_and_starts_at_the_requested_chunk() {
+        let fixture = Fixture::new();
+        let Some(source) = fixture.source() else {
+            return;
+        };
+        let cache = Arc::new(ProxyCache::new(fixture.0.join("cache")));
+        let size = ProxySize {
+            width: 160,
+            height: 90,
+        };
+        let clock_calls = Arc::new(AtomicU64::new(0));
+        let calls = Arc::clone(&clock_calls);
+        let worker = IdleProxyWorker::start_mode(
+            vec![source.clone()],
+            Arc::clone(&cache),
+            size,
+            Arc::new(move || {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Some(Duration::ZERO)
+            }),
+            PreparationMode::Selected,
+            1,
+        );
+        thread::sleep(Duration::from_millis(130));
+        assert_eq!(worker.status(), IdleProxyStatus::Waiting);
+        assert!(!fixture.0.join("cache").exists());
+        worker.set_foreground_busy(false);
+        wait_until(|| worker.status() == IdleProxyStatus::Complete);
+        assert_eq!(clock_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            cache.completed_ranges(&source, size).unwrap(),
+            vec![(2.0, 2.5)]
+        );
+        let revision = cache.revision();
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(cache.revision(), revision, "completed work must not cycle");
+        stop_and_join(worker);
+    }
+
+    #[test]
+    fn selected_clip_yields_to_foreground_work_and_resumes_its_cursor() {
+        let fixture = Fixture::new();
+        let Some(source) = fixture.source() else {
+            return;
+        };
+        let cache = Arc::new(ProxyCache::new(fixture.0.join("cache")));
+        let size = ProxySize {
+            width: 3840,
+            height: 2160,
+        };
+        let worker = IdleProxyWorker::start_selected(source.clone(), 1, Arc::clone(&cache), size);
+        worker.set_foreground_busy(false);
+        let mut active = None;
+        wait_until(|| {
+            active = worker.shared.active.lock().unwrap().clone();
+            active
+                .as_ref()
+                .is_some_and(|job| job.process.lock().unwrap().is_some())
+        });
+        let active = active.unwrap();
+        worker.set_foreground_busy(true);
+        assert!(active.cancelled.load(Ordering::Acquire));
+        wait_until(|| worker.status() == IdleProxyStatus::Waiting);
+        assert!(
+            active.process.lock().unwrap().is_none(),
+            "cancelled child was reaped"
+        );
+        let revision = cache.revision();
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(worker.status(), IdleProxyStatus::Waiting);
+        assert_eq!(cache.revision(), revision);
+        worker.set_foreground_busy(false);
+        wait_until(|| worker.status() == IdleProxyStatus::Complete);
+        assert_eq!(
+            cache.completed_ranges(&source, size).unwrap(),
+            vec![(2.0, 2.5)]
+        );
+        stop_and_join(worker);
+    }
+
+    #[test]
+    fn dropping_selected_clip_cancels_and_reaps_without_joining_the_ui() {
+        let fixture = Fixture::new();
+        let Some(source) = fixture.source() else {
+            return;
+        };
+        let worker = IdleProxyWorker::start_selected(
+            source,
+            0,
+            Arc::new(ProxyCache::new(fixture.0.join("cache"))),
+            ProxySize {
+                width: 3840,
+                height: 2160,
+            },
+        );
+        worker.set_foreground_busy(false);
+        let mut active = None;
+        wait_until(|| {
+            active = worker.shared.active.lock().unwrap().clone();
+            active
+                .as_ref()
+                .is_some_and(|job| job.process.lock().unwrap().is_some())
+        });
+        let active = active.unwrap();
+        let shared = Arc::clone(&worker.shared);
+        let start = Instant::now();
+        drop(worker);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(active.cancelled.load(Ordering::Acquire));
+        wait_until(|| shared.active.lock().unwrap().is_none());
+        assert!(
+            active.process.lock().unwrap().is_none(),
+            "dropped worker reaped its child"
+        );
+    }
+
+    #[test]
+    fn selected_clip_can_evict_old_cache_instead_of_waiting_at_the_idle_budget() {
+        let fixture = Fixture::new();
+        let Some(source) = fixture.source() else {
+            return;
+        };
+        let root = fixture.0.join("cache");
+        let directory = root.join("source-0123456789abcdef");
+        fs::create_dir_all(&directory).unwrap();
+        let filler = directory.join("chunk-00000000000000000000.ts");
+        let file = fs::File::create(&filler).unwrap();
+        file.set_len(512 * 1024 * 1024).unwrap();
+        file.set_times(
+            fs::FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(120)),
+        )
+        .unwrap();
+        drop(file);
+        let cache = Arc::new(ProxyCache::new(root));
+        let size = ProxySize {
+            width: 160,
+            height: 90,
+        };
+        let worker = IdleProxyWorker::start_selected(source.clone(), 0, Arc::clone(&cache), size);
+        worker.set_foreground_busy(false);
+        wait_until(|| worker.status() == IdleProxyStatus::Complete);
+        assert!(
+            !filler.exists(),
+            "selected buffering may evict old unleased chunks"
+        );
         assert_eq!(
             cache.completed_ranges(&source, size).unwrap(),
             vec![(0.0, 2.5)]
