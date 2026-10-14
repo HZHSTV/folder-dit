@@ -9,7 +9,7 @@ use folder::media_identity::{
 };
 use folder::media_tree::MediaTree;
 use folder::preferences::{FileView, ProjectConfig};
-use folder::proxy::{CHUNK_SECONDS, PROXY_FPS, ProxyCache, ProxyChunk, ProxySize};
+use folder::proxy::{CHUNK_FRAMES, PROXY_FPS, ProxyCache, ProxyChunk, ProxySize};
 use folder::tagging::{TagRule, TagStore, TagTree, validate_shortcut};
 use folder::{AppConfig, MediaScanner, ProjectRegistry, ScanOptions};
 use std::collections::HashSet;
@@ -2594,8 +2594,7 @@ fn seek_frame(seconds: f64) -> Result<(u64, u64), String> {
         return Err("预览时间无效".into());
     }
     let frame = (seconds * PROXY_FPS - 1e-7).ceil().max(0.0) as u64;
-    let frames_per_chunk = (CHUNK_SECONDS * PROXY_FPS) as u64;
-    Ok((frame / frames_per_chunk, frame % frames_per_chunk))
+    Ok((frame / CHUNK_FRAMES, frame % CHUNK_FRAMES))
 }
 
 fn finish_process(slot: &Mutex<Option<std::process::Child>>, kill: bool) -> Result<(), String> {
@@ -2756,7 +2755,7 @@ fn run_proxy_decoder(
                 return Ok(());
             }
             // The next chunk is the only speculative work, even for very long clips.
-            let full_chunk = chunk.frame_count == (CHUNK_SECONDS * PROXY_FPS) as u64;
+            let full_chunk = chunk.frame_count == CHUNK_FRAMES;
             if full_chunk {
                 let cache = Arc::clone(&cache);
                 let control = Arc::clone(&control);
