@@ -107,6 +107,8 @@ struct FolderApp {
     proxy_cache: Option<Arc<ProxyCache>>,
     idle_proxy: Option<IdleProxyWorker>,
     idle_proxy_scope: Option<IdleProxyScope>,
+    selected_proxy: Option<IdleProxyWorker>,
+    selected_proxy_scope: Option<SelectedProxyScope>,
     buffered_ranges: Vec<(f64, f64)>,
     buffered_source: Option<BufferedProxySource>,
     buffered_cache: Option<Arc<ProxyCache>>,
@@ -179,6 +181,14 @@ struct IdleProxyScope {
     cache: Arc<ProxyCache>,
     size: ProxySize,
     sources: Vec<ProxySource>,
+}
+
+struct SelectedProxyScope {
+    root: Option<PathBuf>,
+    scan_generation: u64,
+    source: BufferedProxySource,
+    cache: Arc<ProxyCache>,
+    start_chunk: u64,
 }
 
 enum WorkerResult {
@@ -304,6 +314,8 @@ impl Default for FolderApp {
             proxy_cache: None,
             idle_proxy: None,
             idle_proxy_scope: None,
+            selected_proxy: None,
+            selected_proxy_scope: None,
             buffered_ranges: Vec::new(),
             buffered_source: None,
             buffered_cache: None,
@@ -343,6 +355,95 @@ impl Default for FolderApp {
 }
 
 impl FolderApp {
+    fn stop_selected_proxy(&mut self) {
+        if let Some(worker) = self.selected_proxy.take() {
+            worker.stop();
+        }
+        self.selected_proxy_scope = None;
+    }
+
+    fn selected_proxy_pending(&self) -> bool {
+        self.selected_proxy.as_ref().is_some_and(|worker| {
+            matches!(
+                worker.status(),
+                IdleProxyStatus::Waiting
+                    | IdleProxyStatus::Preparing { .. }
+                    | IdleProxyStatus::CacheFull
+            )
+        })
+    }
+
+    fn playback_encoder_busy(&self) -> bool {
+        self.playback.as_ref().is_some_and(|playback| {
+            playback
+                .control
+                .encoder
+                .try_lock()
+                .map_or(true, |slot| slot.is_some())
+        })
+    }
+
+    fn update_selected_proxy(&mut self, context: &egui::Context) {
+        let scope = self.selected_proxy_source().zip(self.proxy_cache.clone());
+        let Some((source, cache)) = scope.filter(|(source, _)| {
+            !self.scanning
+                && !self.show_proxy_location
+                && self.config_error.is_none()
+                && self.preview_change_at.is_none()
+                && self.preview_path.as_ref() == Some(&source.source.path)
+                && self.preview_proxy_size == Some(source.size)
+                && (self.preview_request.is_some()
+                    || self.playback.is_some()
+                    || self.loaded_preview_seconds.is_some())
+        }) else {
+            self.stop_selected_proxy();
+            return;
+        };
+        let scope_matches = self.selected_proxy_scope.as_ref().is_some_and(|scope| {
+            scope.root == self.project_root
+                && scope.scan_generation == self.scan_generation
+                && scope.source == source
+                && Arc::ptr_eq(&scope.cache, &cache)
+        });
+        if !scope_matches {
+            self.stop_selected_proxy();
+            let Ok((start_chunk, _)) = seek_frame(self.preview_seconds) else {
+                return;
+            };
+            // Revoke the project worker before releasing selected-video work.
+            // This path runs once per selection/seek/size, not per playhead frame.
+            self.pause_idle_proxy();
+            self.selected_proxy = Some(IdleProxyWorker::start_selected(
+                source.source.path.clone(),
+                start_chunk,
+                Arc::clone(&cache),
+                source.size,
+            ));
+            self.selected_proxy_scope = Some(SelectedProxyScope {
+                root: self.project_root.clone(),
+                scan_generation: self.scan_generation,
+                source,
+                cache,
+                start_chunk,
+            });
+        }
+        if self.selected_proxy_pending() {
+            self.pause_idle_proxy();
+        }
+        if let Some(worker) = &self.selected_proxy {
+            // Playback and pause do not themselves block buffering. Only the
+            // foreground still request or an active playback encoder preempts it.
+            worker.set_foreground_busy(
+                self.preview_request.is_some() || self.playback_encoder_busy(),
+            );
+            context.request_repaint_after(if self.selected_proxy_pending() {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_secs(1)
+            });
+        }
+    }
+
     fn pause_idle_proxy(&self) {
         if let Some(worker) = &self.idle_proxy {
             worker.set_foreground_busy(true);
@@ -431,18 +532,12 @@ impl FolderApp {
         if let Some(worker) = &self.idle_proxy {
             // A paused playback may still be finishing its current chunk.
             // Never wait for its process lock on the GUI thread.
-            let encoder_busy = self.playback.as_ref().is_some_and(|playback| {
-                playback
-                    .control
-                    .encoder
-                    .try_lock()
-                    .map_or(true, |slot| slot.is_some())
-            });
             worker.set_foreground_busy(
                 self.is_playing
                     || self.preview_request.is_some()
                     || self.autoplay_pending
-                    || encoder_busy
+                    || self.playback_encoder_busy()
+                    || self.selected_proxy_pending()
                     || self.show_rules
                     || self.show_organize_plan,
             );
@@ -1403,6 +1498,23 @@ impl eframe::App for FolderApp {
         egui::TopBottomPanel::bottom("status").show(context, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(&self.message);
+                if self.selected_proxy_pending() {
+                    ui.separator();
+                    let status = match self.selected_proxy.as_ref().unwrap().status() {
+                        IdleProxyStatus::Preparing { chunk, .. } => {
+                            format!("当前视频缓冲：第 {} 段", chunk + 1)
+                        }
+                        _ => "当前视频缓冲：等待预览".into(),
+                    };
+                    let start_chunk = self
+                        .selected_proxy_scope
+                        .as_ref()
+                        .map_or(0, |scope| scope.start_chunk);
+                    ui.label(status).on_hover_text(format!(
+                        "从第 {} 段向后准备代理，暂停播放时仍会继续。",
+                        start_chunk + 1
+                    ));
+                }
                 if let Some(worker) = &self.idle_proxy {
                     ui.separator();
                     let status = match worker.status() {
@@ -1868,6 +1980,7 @@ impl eframe::App for FolderApp {
         self.show_tag_rules(context);
         self.show_organize_plan(context);
         self.proxy_location_dialog(context);
+        self.update_selected_proxy(context);
         self.update_idle_proxy(context);
     }
 }
@@ -2170,6 +2283,7 @@ impl FolderApp {
         else {
             return;
         };
+        self.stop_selected_proxy();
         self.stop_idle_proxy();
         self.clear_buffered_ranges();
         self.project_input = path.display().to_string();
@@ -2201,6 +2315,7 @@ impl FolderApp {
             self.message = "请先选择项目文件夹".to_string();
             return;
         };
+        self.stop_selected_proxy();
         self.stop_idle_proxy();
         self.clear_buffered_ranges();
         self.scanning = true;
@@ -2617,6 +2732,7 @@ impl FolderApp {
         if let Some(control) = self.preview_control.take() {
             control.stop();
         }
+        self.stop_selected_proxy();
         let cache = self.proxy_cache.clone();
         self.pause_idle_proxy();
         let control = Arc::new(PlaybackControl::default());
@@ -2665,7 +2781,9 @@ impl FolderApp {
                 playback.control.stop();
             }
         } else {
-            self.stop_playback();
+            // Starting playback reuses the selected video's background fill.
+            // Explicit seek/selection/stop paths still cancel both kinds of work.
+            self.stop_foreground_playback();
         }
         self.preview_proxy_size = Some(proxy_size);
         self.preview_error = None;
@@ -2692,6 +2810,11 @@ impl FolderApp {
     }
 
     fn stop_playback(&mut self) {
+        self.stop_selected_proxy();
+        self.stop_foreground_playback();
+    }
+
+    fn stop_foreground_playback(&mut self) {
         self.preview_generation = self.preview_generation.wrapping_add(1);
         if let Some(control) = self.preview_control.take() {
             control.stop();
@@ -2875,6 +2998,61 @@ mod idle_proxy_ui_tests {
         assert!(app.idle_proxy.is_none());
         drop(app);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn selected_buffer_tracks_source_cache_and_size_but_not_natural_playhead_progress() {
+        let mut app = app_with_range_request();
+        let context = egui::Context::default();
+        app.preview_path = Some(app.items[0].absolute_path.clone());
+        app.preview_proxy_size = Some(ProxySize::for_preview_width(app.preview_available_width));
+        // Keep the fake source's worker waiting; no filesystem work belongs in
+        // this scope/lifecycle test.
+        app.preview_request = Some((app.items[0].absolute_path.clone(), 0));
+        app.update_selected_proxy(&context);
+        assert_eq!(app.selected_proxy_scope.as_ref().unwrap().start_chunk, 0);
+        app.preview_seconds = 5.0;
+        app.is_playing = true;
+        app.update_selected_proxy(&context);
+        assert_eq!(app.selected_proxy_scope.as_ref().unwrap().start_chunk, 0);
+        app.items[0].size += 1;
+        app.update_selected_proxy(&context);
+        assert_eq!(app.selected_proxy_scope.as_ref().unwrap().start_chunk, 2);
+        assert_eq!(
+            app.selected_proxy_scope
+                .as_ref()
+                .unwrap()
+                .source
+                .source
+                .bytes,
+            101
+        );
+        app.proxy_cache = Some(Arc::new(ProxyCache::new(PathBuf::from("/new-cache"))));
+        app.update_selected_proxy(&context);
+        assert!(Arc::ptr_eq(
+            &app.selected_proxy_scope.as_ref().unwrap().cache,
+            app.proxy_cache.as_ref().unwrap()
+        ));
+        app.preview_available_width = 640.0;
+        app.update_selected_proxy(&context);
+        assert!(
+            app.selected_proxy.is_none(),
+            "wait until the resized foreground preview is installed"
+        );
+        app.preview_proxy_size = Some(ProxySize::for_preview_width(640.0));
+        app.update_selected_proxy(&context);
+        assert_eq!(
+            app.selected_proxy_scope
+                .as_ref()
+                .unwrap()
+                .source
+                .size
+                .height,
+            360
+        );
+        app.selected = None;
+        app.update_selected_proxy(&context);
+        assert!(app.selected_proxy.is_none());
     }
 }
 
@@ -3720,7 +3898,7 @@ mod playback_tests {
     }
 
     #[test]
-    fn selection_prepares_only_current_chunk_immediately_and_resizing_refreshes_it() {
+    fn foreground_selection_prepares_current_chunk_immediately_and_resizing_refreshes_it() {
         let Some(fixture) = Fixture::new() else {
             return;
         };
@@ -3747,7 +3925,11 @@ mod playback_tests {
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_some_and(|extension| extension == "ts"))
             .collect::<Vec<_>>();
-        assert_eq!(chunks.len(), 1, "paused selection must not prefetch ahead");
+        assert_eq!(
+            chunks.len(),
+            1,
+            "the foreground still request only prepares its current chunk"
+        );
         assert_eq!(
             chunks[0].file_name().unwrap(),
             "chunk-00000000000000000000.ts"
@@ -3770,6 +3952,100 @@ mod playback_tests {
         assert_eq!(
             std::fs::metadata(&chunks[0]).unwrap().modified().unwrap(),
             modified
+        );
+    }
+
+    fn wait_for_selected_buffer(app: &mut FolderApp, context: &egui::Context) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            app.poll_workers(context);
+            app.update_selected_proxy(context);
+            match app.selected_proxy.as_ref().unwrap().status() {
+                IdleProxyStatus::Complete => break,
+                IdleProxyStatus::Error { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+            assert!(
+                Instant::now() < deadline,
+                "selected video did not finish buffering"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn paused_selection_buffers_to_end_even_with_project_idle_render_disabled() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let context = egui::Context::default();
+        let mut app = fixture.paused_app();
+        app.preferences.proxy.idle_render = false;
+        app.update_preview(&context);
+        app.update_selected_proxy(&context);
+        assert!(app.selected_proxy.is_some());
+        assert_eq!(
+            app.selected_proxy.as_ref().unwrap().status(),
+            IdleProxyStatus::Waiting
+        );
+        wait_for_still(&mut app, &context);
+        wait_for_selected_buffer(&mut app, &context);
+        assert!(!app.is_playing && app.playback.is_none());
+        assert_eq!(
+            fixture
+                .cache
+                .completed_ranges(&fixture.source, ProxySize::for_preview_width(640.0))
+                .unwrap(),
+            vec![(0.0, 9.0)],
+        );
+        // Advancing the playhead must not restart the completed fill or change
+        // the original starting chunk. Explicit seeks use stop_playback below.
+        app.preview_seconds = 5.0;
+        app.update_selected_proxy(&context);
+        assert_eq!(app.selected_proxy_scope.as_ref().unwrap().start_chunk, 0);
+        assert_eq!(
+            app.selected_proxy.as_ref().unwrap().status(),
+            IdleProxyStatus::Complete
+        );
+        app.stop_playback();
+        assert!(app.selected_proxy.is_none());
+    }
+
+    #[test]
+    fn explicit_seek_restarts_selected_buffer_from_new_chunk_and_drops_stale_preparation() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let context = egui::Context::default();
+        let mut app = fixture.paused_app();
+        app.update_preview(&context);
+        app.update_selected_proxy(&context);
+        let old_preview = Arc::clone(app.preview_control.as_ref().unwrap());
+        let old_generation = app.preview_generation;
+        app.preview_seconds = 6.1;
+        app.stop_playback();
+        assert!(old_preview.stop.load(Ordering::Relaxed));
+        assert!(app.selected_proxy.is_none());
+        assert_ne!(app.preview_generation, old_generation);
+        app.update_preview(&context);
+        app.update_selected_proxy(&context);
+        assert_eq!(app.selected_proxy_scope.as_ref().unwrap().start_chunk, 3);
+        wait_for_still(&mut app, &context);
+        wait_for_selected_buffer(&mut app, &context);
+        assert!(!app.is_playing);
+        let ranges = fixture
+            .cache
+            .completed_ranges(&fixture.source, ProxySize::for_preview_width(640.0))
+            .unwrap();
+        assert!(
+            ranges.contains(&(6.0, 9.0)),
+            "missing forward buffer: {ranges:?}"
+        );
+        assert!(
+            ranges
+                .iter()
+                .all(|(start, end)| *end <= 2.0 || *start >= 6.0),
+            "seek unexpectedly filled the skipped middle: {ranges:?}"
         );
     }
 
