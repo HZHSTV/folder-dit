@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
-pub const CHUNK_SECONDS: f64 = 4.0;
+pub const CHUNK_SECONDS: f64 = 2.0;
 pub const PROXY_FPS: f64 = 24.0;
 pub const CHUNK_FRAMES: u64 = (CHUNK_SECONDS * PROXY_FPS) as u64;
-const FORMAT_VERSION: &str = "folder-dit-proxy-v1-h264-crf28-24fps";
+const FORMAT_VERSION: &str = "folder-dit-proxy-v2-h264-crf28-24fps-2s";
 const CACHE_LIMIT: u64 = 512 * 1024 * 1024;
 const EVICTION_AGE: Duration = Duration::from_secs(60);
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
@@ -631,7 +631,7 @@ mod tests {
             return;
         };
         let first = chunk(&fixture, 0).unwrap();
-        assert_eq!(first.frame_count, 96);
+        assert_eq!(first.frame_count, 48);
         assert_eq!(first.start_seconds, 0.0);
         let modified = fs::metadata(&first.path).unwrap().modified().unwrap();
         let bytes = fs::read(&first.path).unwrap();
@@ -655,19 +655,19 @@ mod tests {
         let Some(fixture) = Fixture::new() else {
             return;
         };
-        let second = chunk(&fixture, 1).unwrap();
+        let second = chunk(&fixture, 2).unwrap();
         assert_eq!(second.start_seconds, 4.0);
-        assert_eq!(second.frame_count, 96);
+        assert_eq!(second.frame_count, 48);
         let pixel = first_pixel(&second.path);
         assert!(
             pixel[2] > 200 && pixel[0] < 20 && pixel[1] < 20,
             "{pixel:?}"
         );
-        let final_chunk = chunk(&fixture, 2).unwrap();
+        let final_chunk = chunk(&fixture, 4).unwrap();
         assert_eq!(final_chunk.frame_count, 36);
         let pixel = first_pixel(&final_chunk.path);
         assert!(pixel[1] > 90 && pixel[0] < 20 && pixel[2] < 20, "{pixel:?}");
-        assert!(chunk(&fixture, 3).is_none());
+        assert!(chunk(&fixture, 5).is_none());
         assert!(chunk(&fixture, 100).is_none());
     }
 
