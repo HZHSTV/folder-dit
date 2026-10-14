@@ -14,6 +14,7 @@ pub mod preferences;
 pub mod project_storage;
 pub mod proxy;
 pub mod tagging;
+pub mod video_export;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
@@ -389,10 +390,14 @@ impl MediaScanner {
                 }
             };
             let path = entry.path();
+            let temporary_export = entry.file_name().to_str().is_some_and(|name| {
+                name.starts_with(".folder-dit-export-") && name.ends_with(".tmp.mp4")
+            });
             // Reserved application artifacts must never become source media.
             if entry.file_name() == ".dit-folder"
                 || entry.file_name() == ".folder-dit-proxies"
                 || entry.file_name() == "dit-config.json"
+                || temporary_export
             {
                 continue;
             }
@@ -508,6 +513,7 @@ mod tests {
     fn scanner_excludes_config_and_proxy_directories() {
         let root = temporary_directory();
         fs::write(root.join("source.jpg"), b"image").unwrap();
+        fs::write(root.join(".folder-dit-export-fixture.tmp.mp4"), b"partial").unwrap();
         for directory in [".folder-dit-proxies", ".dit-folder", "custom cache"] {
             fs::create_dir(root.join(directory)).unwrap();
             fs::write(root.join(directory).join("proxy.mp4"), b"proxy").unwrap();

@@ -2,6 +2,7 @@
 mod label_tests;
 #[cfg(test)]
 mod project_tests;
+mod timeline;
 
 use eframe::egui;
 use folder::media_identity::{
@@ -98,6 +99,10 @@ struct FolderApp {
     preview_texture: Option<egui::TextureHandle>,
     preview_error: Option<String>,
     preview_seconds: f64,
+    split_in: Option<f64>,
+    split_out: Option<f64>,
+    split_source: Option<PathBuf>,
+    export_job: Option<VideoExportJob>,
     loaded_preview_seconds: Option<f64>,
     playback: Option<PlaybackState>,
     preview_control: Option<Arc<PlaybackControl>>,
@@ -120,6 +125,7 @@ struct FolderApp {
     selected_at: Option<Instant>,
     preview_available_width: f32,
     text_input_focused: bool,
+    timeline_slider_id: Option<egui::Id>,
     scroll_to_selected: bool,
     scanning: bool,
     scan_generation: u64,
@@ -148,8 +154,19 @@ enum WorkerResult {
     ),
     Probe(PathBuf, Result<folder::MediaMetadata, folder::ProbeError>),
     ImageValidation(PathBuf, Result<(), String>),
-    Preview(u64, PathBuf, u64, Result<egui::ColorImage, String>),
+    Preview(
+        u64,
+        PathBuf,
+        u64,
+        Result<(egui::ColorImage, Option<f64>), String>,
+    ),
     Thumbnail(PathBuf, Result<egui::ColorImage, String>),
+    VideoExport(PathBuf, Result<(), String>),
+}
+
+struct VideoExportJob {
+    cancel: Arc<AtomicBool>,
+    worker: thread::JoinHandle<()>,
 }
 
 struct PlaybackState {
@@ -248,6 +265,10 @@ impl Default for FolderApp {
             preview_texture: None,
             preview_error: None,
             preview_seconds: 0.0,
+            split_in: None,
+            split_out: None,
+            split_source: None,
+            export_job: None,
             loaded_preview_seconds: None,
             playback: None,
             preview_control: None,
@@ -270,6 +291,7 @@ impl Default for FolderApp {
             selected_at: None,
             preview_available_width: 800.0,
             text_input_focused: false,
+            timeline_slider_id: None,
             scroll_to_selected: false,
             scanning: false,
             scan_generation: 0,
@@ -289,6 +311,100 @@ impl FolderApp {
     fn new(creation_context: &eframe::CreationContext<'_>) -> Self {
         configure_chinese_font(&creation_context.egui_ctx);
         Self::default()
+    }
+
+    fn selected_video_duration(&self) -> Option<f64> {
+        let item = self.selected.and_then(|index| self.items.get(index))?;
+        if item.media_type != folder::MediaType::Video {
+            return None;
+        }
+        item.metadata
+            .as_ref()?
+            .duration_seconds
+            .filter(|duration| duration.is_finite() && *duration > 0.0)
+    }
+
+    fn mark_video_range(&mut self, mark_in: bool) {
+        let Some(duration) = self.selected_video_duration() else {
+            self.message = "请先选择已读取时长的视频".into();
+            return;
+        };
+        let selected_path = &self.items[self.selected.unwrap()].absolute_path;
+        if self.split_source.as_ref() != Some(selected_path) {
+            self.split_in = None;
+            self.split_out = None;
+            self.split_source = Some(selected_path.clone());
+        }
+        let position = if self.preview_path.as_ref() == Some(selected_path) {
+            self.preview_seconds.clamp(0.0, duration)
+        } else {
+            0.0
+        };
+        if mark_in {
+            self.split_in = Some(position);
+        } else {
+            self.split_out = Some(position);
+        }
+        if let (Some(start), Some(end)) = (self.split_in, self.split_out) {
+            if start > end {
+                std::mem::swap(&mut self.split_in, &mut self.split_out);
+                self.message = format!("已自动交换入点和出点：{end:.3} → {start:.3} 秒");
+                return;
+            }
+        }
+        self.message = format!(
+            "已标记{}：{position:.3} 秒",
+            if mark_in { "入点 (I)" } else { "出点 (O)" }
+        );
+    }
+
+    fn selected_video_range(&self) -> Option<(f64, f64)> {
+        let duration = self.selected_video_duration()?;
+        if self.split_source.as_ref() != Some(&self.items[self.selected?].absolute_path) {
+            return None;
+        }
+        let (start, end) = (self.split_in?, self.split_out?);
+        (start.is_finite() && end.is_finite() && start >= 0.0 && start < end && end <= duration)
+            .then_some((start, end))
+    }
+
+    fn export_selected_range(&mut self, context: &egui::Context) {
+        if self.export_job.is_some() {
+            return;
+        }
+        let Some((start, end)) = self.selected_video_range() else {
+            self.message = "请用 I / O 或标记按钮设置有效范围，出点必须晚于入点".into();
+            return;
+        };
+        let source = self.items[self.selected.unwrap()].absolute_path.clone();
+        let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+        let Some(destination) = rfd::FileDialog::new()
+            .set_title("导出选中范围（保留原视频）")
+            .add_filter("MP4 视频", &["mp4"])
+            .set_file_name(format!("{stem}_{start:.3}-{end:.3}.mp4"))
+            .save_file()
+        else {
+            return;
+        };
+        self.stop_playback();
+        self.autoplay_pending = false;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let sender = self.worker_sender.clone();
+        let context = context.clone();
+        let worker = thread::spawn(move || {
+            let result = folder::video_export::export_video_range(
+                &source,
+                &destination,
+                start,
+                end,
+                &worker_cancel,
+            );
+            let _ = sender.send(WorkerResult::VideoExport(destination, result));
+            context.request_repaint();
+        });
+        self.export_job = Some(VideoExportJob { cancel, worker });
+        self.message = format!("正在导出 {start:.3}–{end:.3} 秒，原视频保持不变…");
     }
 
     fn load_tags(&mut self) {
@@ -965,6 +1081,9 @@ impl FolderApp {
                                 ui.end_row();
                             });
                         if self.draft_rule.shortcut.as_ref().is_some_and(|key| !key.trim().is_empty()) {
+                            if matches!(self.draft_rule.shortcut.as_deref(), Some("I" | "O")) {
+                                ui.colored_label(egui::Color32::LIGHT_RED, "I / O 用于视频入点和出点，请选择其他标签快捷键");
+                            }
                             if let Err(error) = validate_shortcut(self.draft_rule.shortcut.as_deref().unwrap()) {
                                 ui.colored_label(egui::Color32::LIGHT_RED, error);
                             }
@@ -976,7 +1095,11 @@ impl FolderApp {
                                 let mut draft = self.draft_rule.clone();
                                 draft.name = draft.name.trim().to_string();
                                 draft.shortcut = draft.shortcut.map(|key| key.trim().to_string()).filter(|key| !key.is_empty());
-                                match next.upsert(draft) {
+                                let result = if matches!(draft.shortcut.as_deref(), Some("I" | "O"))
+                                    && !self.tags.rules.iter().any(|old| old.id == draft.id && old.shortcut == draft.shortcut) {
+                                    Err("I / O 已用于视频范围标记，请选择其他快捷键".into())
+                                } else { next.upsert(draft) };
+                                match result {
                                     Ok(id) => if self.commit_tags(next) {
                                         self.draft_rule = self.tags.rules.iter().find(|r| r.id == id).unwrap().clone();
                                     },
@@ -1161,6 +1284,19 @@ impl eframe::App for FolderApp {
         egui::TopBottomPanel::bottom("status").show(context, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(&self.message);
+                if let Some(job) = &self.export_job {
+                    ui.spinner();
+                    if ui
+                        .add_enabled(
+                            !job.cancel.load(Ordering::Relaxed),
+                            egui::Button::new("取消导出"),
+                        )
+                        .clicked()
+                    {
+                        job.cancel.store(true, Ordering::Relaxed);
+                        self.message = "正在取消导出…".into();
+                    }
+                }
                 if let Some(root) = &self.project_root {
                     ui.separator();
                     ui.label(format!("素材 {} 个", self.items.len()));
@@ -1234,7 +1370,16 @@ impl eframe::App for FolderApp {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.add_enabled(false, egui::Button::new("分割视频"));
+                    if ui
+                        .add_enabled(
+                            self.selected_video_range().is_some() && self.export_job.is_none(),
+                            egui::Button::new("分割视频"),
+                        )
+                        .on_hover_text("用 I / O 标记入点和出点，再导出选中范围为新 MP4")
+                        .clicked()
+                    {
+                        self.export_selected_range(context);
+                    }
                     if ui
                         .add_enabled(
                             self.project_root.is_some() && self.selected.is_some(),
@@ -1409,34 +1554,57 @@ impl eframe::App for FolderApp {
                                     .and_then(|data| data.duration_seconds)
                                 {
                                     let max_time = duration.max(0.0);
+                                    let (in_point, out_point) = if self.split_source.as_ref()
+                                        == Some(&item.absolute_path)
+                                    {
+                                        (self.split_in, self.split_out)
+                                    } else {
+                                        (None, None)
+                                    };
+                                    let response = timeline::video_timeline(
+                                        ui,
+                                        &mut self.preview_seconds,
+                                        max_time,
+                                        in_point,
+                                        out_point,
+                                    );
+                                    self.timeline_slider_id = Some(response.id);
+                                    let mut seek_changed = response.changed();
                                     ui.horizontal(|ui| {
                                         ui.label("预览时间");
-                                        let response = ui.add(
-                                            egui::Slider::new(
-                                                &mut self.preview_seconds,
-                                                0.0..=max_time,
-                                            )
-                                            .suffix(" 秒"),
+                                        let position = ui.add(
+                                            egui::DragValue::new(&mut self.preview_seconds)
+                                                .range(0.0..=max_time)
+                                                .speed(0.01)
+                                                .fixed_decimals(3)
+                                                .suffix(" 秒"),
                                         );
-                                        if response.changed() {
-                                            self.loaded_preview_seconds = None;
-                                            self.preview_change_at = Some(Instant::now());
-                                            self.stop_playback();
-                                            self.autoplay_pending = false;
-                                            self.playback_texture = None;
-                                            context
-                                                .request_repaint_after(Duration::from_millis(150));
-                                        }
-                                        ui.label(format!(
-                                            "{:.2} / {:.2} 秒",
-                                            self.preview_seconds, max_time
-                                        ));
+                                        self.text_input_focused |= position.has_focus();
+                                        seek_changed |= position.changed();
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(format!("总时长 {max_time:.3} 秒"));
+                                            },
+                                        );
                                     });
+                                    if seek_changed {
+                                        self.loaded_preview_seconds = None;
+                                        self.preview_change_at = Some(Instant::now());
+                                        self.stop_playback();
+                                        self.autoplay_pending = false;
+                                        self.playback_texture = None;
+                                        context.request_repaint_after(Duration::from_millis(150));
+                                    }
                                 }
                             }
                             if item.media_type == folder::MediaType::Video {
                                 ui.horizontal(|ui| {
-                                    let label = if self.is_playing { "暂停" } else { "播放" };
+                                    let label = if self.is_playing {
+                                        "暂停 (空格)"
+                                    } else {
+                                        "播放 (空格)"
+                                    };
                                     if ui.button(label).clicked() {
                                         self.toggle_playback(&item, context);
                                     }
@@ -1446,6 +1614,81 @@ impl eframe::App for FolderApp {
                                             .height
                                     ));
                                 });
+                                ui.horizontal_wrapped(|ui| {
+                                    let ready = self.selected_video_duration().is_some();
+                                    if ui
+                                        .add_enabled(ready, egui::Button::new("标记入点 (I)"))
+                                        .clicked()
+                                    {
+                                        self.mark_video_range(true);
+                                    }
+                                    if ui
+                                        .add_enabled(ready, egui::Button::new("标记出点 (O)"))
+                                        .clicked()
+                                    {
+                                        self.mark_video_range(false);
+                                    }
+                                    ui.label(format!(
+                                        "入点 {} → 出点 {}",
+                                        self.split_in
+                                            .map(|v| format!("{v:.3}s"))
+                                            .unwrap_or_else(|| "未标记".into()),
+                                        self.split_out
+                                            .map(|v| format!("{v:.3}s"))
+                                            .unwrap_or_else(|| "未标记".into())
+                                    ));
+                                    if let Some((start, end)) = self.selected_video_range() {
+                                        ui.label(format!("选中 {:.3} 秒", end - start));
+                                    }
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui
+                                        .add_enabled(
+                                            self.split_in.is_some(),
+                                            egui::Button::new("清除入点"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.split_in = None;
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            self.split_out.is_some(),
+                                            egui::Button::new("清除出点"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.split_out = None;
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            self.split_in.is_some() || self.split_out.is_some(),
+                                            egui::Button::new("清除范围"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.split_in = None;
+                                        self.split_out = None;
+                                        self.split_source = None;
+                                    }
+                                });
+                                if self
+                                    .split_in
+                                    .zip(self.split_out)
+                                    .is_some_and(|(start, end)| start >= end)
+                                {
+                                    ui.colored_label(egui::Color32::LIGHT_RED, "出点必须晚于入点");
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.selected_video_range().is_some()
+                                            && self.export_job.is_none(),
+                                        egui::Button::new("导出选中范围…"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.export_selected_range(context);
+                                }
                             }
                             ui.add_space(14.0);
                             ui.heading("素材信息");
@@ -1969,6 +2212,28 @@ impl FolderApp {
         context.request_repaint();
     }
 
+    fn step_video_frame(&mut self, forward: bool, context: &egui::Context) {
+        if self.is_playing {
+            return;
+        }
+        let Some(duration) = self.selected_video_duration() else {
+            return;
+        };
+        let Some(seconds) = stepped_preview_seconds(self.preview_seconds, duration, forward) else {
+            return;
+        };
+        if seconds == self.preview_seconds {
+            return;
+        }
+        self.stop_playback();
+        self.preview_seconds = seconds;
+        self.loaded_preview_seconds = None;
+        self.preview_change_at = None;
+        self.autoplay_pending = false;
+        self.playback_texture = None;
+        context.request_repaint();
+    }
+
     fn choose_project_folder(&mut self, context: &egui::Context) {
         let Some(path) = rfd::FileDialog::new()
             .set_title("选择 Folder DIT 项目文件夹")
@@ -2025,12 +2290,73 @@ impl FolderApp {
     }
 
     fn handle_keyboard(&mut self, context: &egui::Context) {
+        let timeline_focused = self
+            .timeline_slider_id
+            .is_some_and(|id| context.memory(|memory| memory.has_focus(id)));
         if self.text_input_focused
             || self.show_rules
             || self.show_proxy_location
             || self.show_organize_plan
-            || context.wants_keyboard_input()
         {
+            return;
+        }
+        if let Some(item) = self
+            .selected
+            .and_then(|index| self.items.get(index))
+            .filter(|item| item.media_type == folder::MediaType::Video)
+            .cloned()
+        {
+            // Consume repeats too, so a focused button cannot activate a second
+            // time while Space is held. Text fields and dialogs retain Space.
+            let mut toggle = false;
+            context.input_mut(|input| {
+                input.events.retain(|event| {
+                    if let egui::Event::Key {
+                        key: egui::Key::Space,
+                        pressed: true,
+                        repeat,
+                        modifiers,
+                        ..
+                    } = event
+                    {
+                        if modifiers.is_none() {
+                            toggle |= !repeat;
+                            return false;
+                        }
+                    }
+                    true
+                });
+            });
+            if toggle {
+                self.toggle_playback(&item, context);
+                return;
+            }
+            // Override the slider's pixel-sized arrow increments with exact
+            // preview frames. Consume arrows while playing too, so a focused
+            // slider cannot accidentally seek and stop playback.
+            let mut steps = Vec::new();
+            context.input_mut(|input| {
+                input.events.retain(|event| {
+                    if let egui::Event::Key {
+                        key: key @ (egui::Key::ArrowLeft | egui::Key::ArrowRight),
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } = event
+                    {
+                        if modifiers.is_none() {
+                            steps.push(*key == egui::Key::ArrowRight);
+                            return false;
+                        }
+                    }
+                    true
+                });
+            });
+            for forward in steps {
+                self.step_video_frame(forward, context);
+            }
+        }
+        if context.wants_keyboard_input() && !timeline_focused {
             return;
         }
         let shortcuts: Vec<String> = context.input(|input| {
@@ -2055,6 +2381,11 @@ impl FolderApp {
         });
         for shortcut in shortcuts {
             match shortcut.as_str() {
+                "I" | "O" if self.selected_video_duration().is_some() => {
+                    self.mark_video_range(shortcut == "I");
+                    return;
+                }
+                _ if timeline_focused => return,
                 "R" => {
                     self.rename_selected();
                     return;
@@ -2081,6 +2412,9 @@ impl FolderApp {
                 self.apply_tag(&path, id);
                 return;
             }
+        }
+        if timeline_focused {
+            return;
         }
         let (next, previous) = context.input(|input| {
             (
@@ -2197,6 +2531,9 @@ impl FolderApp {
                             self.preview_texture = None;
                             self.playback_texture = None;
                             self.preview_seconds = 0.0;
+                            self.split_in = None;
+                            self.split_out = None;
+                            self.split_source = None;
                             self.selected_at = None;
                             self.message = format!("扫描完成：{} 个素材", self.items.len());
                             if identity_report.relocated > 0 && identity_saved {
@@ -2223,6 +2560,17 @@ impl FolderApp {
                         }
                         Err(error) => self.message = format!("扫描失败：{error}"),
                     }
+                }
+                WorkerResult::VideoExport(destination, result) => {
+                    if let Some(job) = self.export_job.take() {
+                        let _ = job.worker.join();
+                    }
+                    self.message = match result {
+                        Ok(()) => {
+                            format!("已导出选中范围：{}（原视频未修改）", destination.display())
+                        }
+                        Err(error) => format!("视频导出：{error}"),
+                    };
                 }
                 WorkerResult::Probe(path, result) => {
                     self.pending_probes.remove(&path);
@@ -2275,18 +2623,23 @@ impl FolderApp {
                             && self.preview_path.as_ref() == Some(&path)
                             && current_position == position
                         {
+                            let mut loaded_position = position;
                             match result {
-                                Ok(image) => {
+                                Ok((image, actual_seconds)) => {
                                     self.preview_texture = Some(context.load_texture(
                                         "selected-preview",
                                         image,
                                         egui::TextureOptions::LINEAR,
                                     ));
                                     self.preview_error = None;
+                                    if let Some(seconds) = actual_seconds {
+                                        self.preview_seconds = seconds;
+                                        loaded_position = (seconds * 1000.0) as u64;
+                                    }
                                 }
                                 Err(error) => self.preview_error = Some(error),
                             }
-                            self.loaded_preview_seconds = Some(position as f64 / 1000.0);
+                            self.loaded_preview_seconds = Some(loaded_position as f64 / 1000.0);
                         }
                     }
                 }
@@ -2321,6 +2674,9 @@ impl FolderApp {
             self.preview_request = None;
             self.preview_error = None;
             self.preview_seconds = 0.0;
+            self.split_in = None;
+            self.split_out = None;
+            self.split_source = None;
             self.loaded_preview_seconds = None;
             self.selected_at = Some(Instant::now());
             self.autoplay_pending =
@@ -2519,6 +2875,10 @@ impl FolderApp {
 impl Drop for FolderApp {
     fn drop(&mut self) {
         self.stop_playback();
+        if let Some(job) = self.export_job.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+            let _ = job.worker.join();
+        }
         if let Some(path) = &self.tag_path {
             if let Err(error) = self.tags.save_sqlite(path) {
                 eprintln!("退出前保存项目数据库失败：{error}");
@@ -2596,6 +2956,26 @@ fn seek_frame(seconds: f64) -> Result<(u64, u64), String> {
     let frame = (seconds * PROXY_FPS - 1e-7).ceil().max(0.0) as u64;
     let frames_per_chunk = (CHUNK_SECONDS * PROXY_FPS) as u64;
     Ok((frame / frames_per_chunk, frame % frames_per_chunk))
+}
+
+fn stepped_preview_seconds(seconds: f64, duration: f64, forward: bool) -> Option<f64> {
+    if !seconds.is_finite()
+        || !duration.is_finite()
+        || duration <= 0.0
+        || duration > u32::MAX as f64
+    {
+        return None;
+    }
+    // Still previews round upward to a proxy frame and clamp at the final
+    // frame. Step from that displayed frame, including after arbitrary seeks.
+    let last = ((duration * PROXY_FPS - 1e-7).ceil() - 1.0).max(0.0) as u64;
+    let current = ((seconds.max(0.0) * PROXY_FPS - 1e-7).ceil().max(0.0) as u64).min(last);
+    let next = if forward {
+        current.saturating_add(1).min(last)
+    } else {
+        current.saturating_sub(1)
+    };
+    Some(next as f64 / PROXY_FPS)
 }
 
 fn finish_process(slot: &Mutex<Option<std::process::Child>>, kill: bool) -> Result<(), String> {
@@ -2905,7 +3285,7 @@ fn load_preview_image(
     control: &PlaybackControl,
     cache: Option<&ProxyCache>,
     size: ProxySize,
-) -> Result<egui::ColorImage, String> {
+) -> Result<(egui::ColorImage, Option<f64>), String> {
     let image = match media_type {
         folder::MediaType::Image => {
             image::open(path).map_err(|error| format!("图片无法读取：{error}"))?
@@ -2922,9 +3302,12 @@ fn load_preview_image(
         folder::MediaType::Unknown => return Err("不支持预览此文件".to_string()),
     };
     let image = image.thumbnail(960, 540).to_rgba8();
-    Ok(egui::ColorImage::from_rgba_unmultiplied(
-        [image.width() as usize, image.height() as usize],
-        image.as_raw(),
+    Ok((
+        egui::ColorImage::from_rgba_unmultiplied(
+            [image.width() as usize, image.height() as usize],
+            image.as_raw(),
+        ),
+        None,
     ))
 }
 
@@ -2934,7 +3317,7 @@ fn extract_video_frame(
     control: &PlaybackControl,
     cache: &ProxyCache,
     size: ProxySize,
-) -> Result<egui::ColorImage, String> {
+) -> Result<(egui::ColorImage, Option<f64>), String> {
     let (mut index, mut frame) = seek_frame(seconds)?;
     let mut chunk = cache.ensure_chunk(path, index, size, &control.stop, &control.encoder)?;
     // The slider includes the duration endpoint. Show the last frame there.
@@ -2956,9 +3339,9 @@ fn extract_video_frame(
                 .read_exact(&mut rgba)
                 .map_err(|error| format!("无法读取代理预览：{error}"))?;
         }
-        Ok(egui::ColorImage::from_rgba_unmultiplied(
-            [size.width, size.height],
-            &rgba,
+        Ok((
+            egui::ColorImage::from_rgba_unmultiplied([size.width, size.height], &rgba),
+            Some(chunk.start_seconds + target as f64 / PROXY_FPS),
         ))
     })();
     drop(stdout);
@@ -3253,6 +3636,10 @@ mod playback_tests {
 
     impl Fixture {
         fn new() -> Option<Self> {
+            Self::with_source_filter("testsrc2=duration=9:size=160x90:rate=24")
+        }
+
+        fn with_source_filter(filter: &str) -> Option<Self> {
             let executable = env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
             let version = match std::process::Command::new(&executable)
                 .arg("-version")
@@ -3290,7 +3677,7 @@ mod playback_tests {
                     "-f",
                     "lavfi",
                     "-i",
-                    "testsrc2=duration=9:size=160x90:rate=24",
+                    filter,
                     "-c:v",
                     "mpeg4",
                     "-q:v",
@@ -3501,8 +3888,106 @@ mod playback_tests {
         let second =
             extract_video_frame(&fixture.source, 5.14, &control, &fixture.cache, TEST_SIZE)
                 .unwrap();
-        assert_eq!(first.size, [160, 90]);
-        assert_eq!(first.pixels, second.pixels);
+        assert_eq!(first.0.size, [160, 90]);
+        assert_eq!(first.0.pixels, second.0.pixels);
+        assert!((first.1.unwrap() - 124.0 / PROXY_FPS).abs() < 1e-8);
+        assert_eq!(first.1, second.1);
+        assert!(control.process.lock().unwrap().is_none());
+        assert!(control.encoder.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn eof_still_uses_actual_proxy_timestamp_for_marking_and_backward_step() {
+        let Some(fixture) =
+            Fixture::with_source_filter("testsrc2=duration=8.96:size=160x90:rate=25")
+        else {
+            return;
+        };
+        let control = PlaybackControl::default();
+        let preview = load_preview_image(
+            &fixture.source,
+            folder::MediaType::Video,
+            8.96,
+            &control,
+            Some(&fixture.cache),
+            TEST_SIZE,
+        )
+        .unwrap();
+        // 224 source frames at 25fps produce 215 proxy frames, not ceil(8.96*24).
+        let actual_seconds = 214.0 / PROXY_FPS;
+        assert!((preview.1.unwrap() - actual_seconds).abs() < 1e-8);
+
+        let context = egui::Context::default();
+        let mut app = FolderApp::default();
+        app.items.push(folder::MediaItem {
+            relative_path: PathBuf::from("source.mp4"),
+            absolute_path: fixture.source.clone(),
+            media_type: folder::MediaType::Video,
+            status: folder::MediaStatus::Ready,
+            size: std::fs::metadata(&fixture.source).unwrap().len(),
+            modified: None,
+            metadata: Some(folder::MediaMetadata {
+                duration_seconds: Some(8.96),
+                width: Some(160),
+                height: Some(90),
+                video_codec: Some("mpeg4".into()),
+                audio_codec: None,
+                has_audio: false,
+                capture_time: None,
+            }),
+            probe_error: None,
+        });
+        app.selected = Some(0);
+        app.preview_path = Some(fixture.source.clone());
+        app.proxy_cache = Some(Arc::clone(&fixture.cache));
+        app.preview_seconds = 8.96;
+        app.preview_generation = 4;
+        app.preview_request = Some((fixture.source.clone(), 8960));
+        app.worker_sender
+            .send(WorkerResult::Preview(
+                3,
+                fixture.source.clone(),
+                8960,
+                Ok(preview.clone()),
+            ))
+            .unwrap();
+        app.poll_workers(&context);
+        assert_eq!(app.preview_seconds, 8.96);
+        assert!(app.preview_texture.is_none());
+        app.worker_sender
+            .send(WorkerResult::Preview(
+                4,
+                fixture.source.clone(),
+                8960,
+                Ok(preview.clone()),
+            ))
+            .unwrap();
+        app.poll_workers(&context);
+        assert!((app.preview_seconds - actual_seconds).abs() < 1e-8);
+        assert_eq!(
+            app.loaded_preview_seconds,
+            Some((actual_seconds * 1000.0) as u64 as f64 / 1000.0)
+        );
+        app.mark_video_range(true);
+        assert_eq!(app.split_in, Some(actual_seconds));
+        app.update_preview(&context);
+        assert!(
+            app.preview_request.is_none(),
+            "the snapped still must not reload"
+        );
+
+        let previous = stepped_preview_seconds(app.preview_seconds, 8.96, false).unwrap();
+        assert!((previous - 213.0 / PROXY_FPS).abs() < 1e-8);
+        let previous_preview = extract_video_frame(
+            &fixture.source,
+            previous,
+            &control,
+            &fixture.cache,
+            TEST_SIZE,
+        )
+        .unwrap();
+        assert!((previous_preview.1.unwrap() - previous).abs() < 1e-8);
+        assert_ne!(preview.0.pixels, previous_preview.0.pixels);
         assert!(control.process.lock().unwrap().is_none());
         assert!(control.encoder.lock().unwrap().is_none());
     }
