@@ -2,56 +2,76 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Converts an FFprobe ISO-8601 creation time to the product's fixed UTC-08 date.
+/// Converts an offset-bearing FFprobe creation time to the system local date.
 pub fn media_date_from_capture_time(value: &str) -> Option<String> {
-    let (date, time) = value.split_once('T').or_else(|| value.split_once(' '))?;
-    let mut date_parts = date.split('-');
-    let year = date_parts.next()?.parse::<i64>().ok()?;
-    let month = date_parts.next()?.parse::<i64>().ok()?;
-    let day = date_parts.next()?.parse::<i64>().ok()?;
-    if date_parts.next().is_some() || !valid_date(year, month, day) {
-        return None;
-    }
+    Some(
+        capture_time_in_timezone(value, &chrono::Local)?
+            .format("%Y%m%d")
+            .to_string(),
+    )
+}
 
-    let (time, offset_seconds) =
-        if let Some(time) = time.strip_suffix('Z').or_else(|| time.strip_suffix('z')) {
-            (time, 0)
-        } else if let Some(position) = time.rfind(['+', '-']) {
-            let sign = if time.as_bytes()[position] == b'+' {
-                1_i64
-            } else {
-                -1_i64
-            };
-            let mut offset = time[position + 1..].split(':');
-            let hours = offset.next()?.parse::<i64>().ok()?;
-            let minutes = offset.next()?.parse::<i64>().ok()?;
-            if offset.next().is_some() || hours > 23 || minutes > 59 {
-                return None;
-            }
-            (&time[..position], sign * (hours * 3600 + minutes * 60))
-        } else {
-            (time, 0)
-        };
-    let mut time_parts = time.split(':');
-    let hour = time_parts.next()?.parse::<i64>().ok()?;
-    let minute = time_parts.next()?.parse::<i64>().ok()?;
-    let second = time_parts.next()?.split('.').next()?.parse::<i64>().ok()?;
-    if time_parts.next().is_some() || hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
+/// Displays a shooting instant in the system timezone, using its offset at that instant.
+/// Timestamps without an explicit source timezone are deliberately left unconverted.
+pub fn display_capture_time(value: &str) -> Option<String> {
+    display_capture_time_in_timezone(value, &chrono::Local)
+}
 
-    let utc_seconds =
-        days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second
-            - offset_seconds;
-    date_from_unix_seconds(utc_seconds - 8 * 3600)
+fn capture_time_in_timezone<Tz: chrono::TimeZone>(
+    value: &str,
+    timezone: &Tz,
+) -> Option<chrono::DateTime<Tz>> {
+    Some(
+        chrono::DateTime::parse_from_rfc3339(value)
+            .ok()?
+            .with_timezone(timezone),
+    )
+}
+
+fn display_capture_time_in_timezone<Tz: chrono::TimeZone>(
+    value: &str,
+    timezone: &Tz,
+) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    Some(
+        capture_time_in_timezone(value, timezone)?
+            .format("%Y-%m-%d %H:%M:%S %:z")
+            .to_string(),
+    )
 }
 
 pub fn media_date_from_modified(time: SystemTime) -> Option<String> {
-    let unix_seconds = match time.duration_since(UNIX_EPOCH) {
-        Ok(duration) => i64::try_from(duration.as_secs()).ok()?,
-        Err(error) => -i64::try_from(error.duration().as_secs()).ok()?,
+    Some(
+        system_time_utc(time)?
+            .with_timezone(&chrono::Local)
+            .format("%Y%m%d")
+            .to_string(),
+    )
+}
+
+fn system_time_utc(time: SystemTime) -> Option<chrono::DateTime<chrono::Utc>> {
+    let (seconds, nanoseconds) = match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => (
+            i64::try_from(duration.as_secs()).ok()?,
+            duration.subsec_nanos(),
+        ),
+        Err(error) => {
+            let duration = error.duration();
+            let seconds = i64::try_from(duration.as_secs()).ok()?.checked_neg()?;
+            if duration.subsec_nanos() == 0 {
+                (seconds, 0)
+            } else {
+                // Chrono timestamps floor negative fractional seconds instead of truncating.
+                (
+                    seconds.checked_sub(1)?,
+                    1_000_000_000 - duration.subsec_nanos(),
+                )
+            }
+        }
     };
-    date_from_unix_seconds(unix_seconds - 8 * 3600)
+    chrono::DateTime::from_timestamp(seconds, nanoseconds)
 }
 
 pub fn is_valid_manual_date(value: &str) -> bool {
@@ -115,6 +135,39 @@ pub fn move_file_without_overwrite(source: &Path, destination: &Path) -> std::io
         return Err(error);
     }
     Ok(())
+}
+
+/// Publish a completed temporary file on the same filesystem without replacing
+/// any destination. macOS's exclusive rename also works on volumes without
+/// hard-link support. Other platforms use an atomic hard-link publication.
+pub fn publish_file_without_overwrite(source: &Path, destination: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        unsafe extern "C" {
+            fn renamex_np(
+                from: *const std::ffi::c_char,
+                to: *const std::ffi::c_char,
+                flags: u32,
+            ) -> i32;
+        }
+        let from = CString::new(source.as_os_str().as_bytes())?;
+        let to = CString::new(destination.as_os_str().as_bytes())?;
+        // RENAME_EXCL from the macOS SDK's sys/stdio.h.
+        if unsafe { renamex_np(from.as_ptr(), to.as_ptr(), 0x00000004) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fs::hard_link(source, destination)?;
+        // Publication has succeeded even if cleanup of the temporary name fails.
+        let _ = fs::remove_file(source);
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -213,33 +266,93 @@ fn valid_date(year: i64, month: i64, day: i64) -> bool {
     day <= days
 }
 
-fn days_from_civil(mut year: i64, month: i64, day: i64) -> i64 {
-    year -= i64::from(month <= 2);
-    let era = if year >= 0 { year } else { year - 399 }.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let adjusted_month = month + if month > 2 { -3 } else { 9 };
-    let day_of_year = (153 * adjusted_month + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{DateTime, FixedOffset, Local, Utc};
+    use std::time::Duration;
 
-fn date_from_unix_seconds(seconds: i64) -> Option<String> {
-    let days = seconds.div_euclid(86_400);
-    let shifted = days + 719_468;
-    let era = if shifted >= 0 {
-        shifted
-    } else {
-        shifted - 146_096
+    #[test]
+    fn capture_time_converts_source_offsets_across_midnight() {
+        let west = FixedOffset::west_opt(5 * 3600).unwrap();
+        let east = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
+        assert_eq!(
+            display_capture_time_in_timezone("2026-01-01T00:15:00+05:30", &west).as_deref(),
+            Some("2025-12-31 13:45:00 -05:00")
+        );
+        assert_eq!(
+            display_capture_time_in_timezone("2025-12-31T23:45:12-04:00", &east).as_deref(),
+            Some("2026-01-01 09:30:12 +05:45")
+        );
+        assert_eq!(
+            display_capture_time_in_timezone("2026-07-14T01:02:03.456789Z", &Utc).as_deref(),
+            Some("2026-07-14 01:02:03 +00:00")
+        );
     }
-    .div_euclid(146_097);
-    let day_of_era = shifted - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let mut year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
-    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
-    year += i64::from(month <= 2);
-    Some(format!("{year:04}{month:02}{day:02}"))
+
+    #[test]
+    fn naive_and_invalid_capture_times_are_not_assigned_a_timezone() {
+        for value in [
+            "2026-10-14T12:30:00",
+            "2026-10-14 12:30:00",
+            "2026-10-14",
+            "2026-02-30T12:30:00Z",
+            "2026-10-14T25:30:00Z",
+            "2026-10-14T12:30:00+24:00",
+            "not a date",
+        ] {
+            assert_eq!(display_capture_time(value), None, "accepted {value:?}");
+            assert_eq!(
+                media_date_from_capture_time(value),
+                None,
+                "accepted {value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_display_and_date_helpers_use_each_instants_system_offset() {
+        // Exercise both seasons without changing the process timezone or assuming
+        // that the machine is configured for a particular country or DST rule.
+        for value in ["2026-01-15T01:30:00Z", "2026-07-15T01:30:00Z"] {
+            let parsed = DateTime::parse_from_rfc3339(value).unwrap();
+            let local = parsed.with_timezone(&Local);
+            assert_eq!(
+                display_capture_time(value).unwrap(),
+                local.format("%Y-%m-%d %H:%M:%S %:z").to_string()
+            );
+            let date = local.format("%Y%m%d").to_string();
+            assert_eq!(
+                media_date_from_capture_time(value).as_deref(),
+                Some(date.as_str())
+            );
+            let modified = UNIX_EPOCH + Duration::from_secs(parsed.timestamp() as u64);
+            assert_eq!(
+                media_date_from_modified(modified).as_deref(),
+                Some(date.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn modified_time_preserves_negative_fractional_seconds() {
+        let before_epoch = system_time_utc(UNIX_EPOCH - Duration::from_nanos(100)).unwrap();
+        assert_eq!(before_epoch.timestamp(), -1);
+        assert_eq!(before_epoch.timestamp_subsec_nanos(), 999_999_900);
+        assert_eq!(before_epoch.format("%Y%m%d").to_string(), "19691231");
+        let earlier = system_time_utc(UNIX_EPOCH - Duration::from_millis(1500)).unwrap();
+        assert_eq!(earlier.timestamp(), -2);
+        assert_eq!(earlier.timestamp_subsec_nanos(), 500_000_000);
+        let after_epoch = system_time_utc(UNIX_EPOCH + Duration::from_nanos(100)).unwrap();
+        assert_eq!(after_epoch.timestamp(), 0);
+        assert_eq!(after_epoch.timestamp_subsec_nanos(), 100);
+    }
+
+    #[test]
+    fn unrepresentable_modified_time_returns_none() {
+        if let Some(time) = UNIX_EPOCH.checked_add(Duration::from_secs(i64::MAX as u64)) {
+            assert!(system_time_utc(time).is_none());
+            assert!(media_date_from_modified(time).is_none());
+        }
+    }
 }

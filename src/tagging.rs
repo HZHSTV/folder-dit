@@ -36,12 +36,24 @@ pub struct TagMark {
     pub shot: Vec<u64>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MediaRecord {
+    pub id: Option<i64>,
+    pub size_bytes: Option<u64>,
+    pub first_chunk_sha256: Option<String>,
+    pub hashed_bytes: Option<u64>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TagStore {
     pub rules: Vec<TagRule>,
     pub marks: HashMap<PathBuf, TagMark>,
     pub original_names: HashMap<PathBuf, String>,
     pub manual_dates: HashMap<PathBuf, String>,
+    pub display_labels: HashMap<PathBuf, String>,
+    pub media_records: HashMap<PathBuf, MediaRecord>,
+    database_origin: Option<PathBuf>,
+    forgotten_media: HashMap<PathBuf, Option<i64>>,
     next_id: u64,
 }
 
@@ -61,177 +73,35 @@ impl TagStore {
         if !path.exists() {
             return Ok(Self::default());
         }
-        with_database_mode(path, initialize_schema, |db| {
-            if initialize_schema {
-                execute(db, "CREATE TABLE IF NOT EXISTS tag_rules (id INTEGER PRIMARY KEY, tree TEXT NOT NULL, parent_id INTEGER, name TEXT NOT NULL, shortcut TEXT, sort_order INTEGER NOT NULL, ignore_short_media INTEGER);
-                    CREATE TABLE IF NOT EXISTS media_marks (relative_path TEXT PRIMARY KEY, category_path TEXT NOT NULL, shot_path TEXT NOT NULL);
-                    CREATE TABLE IF NOT EXISTS media_origins (relative_path TEXT PRIMARY KEY, original_stem TEXT NOT NULL);
-                    CREATE TABLE IF NOT EXISTS manual_dates (relative_path TEXT PRIMARY KEY, date TEXT NOT NULL);")?;
-            }
-            let rules = query(
-                db,
-                "SELECT id, tree, parent_id, name, shortcut, sort_order, ignore_short_media FROM tag_rules ORDER BY id",
-            )?;
-            let marks = query(
-                db,
-                "SELECT relative_path, category_path, shot_path FROM media_marks ORDER BY relative_path",
-            )?;
-            let origins = query(
-                db,
-                "SELECT relative_path, original_stem FROM media_origins ORDER BY relative_path",
-            )?;
-            let manual_dates = query(
-                db,
-                "SELECT relative_path, date FROM manual_dates ORDER BY relative_path",
-            )?;
-            let mut store = Self::default();
-            for row in rules {
-                if row.len() != 7 {
-                    return Err("SQLite 标签记录字段无效".into());
-                }
-                let id = cell(&row, 0)?.parse::<u64>().map_err(|e| e.to_string())?;
-                let tree = match cell(&row, 1)? {
-                    "C" => TagTree::Category,
-                    "S" => TagTree::Shot,
-                    _ => return Err("SQLite 标签树无效".into()),
-                };
-                let parent = optional_cell(&row, 2)
-                    .map(|value| value.parse::<u64>().map_err(|e| e.to_string()))
-                    .transpose()?;
-                let shortcut = optional_cell(&row, 4).map(str::to_owned);
-                let ignore_short_media = optional_cell(&row, 6)
-                    .map(|value| match value {
-                        "1" => Ok::<bool, String>(true),
-                        "0" => Ok::<bool, String>(false),
-                        _ => Err::<bool, String>("SQLite 极短规则无效".into()),
-                    })
-                    .transpose()?;
-                store.rules.push(TagRule {
-                    id,
-                    tree,
-                    parent,
-                    name: cell(&row, 3)?.to_string(),
-                    shortcut,
-                    order: cell(&row, 5)?.parse::<u32>().map_err(|e| e.to_string())?,
-                    ignore_short_media,
-                });
-                store.next_id = store.next_id.max(id);
-            }
-            store.clear_reserved_shortcuts();
-            for row in marks {
-                if row.len() != 3 {
-                    return Err("SQLite 素材标记字段无效".into());
-                }
-                store.marks.insert(
-                    PathBuf::from(cell(&row, 0)?),
-                    TagMark {
-                        category: parse_ids(cell(&row, 1)?)?,
-                        shot: parse_ids(cell(&row, 2)?)?,
-                    },
-                );
-            }
-            for row in origins {
-                if row.len() != 2 {
-                    return Err("SQLite 原始文件名记录字段无效".into());
-                }
-                store
-                    .original_names
-                    .insert(PathBuf::from(cell(&row, 0)?), cell(&row, 1)?.to_string());
-            }
-            for row in manual_dates {
-                if row.len() != 2 {
-                    return Err("SQLite 手动日期记录字段无效".into());
-                }
-                store
-                    .manual_dates
-                    .insert(PathBuf::from(cell(&row, 0)?), cell(&row, 1)?.to_string());
-            }
-            store.validate()?;
-            Ok(store)
-        })
+        let mut store = with_database_mode(path, initialize_schema, |db| {
+            sqlite_schema::load(db, initialize_schema)
+        })?;
+        store.database_origin = Some(database_identity(path)?);
+        Ok(store)
     }
 
     pub fn save_sqlite(&self, path: &Path) -> Result<(), String> {
+        self.save_sqlite_result(path).map(|_| ())
+    }
+
+    pub fn save_sqlite_refresh(&mut self, path: &Path) -> Result<(), String> {
+        *self = self.save_sqlite_result(path)?;
+        Ok(())
+    }
+
+    fn save_sqlite_result(&self, path: &Path) -> Result<Self, String> {
         self.validate()?;
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
             fs::create_dir_all(parent).map_err(|e| format!("无法创建数据库目录：{e}"))?;
         }
-        with_database(path, |db| {
-            execute(db, "PRAGMA journal_mode=WAL;
-                PRAGMA synchronous=FULL;
-                CREATE TABLE IF NOT EXISTS tag_rules (id INTEGER PRIMARY KEY, tree TEXT NOT NULL, parent_id INTEGER, name TEXT NOT NULL, shortcut TEXT, sort_order INTEGER NOT NULL, ignore_short_media INTEGER);
-                CREATE TABLE IF NOT EXISTS media_marks (relative_path TEXT PRIMARY KEY, category_path TEXT NOT NULL, shot_path TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS media_origins (relative_path TEXT PRIMARY KEY, original_stem TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS manual_dates (relative_path TEXT PRIMARY KEY, date TEXT NOT NULL);")?;
-            execute(
-                db,
-                "BEGIN IMMEDIATE; DELETE FROM tag_rules; DELETE FROM media_marks; DELETE FROM media_origins; DELETE FROM manual_dates;",
-            )?;
-            let write_rows = (|| {
-                for rule in &self.rules {
-                    let parent = rule.parent.map_or("NULL".to_string(), |id| id.to_string());
-                    let shortcut = rule
-                        .shortcut
-                        .as_deref()
-                        .map(sql_text)
-                        .transpose()?
-                        .unwrap_or_else(|| "NULL".into());
-                    let ignore = rule.ignore_short_media.map_or("NULL".to_string(), |value| {
-                        if value { "1" } else { "0" }.into()
-                    });
-                    execute(
-                        db,
-                        &format!(
-                            "INSERT INTO tag_rules VALUES ({}, '{}', {}, {}, {}, {}, {});",
-                            rule.id,
-                            rule.tree.code(),
-                            parent,
-                            sql_text(&rule.name)?,
-                            shortcut,
-                            rule.order,
-                            ignore
-                        ),
-                    )?;
-                }
-                for (relative_path, mark) in &self.marks {
-                    execute(
-                        db,
-                        &format!(
-                            "INSERT INTO media_marks VALUES ({}, '{}', '{}');",
-                            sql_text(&relative_path.to_string_lossy())?,
-                            join_ids(&mark.category),
-                            join_ids(&mark.shot)
-                        ),
-                    )?;
-                }
-                for (relative_path, original_stem) in &self.original_names {
-                    execute(
-                        db,
-                        &format!(
-                            "INSERT INTO media_origins VALUES ({}, {});",
-                            sql_text(&relative_path.to_string_lossy())?,
-                            sql_text(original_stem)?
-                        ),
-                    )?;
-                }
-                for (relative_path, date) in &self.manual_dates {
-                    execute(
-                        db,
-                        &format!(
-                            "INSERT INTO manual_dates VALUES ({}, {});",
-                            sql_text(&relative_path.to_string_lossy())?,
-                            sql_text(date)?
-                        ),
-                    )?;
-                }
-                Ok::<(), String>(())
-            })();
-            if let Err(error) = write_rows {
-                let _ = execute(db, "ROLLBACK;");
-                return Err(error);
-            }
-            execute(db, "COMMIT;")
-        })
+        let target = database_identity(path)?;
+        let trust_ids = self.database_origin.as_ref() == Some(&target);
+        let mut stored = with_database(path, |db| sqlite_schema::save(db, self, trust_ids))?;
+        stored.database_origin = Some(target);
+        Ok(stored)
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -297,6 +167,33 @@ impl TagStore {
                         let shot = parse_ids(parts[3])?;
                         store.marks.insert(path, TagMark { category, shot });
                     }
+                    Some("F") if parts.len() == 5 => {
+                        let number = |value: &str| -> Result<Option<u64>, String> {
+                            if value.is_empty() {
+                                Ok(None)
+                            } else {
+                                value.parse::<u64>().map(Some).map_err(|e| e.to_string())
+                            }
+                        };
+                        store.media_records.insert(
+                            PathBuf::from(decode(parts[1])?),
+                            MediaRecord {
+                                id: None,
+                                size_bytes: number(parts[2])?,
+                                first_chunk_sha256: if parts[3].is_empty() {
+                                    None
+                                } else {
+                                    Some(parts[3].to_owned())
+                                },
+                                hashed_bytes: number(parts[4])?,
+                            },
+                        );
+                    }
+                    Some("L") if parts.len() == 3 => {
+                        store
+                            .display_labels
+                            .insert(PathBuf::from(decode(parts[1])?), decode(parts[2])?);
+                    }
                     _ => return Err("记录格式无效".into()),
                 }
                 Ok(())
@@ -338,6 +235,29 @@ impl TagStore {
                 encode(&path.to_string_lossy()),
                 join_ids(&mark.category),
                 join_ids(&mark.shot)
+            ));
+        }
+        let mut labels: Vec<_> = self.display_labels.iter().collect();
+        labels.sort_by(|a, b| a.0.cmp(b.0));
+        for (path, label) in labels {
+            data.push_str(&format!(
+                "L\t{}\t{}\n",
+                encode(path.to_str().ok_or("素材路径不是有效的 UTF-8 文本")?),
+                encode(label)
+            ));
+        }
+        let mut records: Vec<_> = self.media_records.iter().collect();
+        records.sort_by(|a, b| a.0.cmp(b.0));
+        for (path, record) in records {
+            data.push_str(&format!(
+                "F\t{}\t{}\t{}\t{}\n",
+                encode(path.to_str().ok_or("素材路径不是有效的 UTF-8 文本")?),
+                record.size_bytes.map(|n| n.to_string()).unwrap_or_default(),
+                record.first_chunk_sha256.as_deref().unwrap_or(""),
+                record
+                    .hashed_bytes
+                    .map(|n| n.to_string())
+                    .unwrap_or_default()
             ));
         }
         let temporary = path.with_extension("tags.tmp");
@@ -433,6 +353,16 @@ impl TagStore {
         self.marks.remove(media);
         self.original_names.remove(media);
         self.manual_dates.remove(media);
+        self.display_labels.remove(media);
+        let id = self
+            .media_records
+            .remove(media)
+            .and_then(|record| record.id);
+        self.forgotten_media.insert(media.to_path_buf(), id);
+    }
+
+    pub fn display_label(&self, media: &Path) -> Option<&str> {
+        self.display_labels.get(media).map(String::as_str)
     }
 
     pub fn move_media_record(&mut self, old: &Path, new: PathBuf, original_stem: String) {
@@ -441,6 +371,12 @@ impl TagStore {
         }
         self.original_names.remove(old);
         self.original_names.insert(new.clone(), original_stem);
+        if let Some(record) = self.media_records.remove(old) {
+            self.media_records.insert(new.clone(), record);
+        }
+        if let Some(label) = self.display_labels.remove(old) {
+            self.display_labels.insert(new.clone(), label);
+        }
         if let Some(date) = self.manual_dates.remove(old) {
             self.manual_dates.insert(new, date);
         }
@@ -452,6 +388,12 @@ impl TagStore {
         }
         if let Some(original_name) = self.original_names.remove(old) {
             self.original_names.insert(new.clone(), original_name);
+        }
+        if let Some(record) = self.media_records.remove(old) {
+            self.media_records.insert(new.clone(), record);
+        }
+        if let Some(label) = self.display_labels.remove(old) {
+            self.display_labels.insert(new.clone(), label);
         }
         if let Some(date) = self.manual_dates.remove(old) {
             self.manual_dates.insert(new, date);
@@ -466,27 +408,7 @@ impl TagStore {
         error: Option<&str>,
     ) -> Result<i64, String> {
         with_database(database, |db| {
-            execute(
-                db,
-                "CREATE TABLE IF NOT EXISTS directory_operations (id INTEGER PRIMARY KEY AUTOINCREMENT, old_path TEXT NOT NULL, new_path TEXT NOT NULL, status TEXT NOT NULL, error TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);",
-            )?;
-            execute(
-                db,
-                &format!(
-                    "INSERT INTO directory_operations (old_path, new_path, status, error) VALUES ({}, {}, {}, {});",
-                    sql_text(&old_path.to_string_lossy())?,
-                    sql_text(&new_path.to_string_lossy())?,
-                    sql_text(status)?,
-                    error
-                        .map(sql_text)
-                        .transpose()?
-                        .unwrap_or_else(|| "NULL".into()),
-                ),
-            )?;
-            let rows = query(db, "SELECT last_insert_rowid();")?;
-            cell(rows.first().ok_or("无法读取目录整理日志编号")?, 0)?
-                .parse::<i64>()
-                .map_err(|error| error.to_string())
+            sqlite_schema::log_operation(db, old_path, new_path, status, error)
         })
     }
 
@@ -497,22 +419,7 @@ impl TagStore {
         error: Option<&str>,
     ) -> Result<(), String> {
         with_database(database, |db| {
-            execute(
-                db,
-                "CREATE TABLE IF NOT EXISTS directory_operations (id INTEGER PRIMARY KEY AUTOINCREMENT, old_path TEXT NOT NULL, new_path TEXT NOT NULL, status TEXT NOT NULL, error TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);",
-            )?;
-            execute(
-                db,
-                &format!(
-                    "UPDATE directory_operations SET status = {}, error = {}, updated_at = CURRENT_TIMESTAMP WHERE id = {};",
-                    sql_text(status)?,
-                    error
-                        .map(sql_text)
-                        .transpose()?
-                        .unwrap_or_else(|| "NULL".into()),
-                    id,
-                ),
-            )
+            sqlite_schema::update_operation(db, id, status, error)
         })
     }
 
@@ -581,6 +488,7 @@ impl TagStore {
     }
 
     fn validate(&self) -> Result<(), String> {
+        sqlite_schema::validate_media(self)?;
         let mut ids = HashSet::new();
         let mut shortcuts = HashSet::new();
         for rule in &self.rules {
@@ -632,6 +540,13 @@ impl TagStore {
         {
             return Err("手动日期必须是有效的 YYYYMMDD 日期".into());
         }
+        if self
+            .display_labels
+            .values()
+            .any(|label| label.trim().is_empty() || label.contains('\0'))
+        {
+            return Err("素材显示名称不能为空或包含 NUL 字符".into());
+        }
         Ok(())
     }
 
@@ -676,8 +591,12 @@ fn with_database_mode<T>(
     writable: bool,
     operation: impl FnOnce(*mut libsqlite3_sys::sqlite3) -> Result<T, String>,
 ) -> Result<T, String> {
-    let filename = CString::new(path.to_string_lossy().as_bytes())
-        .map_err(|_| "数据库路径包含 NUL 字符".to_string())?;
+    let filename = CString::new(
+        path.to_str()
+            .ok_or("数据库路径不是有效的 UTF-8 文本")?
+            .as_bytes(),
+    )
+    .map_err(|_| "数据库路径包含 NUL 字符".to_string())?;
     let mut db = std::ptr::null_mut();
     let status = unsafe {
         libsqlite3_sys::sqlite3_open_v2(
@@ -700,7 +619,8 @@ fn with_database_mode<T>(
         }
         return Err(error);
     }
-    let result = operation(db);
+    let result = execute(db, "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")
+        .and_then(|()| operation(db));
     let close_status = unsafe { libsqlite3_sys::sqlite3_close(db) };
     if close_status != libsqlite3_sys::SQLITE_OK && result.is_ok() {
         return Err("SQLite 数据库关闭失败".into());
@@ -835,7 +755,7 @@ pub fn validate_shortcut(value: &str) -> Result<(), String> {
         return Err("快捷键格式应为 A、1、Ctrl+A、Shift+1 等".into());
     }
     if is_reserved_shortcut(value) {
-        return Err("R 和 D 是重命名、移入回收站的保留快捷键".into());
+        return Err("R 和 D 是生成显示名称、移入回收站的保留快捷键".into());
     }
     Ok(())
 }
@@ -875,6 +795,38 @@ fn decode(text: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let directory = std::env::temp_dir().join(format!(
+                "folder-labels-{}-{unique}-{}",
+                std::process::id(),
+                NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&directory).unwrap();
+            Self(directory)
+        }
+
+        fn database(&self) -> PathBuf {
+            self.0.join("project.sqlite3")
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     fn rule(name: &str, tree: TagTree, parent: Option<u64>, shortcut: &str) -> TagRule {
         TagRule {
@@ -924,13 +876,168 @@ mod tests {
             .upsert(rule("广角", TagTree::Shot, None, "Ctrl+1"))
             .unwrap();
         store.apply(Path::new("运动员入场.mov"), id).unwrap();
+        store
+            .display_labels
+            .insert("运动员入场.mov".into(), "开场镜头 — 运动员.mov".into());
         store.save(&path).unwrap();
         let loaded = TagStore::load(&path).unwrap();
         assert_eq!(
             loaded.path_label(Path::new("运动员入场.mov"), TagTree::Shot),
             "广角"
         );
+        assert_eq!(
+            loaded.display_label(Path::new("运动员入场.mov")),
+            Some("开场镜头 — 运动员.mov")
+        );
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn unicode_display_labels_roundtrip_sqlite() {
+        let fixture = Fixture::new();
+        let media = PathBuf::from("采访/O'Brien 原片.mov");
+        let mut store = TagStore::default();
+        let id = store
+            .upsert(rule("采访", TagTree::Category, None, "A"))
+            .unwrap();
+        store.apply(&media, id).unwrap();
+        store
+            .original_names
+            .insert(media.clone(), "O'Brien 原片".into());
+        store.manual_dates.insert(media.clone(), "20261014".into());
+        store
+            .display_labels
+            .insert(media.clone(), "嘉宾 O'Brien — 特写.mov".into());
+        store.save_sqlite(&fixture.database()).unwrap();
+        for loaded in [
+            TagStore::load_sqlite(&fixture.database()).unwrap(),
+            TagStore::load_sqlite_readonly(&fixture.database()).unwrap(),
+        ] {
+            assert_eq!(
+                loaded.display_label(&media),
+                Some("嘉宾 O'Brien — 特写.mov")
+            );
+            assert_eq!(loaded.display_labels, store.display_labels);
+            assert_eq!(loaded.marks, store.marks);
+            assert_eq!(loaded.original_names, store.original_names);
+            assert_eq!(loaded.manual_dates, store.manual_dates);
+        }
+    }
+
+    #[test]
+    fn legacy_database_readonly_load_does_not_add_label_table() {
+        let fixture = Fixture::new();
+        let path = fixture.database();
+        let mut original = TagStore::default();
+        original
+            .marks
+            .insert("existing.mov".into(), TagMark::default());
+        with_database(&path, |db| execute(db,
+            "CREATE TABLE tag_rules(id INTEGER PRIMARY KEY,tree TEXT,parent_id INTEGER,name TEXT,shortcut TEXT,sort_order INTEGER,ignore_short_media INTEGER);
+            CREATE TABLE media_marks(relative_path TEXT PRIMARY KEY,category_path TEXT,shot_path TEXT);
+            CREATE TABLE media_origins(relative_path TEXT PRIMARY KEY,original_stem TEXT);
+            CREATE TABLE manual_dates(relative_path TEXT PRIMARY KEY,date TEXT);
+            INSERT INTO media_marks VALUES('existing.mov','','');"
+        )).unwrap();
+        let before = fs::read(&path).unwrap();
+        let loaded = TagStore::load_sqlite_readonly(&path).unwrap();
+        assert!(loaded.display_labels.is_empty());
+        assert_eq!(loaded.marks, original.marks);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        with_database_mode(&path, false, |db| {
+            assert!(
+                query(
+                    db,
+                    "SELECT name FROM sqlite_master WHERE name='media_labels'"
+                )?
+                .is_empty()
+            );
+            Ok(())
+        })
+        .unwrap();
+        let upgraded = TagStore::load_sqlite(&path).unwrap();
+        assert!(upgraded.display_labels.is_empty());
+        with_database_mode(&path, false, |db| {
+            assert_eq!(
+                query(
+                    db,
+                    "SELECT name FROM sqlite_master WHERE name='media_labels'"
+                )?
+                .len(),
+                1
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn failed_label_insert_rolls_back_all_saved_tag_data() {
+        let fixture = Fixture::new();
+        let path = fixture.database();
+        let media = PathBuf::from("original.mov");
+        let mut original = TagStore::default();
+        let id = original
+            .upsert(rule("原标签", TagTree::Category, None, "A"))
+            .unwrap();
+        original.apply(&media, id).unwrap();
+        original
+            .display_labels
+            .insert(media.clone(), "原显示名称.mov".into());
+        original.save_sqlite(&path).unwrap();
+        with_database(&path, |db| execute(db,
+            "CREATE TRIGGER reject_label_insert BEFORE INSERT ON media_labels BEGIN SELECT RAISE(ABORT, 'fixture label failure'); END;"
+        )).unwrap();
+        let mut changed = original.clone();
+        changed.rules[0].name = "新标签".into();
+        changed.marks.clear();
+        changed
+            .display_labels
+            .insert(media, "新显示名称.mov".into());
+        let error = changed.save_sqlite(&path).unwrap_err();
+        assert!(error.contains("fixture label failure"));
+        let loaded = TagStore::load_sqlite_readonly(&path).unwrap();
+        assert_eq!(loaded.rules, original.rules);
+        assert_eq!(loaded.marks, original.marks);
+        assert_eq!(loaded.display_labels, original.display_labels);
+    }
+
+    #[test]
+    fn display_labels_follow_explicit_moves_and_forgetting() {
+        let mut store = TagStore::default();
+        let old = Path::new("original.mov");
+        let moved = PathBuf::from("subfolder/original.mov");
+        let relocated = PathBuf::from("organized/original.mov");
+        store
+            .display_labels
+            .insert(old.into(), "显示名称.mov".into());
+        store.move_media_record(old, moved.clone(), "original".into());
+        assert_eq!(store.display_label(old), None);
+        assert_eq!(store.display_label(&moved), Some("显示名称.mov"));
+        store.relocate_media_record(&moved, relocated.clone());
+        assert_eq!(store.display_label(&moved), None);
+        assert_eq!(store.display_label(&relocated), Some("显示名称.mov"));
+        assert_eq!(
+            store.original_names.get(&relocated).map(String::as_str),
+            Some("original")
+        );
+        store.forget_media(&relocated);
+        assert!(store.display_labels.is_empty());
+        assert!(store.original_names.is_empty());
+    }
+
+    #[test]
+    fn legacy_tsv_without_labels_still_loads() {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("tags.tsv");
+        fs::write(
+            &path,
+            format!("# Folder DIT tags v1\nM\t{}\t\t\n", encode("original.mov")),
+        )
+        .unwrap();
+        let loaded = TagStore::load(&path).unwrap();
+        assert!(loaded.display_labels.is_empty());
+        assert!(loaded.marks.contains_key(Path::new("original.mov")));
     }
 
     #[test]
@@ -959,3 +1066,29 @@ mod tests {
         assert_eq!(store.path_label(media, TagTree::Category), "A");
     }
 }
+
+fn database_identity(path: &Path) -> Result<PathBuf, String> {
+    if path.exists() {
+        return path.canonicalize().map_err(|e| e.to_string());
+    }
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| e.to_string())?
+            .join(path)
+    };
+    let parent = absolute
+        .parent()
+        .ok_or("数据库路径缺少父目录")?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    Ok(parent.join(absolute.file_name().ok_or("数据库路径缺少文件名")?))
+}
+
+#[path = "tagging_sqlite.rs"]
+mod sqlite_schema;
+
+#[cfg(test)]
+#[path = "tagging_schema_tests.rs"]
+mod schema_tests;

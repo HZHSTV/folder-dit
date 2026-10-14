@@ -1,4 +1,17 @@
+#[cfg(test)]
+mod label_tests;
+#[cfg(test)]
+mod project_tests;
+mod timeline;
+
 use eframe::egui;
+use folder::idle_proxy::{IdleProxyStatus, IdleProxyWorker};
+use folder::media_identity::{
+    ScannedMediaIdentity, reconcile_media_identities, scan_media_identities,
+};
+use folder::media_tree::MediaTree;
+use folder::preferences::{FileView, ProjectConfig};
+use folder::proxy::{CHUNK_FRAMES, PROXY_FPS, ProxyCache, ProxyChunk, ProxySize};
 use folder::tagging::{TagRule, TagStore, TagTree, validate_shortcut};
 use folder::{AppConfig, MediaScanner, ProjectRegistry, ScanOptions};
 use std::collections::HashSet;
@@ -9,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 fn print_usage() {
     println!(
@@ -87,8 +100,30 @@ struct FolderApp {
     preview_texture: Option<egui::TextureHandle>,
     preview_error: Option<String>,
     preview_seconds: f64,
+    split_in: Option<f64>,
+    split_out: Option<f64>,
+    split_source: Option<PathBuf>,
+    export_job: Option<VideoExportJob>,
     loaded_preview_seconds: Option<f64>,
     playback: Option<PlaybackState>,
+    preview_control: Option<Arc<PlaybackControl>>,
+    preview_proxy_size: Option<ProxySize>,
+    preferences: ProjectConfig,
+    autoplay_pending: bool,
+    proxy_cache: Option<Arc<ProxyCache>>,
+    idle_proxy: Option<IdleProxyWorker>,
+    idle_proxy_scope: Option<IdleProxyScope>,
+    selected_proxy: Option<IdleProxyWorker>,
+    selected_proxy_scope: Option<SelectedProxyScope>,
+    buffered_ranges: Vec<(f64, f64)>,
+    buffered_source: Option<BufferedProxySource>,
+    buffered_cache: Option<Arc<ProxyCache>>,
+    buffered_generation: u64,
+    buffered_revision: Option<u64>,
+    buffered_request: Option<(u64, u64)>,
+    buffered_error: Option<String>,
+    show_proxy_location: bool,
+    config_error: Option<String>,
     playback_texture: Option<egui::TextureHandle>,
     is_playing: bool,
     worker_sender: Sender<WorkerResult>,
@@ -98,14 +133,18 @@ struct FolderApp {
     pending_thumbnails: HashSet<PathBuf>,
     failed_thumbnails: HashSet<PathBuf>,
     preview_request: Option<(PathBuf, u64)>,
+    preview_generation: u64,
     preview_change_at: Option<Instant>,
     selected_at: Option<Instant>,
     preview_available_width: f32,
     text_input_focused: bool,
+    timeline_slider_id: Option<egui::Id>,
     scroll_to_selected: bool,
     scanning: bool,
+    scan_generation: u64,
     tags: TagStore,
     tag_path: Option<PathBuf>,
+    tag_load_error: Option<String>,
     show_rules: bool,
     show_organize_plan: bool,
     organize_plan: Vec<OrganizeMove>,
@@ -120,12 +159,72 @@ struct OrganizeMove {
     state: Result<(), String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProxySource {
+    path: PathBuf,
+    bytes: u64,
+    modified: Option<SystemTime>,
+}
+
+impl From<&folder::MediaItem> for ProxySource {
+    fn from(item: &folder::MediaItem) -> Self {
+        Self {
+            path: item.absolute_path.clone(),
+            bytes: item.size,
+            modified: item.modified,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BufferedProxySource {
+    source: ProxySource,
+    size: ProxySize,
+}
+
+struct IdleProxyScope {
+    root: PathBuf,
+    scan_generation: u64,
+    cache: Arc<ProxyCache>,
+    size: ProxySize,
+    sources: Vec<ProxySource>,
+}
+
+struct SelectedProxyScope {
+    root: Option<PathBuf>,
+    scan_generation: u64,
+    source: BufferedProxySource,
+    cache: Arc<ProxyCache>,
+    start_chunk: u64,
+}
+
 enum WorkerResult {
-    Scan(PathBuf, Result<folder::ScanReport, String>),
+    Scan(
+        u64,
+        PathBuf,
+        Result<(folder::ScanReport, Vec<ScannedMediaIdentity>), String>,
+    ),
     Probe(PathBuf, Result<folder::MediaMetadata, folder::ProbeError>),
     ImageValidation(PathBuf, Result<(), String>),
-    Preview(PathBuf, u64, Result<egui::ColorImage, String>),
+    Preview(
+        u64,
+        PathBuf,
+        u64,
+        Result<(egui::ColorImage, Option<f64>), String>,
+    ),
+    ProxyRanges(
+        u64,
+        BufferedProxySource,
+        u64,
+        Result<Vec<(f64, f64)>, String>,
+    ),
     Thumbnail(PathBuf, Result<egui::ColorImage, String>),
+    VideoExport(PathBuf, Result<(), String>),
+}
+
+struct VideoExportJob {
+    cancel: Arc<AtomicBool>,
+    worker: thread::JoinHandle<()>,
 }
 
 struct PlaybackState {
@@ -139,6 +238,7 @@ struct PlaybackControl {
     paused: Mutex<bool>,
     wake: Condvar,
     process: Mutex<Option<std::process::Child>>,
+    encoder: Mutex<Option<std::process::Child>>,
     audio: Mutex<Option<std::process::Child>>,
 }
 
@@ -147,6 +247,7 @@ impl PlaybackControl {
         if let Ok(mut paused) = self.paused.lock() {
             *paused = true;
         }
+        self.wake.notify_all();
         self.stop_audio();
     }
 
@@ -158,11 +259,24 @@ impl PlaybackControl {
     }
 
     fn stop(&self) {
-        self.stop.store(true, Ordering::Relaxed);
-        self.wake.notify_all();
-        if let Ok(mut process) = self.process.lock() {
-            if let Some(child) = process.as_mut() {
-                let _ = child.kill();
+        {
+            // Use the same mutex as both paused waits so stop cannot notify in
+            // between their predicate check and registration on the condvar.
+            // Poisoning must not prevent cancellation or child cleanup.
+            let _paused = self
+                .paused
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.stop.store(true, Ordering::Relaxed);
+            self.wake.notify_all();
+        }
+        for slot in [&self.process, &self.encoder] {
+            // The stop flag is durable; workers observe it before spawning and
+            // while supervising a child. Never block the GUI on their slots.
+            if let Ok(mut process) = slot.try_lock() {
+                if let Some(child) = process.as_mut() {
+                    let _ = child.kill();
+                }
             }
         }
         self.stop_audio();
@@ -197,33 +311,6 @@ struct PlaybackFrame {
     size: ProxySize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ProxySize {
-    width: usize,
-    height: usize,
-}
-
-impl ProxySize {
-    fn for_preview_width(width: f32) -> Self {
-        if width >= 1100.0 {
-            Self {
-                width: 1280,
-                height: 720,
-            }
-        } else if width >= 700.0 {
-            Self {
-                width: 854,
-                height: 480,
-            }
-        } else {
-            Self {
-                width: 640,
-                height: 360,
-            }
-        }
-    }
-}
-
 enum PlaybackEvent {
     Frame(PlaybackFrame),
     Error(String),
@@ -247,8 +334,30 @@ impl Default for FolderApp {
             preview_texture: None,
             preview_error: None,
             preview_seconds: 0.0,
+            split_in: None,
+            split_out: None,
+            split_source: None,
+            export_job: None,
             loaded_preview_seconds: None,
             playback: None,
+            preview_control: None,
+            preview_proxy_size: None,
+            preferences: ProjectConfig::default(),
+            autoplay_pending: false,
+            proxy_cache: None,
+            idle_proxy: None,
+            idle_proxy_scope: None,
+            selected_proxy: None,
+            selected_proxy_scope: None,
+            buffered_ranges: Vec::new(),
+            buffered_source: None,
+            buffered_cache: None,
+            buffered_generation: 0,
+            buffered_revision: None,
+            buffered_request: None,
+            buffered_error: None,
+            show_proxy_location: false,
+            config_error: None,
             playback_texture: None,
             is_playing: false,
             worker_sender,
@@ -258,14 +367,18 @@ impl Default for FolderApp {
             pending_thumbnails: HashSet::new(),
             failed_thumbnails: HashSet::new(),
             preview_request: None,
+            preview_generation: 0,
             preview_change_at: None,
             selected_at: None,
             preview_available_width: 800.0,
             text_input_focused: false,
+            timeline_slider_id: None,
             scroll_to_selected: false,
             scanning: false,
+            scan_generation: 0,
             tags: TagStore::default(),
             tag_path: None,
+            tag_load_error: None,
             show_rules: false,
             show_organize_plan: false,
             organize_plan: Vec::new(),
@@ -276,67 +389,412 @@ impl Default for FolderApp {
 }
 
 impl FolderApp {
+    fn stop_selected_proxy(&mut self) {
+        if let Some(worker) = self.selected_proxy.take() {
+            worker.stop();
+        }
+        self.selected_proxy_scope = None;
+    }
+
+    fn selected_proxy_pending(&self) -> bool {
+        self.selected_proxy.as_ref().is_some_and(|worker| {
+            matches!(
+                worker.status(),
+                IdleProxyStatus::Waiting
+                    | IdleProxyStatus::Preparing { .. }
+                    | IdleProxyStatus::CacheFull
+            )
+        })
+    }
+
+    fn playback_encoder_busy(&self) -> bool {
+        self.playback.as_ref().is_some_and(|playback| {
+            playback
+                .control
+                .encoder
+                .try_lock()
+                .map_or(true, |slot| slot.is_some())
+        })
+    }
+
+    fn update_selected_proxy(&mut self, context: &egui::Context) {
+        let scope = self.selected_proxy_source().zip(self.proxy_cache.clone());
+        let Some((source, cache)) = scope.filter(|(source, _)| {
+            !self.scanning
+                && !self.show_proxy_location
+                && self.config_error.is_none()
+                && self.preview_change_at.is_none()
+                && self.preview_path.as_ref() == Some(&source.source.path)
+                && self.preview_proxy_size == Some(source.size)
+                && (self.preview_request.is_some()
+                    || self.playback.is_some()
+                    || self.loaded_preview_seconds.is_some())
+        }) else {
+            self.stop_selected_proxy();
+            return;
+        };
+        let scope_matches = self.selected_proxy_scope.as_ref().is_some_and(|scope| {
+            scope.root == self.project_root
+                && scope.scan_generation == self.scan_generation
+                && scope.source == source
+                && Arc::ptr_eq(&scope.cache, &cache)
+        });
+        if !scope_matches {
+            self.stop_selected_proxy();
+            let Ok((start_chunk, _)) = seek_frame(self.preview_seconds) else {
+                return;
+            };
+            // Revoke the project worker before releasing selected-video work.
+            // This path runs once per selection/seek/size, not per playhead frame.
+            self.pause_idle_proxy();
+            self.selected_proxy = Some(IdleProxyWorker::start_selected(
+                source.source.path.clone(),
+                start_chunk,
+                Arc::clone(&cache),
+                source.size,
+            ));
+            self.selected_proxy_scope = Some(SelectedProxyScope {
+                root: self.project_root.clone(),
+                scan_generation: self.scan_generation,
+                source,
+                cache,
+                start_chunk,
+            });
+        }
+        if self.selected_proxy_pending() {
+            self.pause_idle_proxy();
+        }
+        if let Some(worker) = &self.selected_proxy {
+            // Playback and pause do not themselves block buffering. Only the
+            // foreground still request or an active playback encoder preempts it.
+            worker.set_foreground_busy(
+                self.preview_request.is_some()
+                    || self.playback_encoder_busy()
+                    || self.export_job.is_some(),
+            );
+            context.request_repaint_after(if self.selected_proxy_pending() {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_secs(1)
+            });
+        }
+    }
+
+    fn pause_idle_proxy(&self) {
+        if let Some(worker) = &self.idle_proxy {
+            worker.set_foreground_busy(true);
+        }
+    }
+
+    fn stop_idle_proxy(&mut self) {
+        if let Some(worker) = self.idle_proxy.take() {
+            worker.stop();
+        }
+        self.idle_proxy_scope = None;
+    }
+
+    fn set_idle_proxy_enabled(&mut self, enabled: bool) {
+        let Some(root) = &self.project_root else {
+            return;
+        };
+        let mut config = self.preferences.clone();
+        config.proxy.idle_render = enabled;
+        match config.save(root) {
+            Ok(()) => {
+                self.stop_idle_proxy();
+                self.preferences = config;
+            }
+            Err(error) => self.message = format!("闲时代理设置保存失败：{error}"),
+        }
+    }
+
+    fn update_idle_proxy(&mut self, context: &egui::Context) {
+        if !self.preferences.proxy.idle_render
+            || self.scanning
+            || self.show_proxy_location
+            || self.config_error.is_some()
+        {
+            self.stop_idle_proxy();
+            return;
+        }
+        let (Some(root), Some(cache)) = (&self.project_root, &self.proxy_cache) else {
+            self.stop_idle_proxy();
+            return;
+        };
+        let size = ProxySize::for_preview_width(self.preview_available_width);
+        let scope_matches = self.idle_proxy_scope.as_ref().is_some_and(|scope| {
+            scope.root == *root
+                && scope.scan_generation == self.scan_generation
+                && Arc::ptr_eq(&scope.cache, cache)
+                && scope.size == size
+                && self
+                    .items
+                    .iter()
+                    .filter(|item| item.media_type == folder::MediaType::Video)
+                    .map(|item| (&item.absolute_path, item.size, item.modified))
+                    .eq(scope
+                        .sources
+                        .iter()
+                        .map(|source| (&source.path, source.bytes, source.modified)))
+        });
+        if !scope_matches {
+            let scope = IdleProxyScope {
+                root: root.clone(),
+                scan_generation: self.scan_generation,
+                cache: Arc::clone(cache),
+                size,
+                sources: self
+                    .items
+                    .iter()
+                    .filter(|item| item.media_type == folder::MediaType::Video)
+                    .map(ProxySource::from)
+                    .collect(),
+            };
+            self.stop_idle_proxy();
+            if scope.sources.is_empty() {
+                return;
+            }
+            self.idle_proxy = Some(IdleProxyWorker::start(
+                scope
+                    .sources
+                    .iter()
+                    .map(|source| source.path.clone())
+                    .collect(),
+                Arc::clone(&scope.cache),
+                scope.size,
+            ));
+            self.idle_proxy_scope = Some(scope);
+        }
+        if let Some(worker) = &self.idle_proxy {
+            // A paused playback may still be finishing its current chunk.
+            // Never wait for its process lock on the GUI thread.
+            worker.set_foreground_busy(
+                self.is_playing
+                    || self.preview_request.is_some()
+                    || self.autoplay_pending
+                    || self.playback_encoder_busy()
+                    || self.selected_proxy_pending()
+                    || self.show_rules
+                    || self.show_organize_plan
+                    || self.export_job.is_some(),
+            );
+            context.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
+    fn selected_proxy_source(&self) -> Option<BufferedProxySource> {
+        self.selected
+            .and_then(|index| self.items.get(index))
+            .filter(|item| item.media_type == folder::MediaType::Video)
+            .map(|item| BufferedProxySource {
+                source: ProxySource::from(item),
+                size: ProxySize::for_preview_width(self.preview_available_width),
+            })
+    }
+
+    fn clear_buffered_ranges(&mut self) {
+        self.buffered_generation = self.buffered_generation.wrapping_add(1);
+        self.buffered_ranges.clear();
+        self.buffered_source = None;
+        self.buffered_cache = None;
+        self.buffered_revision = None;
+        self.buffered_request = None;
+        self.buffered_error = None;
+    }
+
+    fn buffered_scope_matches(&self, source: &BufferedProxySource) -> bool {
+        self.buffered_source.as_ref() == Some(source)
+            && self.selected_proxy_source().as_ref() == Some(source)
+            && self
+                .buffered_cache
+                .as_ref()
+                .zip(self.proxy_cache.as_ref())
+                .is_some_and(|(previous, current)| Arc::ptr_eq(previous, current))
+    }
+
+    fn update_buffered_ranges(&mut self, context: &egui::Context) {
+        let scope = self.selected_proxy_source().zip(self.proxy_cache.clone());
+        let Some((source, cache)) = scope.filter(|_| !self.scanning) else {
+            if self.buffered_source.is_some() {
+                self.clear_buffered_ranges();
+            }
+            return;
+        };
+        if !self.buffered_scope_matches(&source) {
+            self.clear_buffered_ranges();
+            self.buffered_source = Some(source.clone());
+            self.buffered_cache = Some(Arc::clone(&cache));
+        }
+        let revision = cache.revision();
+        if self.buffered_request.is_some() || self.buffered_revision == Some(revision) {
+            return;
+        }
+        let generation = self.buffered_generation;
+        self.buffered_request = Some((generation, revision));
+        let sender = self.worker_sender.clone();
+        let context = context.clone();
+        thread::spawn(move || {
+            // Capture revision before the filesystem snapshot. A concurrent
+            // publication or eviction then forces another refresh afterward.
+            let result = cache.completed_ranges(&source.source.path, source.size);
+            let _ = sender.send(WorkerResult::ProxyRanges(
+                generation, source, revision, result,
+            ));
+            context.request_repaint();
+        });
+    }
+
     fn new(creation_context: &eframe::CreationContext<'_>) -> Self {
         configure_chinese_font(&creation_context.egui_ctx);
         Self::default()
+    }
+
+    fn selected_video_duration(&self) -> Option<f64> {
+        let item = self.selected.and_then(|index| self.items.get(index))?;
+        if item.media_type != folder::MediaType::Video {
+            return None;
+        }
+        item.metadata
+            .as_ref()?
+            .duration_seconds
+            .filter(|duration| duration.is_finite() && *duration > 0.0)
+    }
+
+    fn mark_video_range(&mut self, mark_in: bool) {
+        let Some(duration) = self.selected_video_duration() else {
+            self.message = "请先选择已读取时长的视频".into();
+            return;
+        };
+        let selected_path = &self.items[self.selected.unwrap()].absolute_path;
+        if self.split_source.as_ref() != Some(selected_path) {
+            self.split_in = None;
+            self.split_out = None;
+            self.split_source = Some(selected_path.clone());
+        }
+        let position = if self.preview_path.as_ref() == Some(selected_path) {
+            self.preview_seconds.clamp(0.0, duration)
+        } else {
+            0.0
+        };
+        if mark_in {
+            self.split_in = Some(position);
+        } else {
+            self.split_out = Some(position);
+        }
+        if let (Some(start), Some(end)) = (self.split_in, self.split_out) {
+            if start > end {
+                std::mem::swap(&mut self.split_in, &mut self.split_out);
+                self.message = format!("已自动交换入点和出点：{end:.3} → {start:.3} 秒");
+                return;
+            }
+        }
+        self.message = format!(
+            "已标记{}：{position:.3} 秒",
+            if mark_in { "入点 (I)" } else { "出点 (O)" }
+        );
+    }
+
+    fn selected_video_range(&self) -> Option<(f64, f64)> {
+        let duration = self.selected_video_duration()?;
+        if self.split_source.as_ref() != Some(&self.items[self.selected?].absolute_path) {
+            return None;
+        }
+        let (start, end) = (self.split_in?, self.split_out?);
+        (start.is_finite() && end.is_finite() && start >= 0.0 && start < end && end <= duration)
+            .then_some((start, end))
+    }
+
+    fn export_selected_range(&mut self, context: &egui::Context) {
+        self.pause_idle_proxy();
+        if let Some(worker) = &self.selected_proxy {
+            worker.set_foreground_busy(true);
+        }
+        if self.export_job.is_some() {
+            return;
+        }
+        let Some((start, end)) = self.selected_video_range() else {
+            self.message = "请用 I / O 或标记按钮设置有效范围，出点必须晚于入点".into();
+            return;
+        };
+        let source = self.items[self.selected.unwrap()].absolute_path.clone();
+        let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+        let Some(destination) = rfd::FileDialog::new()
+            .set_title("导出选中范围（保留原视频）")
+            .add_filter("MP4 视频", &["mp4"])
+            .set_file_name(format!("{stem}_{start:.3}-{end:.3}.mp4"))
+            .save_file()
+        else {
+            return;
+        };
+        self.stop_playback();
+        self.autoplay_pending = false;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let sender = self.worker_sender.clone();
+        let context = context.clone();
+        let worker = thread::spawn(move || {
+            let result = folder::video_export::export_video_range(
+                &source,
+                &destination,
+                start,
+                end,
+                &worker_cancel,
+            );
+            let _ = sender.send(WorkerResult::VideoExport(destination, result));
+            context.request_repaint();
+        });
+        self.export_job = Some(VideoExportJob { cancel, worker });
+        self.message = format!("正在导出 {start:.3}–{end:.3} 秒，原视频保持不变…");
     }
 
     fn load_tags(&mut self) {
         let Some(root) = &self.project_root else {
             return;
         };
-        let result = AppConfig::default_path().and_then(|registry_path| {
+        let result = (|| {
+            if folder::project_storage::project_database_path(root).exists() {
+                return folder::project_storage::open_project_database(root, None, None);
+            }
+            let registry_path = AppConfig::default_path()?;
             let mut registry = ProjectRegistry::load(registry_path.clone())?;
             let project = registry.register(root)?;
-            Ok(registry_path
+            let legacy_database = registry_path
                 .parent()
                 .unwrap()
                 .join("projects")
                 .join(project.id)
-                .join("project.sqlite3"))
-        });
+                .join("project.sqlite3");
+            folder::project_storage::open_project_database(
+                root,
+                Some(&legacy_database),
+                Some(&legacy_database.with_file_name("tags.tsv")),
+            )
+        })();
         match result {
-            Ok(path) => {
-                let legacy_path = path.with_file_name("tags.tsv");
-                let loaded = if !path.exists() && legacy_path.exists() {
-                    TagStore::load(&legacy_path).and_then(|tags| {
-                        tags.save_sqlite(&path)?;
-                        Ok(tags)
-                    })
-                } else {
-                    TagStore::load_sqlite(&path)
-                };
-                match loaded {
-                    Ok(tags) => {
-                        self.tags = tags;
-                        self.message = "标签规则已加载".into();
-                    }
-                    Err(error) => {
-                        self.tags = TagStore::default();
-                        self.tag_path = None;
-                        self.message = format!("标签规则加载失败：{error}");
-                        return;
-                    }
-                }
+            Ok((path, tags)) => {
+                self.tags = tags;
+                self.tag_load_error = None;
+                self.message = "项目数据库已加载（.dit-folder/project.sqlite3）".into();
                 self.tag_path = Some(path);
             }
             Err(error) => {
                 self.tag_path = None;
                 self.tags = TagStore::default();
+                self.tag_load_error = Some(error.clone());
                 self.message = format!("标签配置路径失败：{error}");
             }
         }
     }
 
-    fn commit_tags(&mut self, next: TagStore) -> bool {
+    fn commit_tags(&mut self, mut next: TagStore) -> bool {
         let Some(path) = &self.tag_path else {
             self.message = "请先选择项目文件夹，或修复无法读取的标签配置".into();
             return false;
         };
-        match next.save_sqlite(path) {
+        match next.save_sqlite_refresh(path) {
             Ok(()) => {
                 self.tags = next;
-                self.message = "标签与标记已保存".into();
+                self.message = "标签、标记与显示名称已保存".into();
                 true
             }
             Err(error) => {
@@ -356,7 +814,11 @@ impl FolderApp {
             .relative_path
             .to_string_lossy()
             .to_lowercase()
-            .contains(&file_query);
+            .contains(&file_query)
+            || self
+                .tags
+                .display_label(&item.relative_path)
+                .is_some_and(|label| label.to_lowercase().contains(&file_query));
         let tag_match = self
             .tags
             .marks
@@ -540,6 +1002,8 @@ impl FolderApp {
             self.message = "请先打开项目，再整理素材目录".into();
             return;
         };
+        self.stop_idle_proxy();
+        self.clear_buffered_ranges();
         self.stop_playback();
         self.preview_path = None;
         self.preview_request = None;
@@ -660,33 +1124,18 @@ impl FolderApp {
         }
     }
 
-    fn rename_selected(&mut self) {
-        let Some(index) = self.selected else {
-            self.message = "请先选择一个素材，再按 R 重命名".into();
-            return;
-        };
-        if self.project_root.is_none() || self.tag_path.is_none() {
-            self.message = "请先打开项目，再重命名素材".into();
-            return;
-        }
-        let Some(item) = self.items.get(index).cloned() else {
-            self.message = "当前素材不存在，请刷新项目".into();
-            return;
-        };
-        let Some(mark) = self.tags.marks.get(&item.relative_path) else {
-            self.message = "请先完成分类标记，再按 R 重命名".into();
-            return;
-        };
-        if mark.category.is_empty() {
-            self.message = "完成分类标记后即可按 R 重命名；镜头类别为可选项".into();
-            return;
-        }
+    fn generated_display_label(&self, item: &folder::MediaItem) -> Result<String, String> {
+        let mark = self
+            .tags
+            .marks
+            .get(&item.relative_path)
+            .filter(|mark| !mark.category.is_empty())
+            .ok_or("请先完成分类标记，再生成显示名称；镜头类别为可选项")?;
         if item.media_type == folder::MediaType::Video
             && item.metadata.is_none()
             && self.pending_probes.contains(&item.absolute_path)
         {
-            self.message = "正在读取视频拍摄时间，请稍后再按 R 重命名".into();
-            return;
+            return Err("正在读取视频拍摄时间，请稍后再生成显示名称".into());
         }
         let date = item
             .metadata
@@ -697,17 +1146,15 @@ impl FolderApp {
                 item.modified
                     .and_then(folder::file_ops::media_date_from_modified)
             })
-            .or_else(|| self.tags.manual_dates.get(&item.relative_path).cloned());
-        let Some(date) = date else {
-            self.message = "素材没有可用日期，无法生成文件名".into();
-            return;
-        };
+            .or_else(|| self.tags.manual_dates.get(&item.relative_path).cloned())
+            .ok_or("素材没有可用日期，无法生成显示名称")?;
         let category = self.tags.path_names(&mark.category).join("-");
         let shot = self.tags.path_names(&mark.shot).join("-");
         if category.is_empty() {
-            self.message = "分类路径无效，无法重命名".into();
-            return;
+            return Err("分类路径无效，无法生成显示名称".into());
         }
+        // Keep legacy stems for files physically renamed by older releases. New labels
+        // never change either the source path or that historical record.
         let original_stem = self
             .tags
             .original_names
@@ -718,151 +1165,100 @@ impl FolderApp {
                     .file_stem()
                     .map(|stem| stem.to_string_lossy().into_owned())
             })
-            .unwrap_or_default();
-        if original_stem.is_empty() {
-            self.message = "无法读取素材原始名称".into();
-            return;
-        }
+            .filter(|stem| !stem.is_empty())
+            .ok_or("无法读取素材原始名称")?;
         let category = safe_filename_component(&category);
         let original_stem = safe_filename_component(&original_stem);
         let base = if shot.is_empty() {
             format!("{date}_{category}_{original_stem}")
         } else {
             format!(
-                "{date}_{category}_{}_{}",
-                safe_filename_component(&shot),
-                original_stem
+                "{date}_{category}_{}_{original_stem}",
+                safe_filename_component(&shot)
             )
         };
-        let extension = item
-            .absolute_path
-            .extension()
-            .map(|extension| extension.to_string_lossy().into_owned());
-        let Some(parent) = item.absolute_path.parent() else {
-            self.message = "无法确定素材所在目录".into();
-            return;
-        };
+        Ok(item.absolute_path.extension().map_or_else(
+            || base.clone(),
+            |extension| format!("{base}.{}", extension.to_string_lossy()),
+        ))
+    }
 
-        self.stop_playback();
-        self.preview_path = None;
-        self.preview_texture = None;
-        self.playback_texture = None;
-        let mut renamed = None;
-        for suffix in 0_u32.. {
-            let stem = if suffix == 0 {
-                base.clone()
-            } else {
-                format!("{base}_{suffix}")
-            };
-            let file_name = extension
-                .as_ref()
-                .map_or_else(|| stem.clone(), |extension| format!("{stem}.{extension}"));
-            let target = parent.join(file_name);
-            if target == item.absolute_path {
-                renamed = Some(target);
-                break;
-            }
-            match folder::file_ops::move_file_without_overwrite(&item.absolute_path, &target) {
-                Ok(()) => {
-                    renamed = Some(target);
-                    break;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => {
-                    self.message = format!("重命名失败，原文件已保留：{error}");
-                    return;
-                }
-            }
-        }
-        let Some(target) = renamed else {
-            self.message = "无法找到不冲突的文件名".into();
+    fn rename_selected(&mut self) {
+        let Some(index) = self.selected else {
+            self.message = "请先选择一个素材，再按 R 生成显示名称".into();
             return;
         };
-        let relative_target = target
-            .strip_prefix(self.project_root.as_ref().unwrap())
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(|_| target.clone());
-        let mut next = self.tags.clone();
-        next.move_media_record(&item.relative_path, relative_target.clone(), original_stem);
-        if !self.commit_tags(next) {
-            if target != item.absolute_path {
-                if let Err(error) =
-                    folder::file_ops::move_file_without_overwrite(&target, &item.absolute_path)
-                {
-                    self.message = format!(
-                        "数据库保存失败；文件已重命名为 {}，回滚也失败：{error}",
-                        target.display()
-                    );
-                }
-            }
+        if self.project_root.is_none() || self.tag_path.is_none() {
+            self.message = "请先打开项目，再生成显示名称".into();
             return;
         }
-        if let Some(item) = self.items.get_mut(index) {
-            item.relative_path = relative_target;
-            item.absolute_path = target.clone();
+        let Some(item) = self.items.get(index) else {
+            self.message = "当前素材不存在，请刷新项目".into();
+            return;
+        };
+        let label = match self.generated_display_label(item) {
+            Ok(label) => label,
+            Err(error) => {
+                self.message = error;
+                return;
+            }
+        };
+        let mut next = self.tags.clone();
+        next.display_labels
+            .insert(item.relative_path.clone(), label.clone());
+        if self.commit_tags(next) {
+            self.message = format!("已保存显示名称：{label}（原文件名未改变）");
         }
-        self.stop_playback();
-        self.preview_path = None;
-        self.preview_request = None;
-        self.preview_texture = None;
-        self.playback_texture = None;
-        self.selected_at = None;
-        self.message = format!(
-            "已重命名：{}",
-            target.file_name().unwrap_or_default().to_string_lossy()
-        );
     }
 
     fn rename_all(&mut self, context: &egui::Context) {
         if self.project_root.is_none() || self.tag_path.is_none() {
-            self.message = "请先打开项目，再执行全部重命名".into();
+            self.message = "请先打开项目，再批量生成显示名称".into();
             return;
         }
-        let candidates: Vec<usize> = self
+        let candidates: Vec<_> = self
             .items
             .iter()
-            .enumerate()
-            .filter_map(|(index, item)| {
+            .filter(|item| {
                 self.tags
                     .marks
                     .get(&item.relative_path)
                     .is_some_and(|mark| !mark.category.is_empty())
-                    .then_some(index)
             })
             .collect();
-        if candidates.iter().any(|index| {
-            let item = &self.items[*index];
+        if candidates.iter().any(|item| {
             item.media_type == folder::MediaType::Video
                 && item.metadata.is_none()
                 && self.pending_probes.contains(&item.absolute_path)
         }) {
-            self.message = "正在读取已分类视频的拍摄时间，请稍后再执行全部重命名".into();
+            self.message = "正在读取已分类视频的拍摄时间，请稍后再批量生成显示名称".into();
             return;
         }
-        let previous_selection = self.selected;
-        let mut renamed = 0;
-        for index in &candidates {
-            self.selected = Some(*index);
-            self.rename_selected();
-            if self.message.starts_with("已重命名：") {
-                renamed += 1;
+        let mut next = self.tags.clone();
+        let mut saved = 0;
+        let mut errors = Vec::new();
+        for item in &candidates {
+            match self.generated_display_label(item) {
+                Ok(label) => {
+                    next.display_labels
+                        .insert(item.relative_path.clone(), label);
+                    saved += 1;
+                }
+                Err(error) => errors.push(format!("{}：{error}", item.relative_path.display())),
             }
         }
-        self.selected = previous_selection.filter(|index| *index < self.items.len());
-        self.stop_playback();
-        self.preview_path = None;
-        self.preview_request = None;
-        self.preview_texture = None;
-        self.playback_texture = None;
-        self.loaded_preview_seconds = None;
-        self.selected_at = None;
-        self.thumbnails.clear();
-        self.failed_thumbnails.clear();
-        self.pending_thumbnails.clear();
         let unclassified = self.items.len().saturating_sub(candidates.len());
+        // Publish all new mappings together; a failed save leaves every previous
+        // label in memory and on disk intact. Playback and source paths stay valid.
+        if saved > 0 && !self.commit_tags(next) {
+            return;
+        }
         self.message = format!(
-            "批量重命名完成：成功 {renamed} 个，已分类但未完成 {} 个，未分类跳过 {unclassified} 个",
-            candidates.len().saturating_sub(renamed),
+            "显示名称已保存 {saved} 个，未完成 {} 个，未分类跳过 {unclassified} 个；原文件名未改变{}",
+            errors.len(),
+            errors
+                .first()
+                .map_or(String::new(), |error| format!("。{error}")),
         );
         context.request_repaint();
     }
@@ -880,6 +1276,8 @@ impl FolderApp {
             self.message = "当前素材不存在，请刷新项目".into();
             return;
         };
+        self.stop_idle_proxy();
+        self.clear_buffered_ranges();
         self.stop_playback();
         self.preview_path = None;
         self.preview_texture = None;
@@ -952,7 +1350,7 @@ impl FolderApp {
             .resizable(true)
             .show(context, |ui| {
                 ui.label("分类和镜头类别使用独立标签树。选择左侧标签可编辑；新增根标签或子标签后，在右侧填写并保存。");
-                ui.label("快捷键支持 A–Z、0–9 和 Ctrl / Alt / Shift / Cmd 组合。R 用于重命名，D 用于删除，不能分配给标签。");
+                ui.label("快捷键支持 A–Z、0–9 和 Ctrl / Alt / Shift / Cmd 组合。R 用于生成显示名称，D 用于删除，不能分配给标签。");
                 ui.add_space(8.0);
                 ui.columns(2, |columns| {
                     columns[0].set_min_width(390.0);
@@ -1027,6 +1425,9 @@ impl FolderApp {
                                 ui.end_row();
                             });
                         if self.draft_rule.shortcut.as_ref().is_some_and(|key| !key.trim().is_empty()) {
+                            if matches!(self.draft_rule.shortcut.as_deref(), Some("I" | "O")) {
+                                ui.colored_label(egui::Color32::LIGHT_RED, "I / O 用于视频入点和出点，请选择其他标签快捷键");
+                            }
                             if let Err(error) = validate_shortcut(self.draft_rule.shortcut.as_deref().unwrap()) {
                                 ui.colored_label(egui::Color32::LIGHT_RED, error);
                             }
@@ -1038,7 +1439,11 @@ impl FolderApp {
                                 let mut draft = self.draft_rule.clone();
                                 draft.name = draft.name.trim().to_string();
                                 draft.shortcut = draft.shortcut.map(|key| key.trim().to_string()).filter(|key| !key.is_empty());
-                                match next.upsert(draft) {
+                                let result = if matches!(draft.shortcut.as_deref(), Some("I" | "O"))
+                                    && !self.tags.rules.iter().any(|old| old.id == draft.id && old.shortcut == draft.shortcut) {
+                                    Err("I / O 已用于视频范围标记，请选择其他快捷键".into())
+                                } else { next.upsert(draft) };
+                                match result {
                                     Ok(id) => if self.commit_tags(next) {
                                         self.draft_rule = self.tags.rules.iter().find(|r| r.id == id).unwrap().clone();
                                     },
@@ -1130,7 +1535,7 @@ impl eframe::App for FolderApp {
         self.update_preview(context);
 
         egui::TopBottomPanel::top("toolbar").show(context, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.heading("Folder DIT");
                 ui.separator();
                 if ui.button("选择项目文件夹").clicked() {
@@ -1159,7 +1564,9 @@ impl eframe::App for FolderApp {
                         self.project_root.is_some() && self.tag_path.is_some(),
                         egui::Button::new("导入 SQLite"),
                     )
-                    .on_hover_text("用 SQLite 数据库中的标签规则和素材标记替换当前项目数据")
+                    .on_hover_text(
+                        "用 SQLite 数据库中的标签规则、素材标记和显示名称映射替换当前项目数据",
+                    )
                     .clicked()
                 {
                     self.import_tag_database();
@@ -1169,10 +1576,54 @@ impl eframe::App for FolderApp {
                         self.project_root.is_some() && self.tag_path.is_some(),
                         egui::Button::new("导出 SQLite"),
                     )
-                    .on_hover_text("导出标签、快捷键、素材标记和重命名信息")
+                    .on_hover_text("导出标签、快捷键、素材标记和文件名与显示名称的映射")
                     .clicked()
                 {
                     self.export_tag_database();
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(
+                        self.project_root.is_some() && self.config_error.is_none(),
+                        egui::Checkbox::new(&mut self.preferences.autoplay, "自动播放视频"),
+                    )
+                    .on_hover_text(
+                        "选择视频后自动播放；关闭后显示静态预览，点击播放开始。设置会保存在本机。",
+                    )
+                    .changed()
+                {
+                    self.autoplay_pending = false;
+                    if !self.preferences.autoplay && self.is_playing {
+                        if let Some(playback) = &self.playback {
+                            playback.control.pause();
+                            while playback.receiver.try_recv().is_ok() {}
+                        }
+                        self.is_playing = false;
+                    }
+                    if let Some(root) = &self.project_root {
+                        if let Err(error) = self.preferences.save(root) {
+                            self.message = format!("播放设置保存失败：{error}");
+                        }
+                    }
+                }
+                if ui
+                    .add_enabled(self.project_root.is_some(), egui::Button::new("代理位置"))
+                    .clicked()
+                {
+                    self.stop_playback();
+                    self.stop_idle_proxy();
+                    self.show_proxy_location = true;
+                }
+                let mut idle_render = self.preferences.proxy.idle_render;
+                if ui
+                    .add_enabled(
+                        self.project_root.is_some() && self.config_error.is_none(),
+                        egui::Checkbox::new(&mut idle_render, "闲时准备代理"),
+                    )
+                    .on_hover_text("系统闲置 60 秒后逐个准备项目视频；操作电脑或预览播放时暂停。设置保存在此项目。")
+                    .changed()
+                {
+                    self.set_idle_proxy_enabled(idle_render);
                 }
                 ui.separator();
                 ui.label("项目：");
@@ -1189,6 +1640,54 @@ impl eframe::App for FolderApp {
         egui::TopBottomPanel::bottom("status").show(context, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(&self.message);
+                if let Some(job) = &self.export_job {
+                    ui.spinner();
+                    if ui
+                        .add_enabled(
+                            !job.cancel.load(Ordering::Relaxed),
+                            egui::Button::new("取消导出"),
+                        )
+                        .clicked()
+                    {
+                        job.cancel.store(true, Ordering::Relaxed);
+                        self.message = "正在取消导出…".into();
+                    }
+                }
+                if self.selected_proxy_pending() {
+                    ui.separator();
+                    let status = match self.selected_proxy.as_ref().unwrap().status() {
+                        IdleProxyStatus::Preparing { chunk, .. } => {
+                            format!("当前视频缓冲：第 {} 段", chunk + 1)
+                        }
+                        _ => "当前视频缓冲：等待预览".into(),
+                    };
+                    let start_chunk = self
+                        .selected_proxy_scope
+                        .as_ref()
+                        .map_or(0, |scope| scope.start_chunk);
+                    ui.label(status).on_hover_text(format!(
+                        "从第 {} 段向后准备代理，暂停播放时仍会继续。",
+                        start_chunk + 1
+                    ));
+                }
+                if let Some(worker) = &self.idle_proxy {
+                    ui.separator();
+                    let status = match worker.status() {
+                        IdleProxyStatus::Waiting => "闲时代理：等待系统闲置".into(),
+                        IdleProxyStatus::Preparing { file, chunk } => format!(
+                            "闲时代理：{} · 第 {} 段",
+                            file.file_name().unwrap_or_default().to_string_lossy(),
+                            chunk + 1,
+                        ),
+                        IdleProxyStatus::CacheFull => "闲时代理：缓存已满".into(),
+                        IdleProxyStatus::Complete => "闲时代理：已完成".into(),
+                        IdleProxyStatus::Error { file, message } => format!(
+                            "闲时代理：{} · {message}",
+                            file.file_name().unwrap_or_default().to_string_lossy(),
+                        ),
+                    };
+                    ui.label(status);
+                }
                 if let Some(root) = &self.project_root {
                     ui.separator();
                     ui.label(format!("素材 {} 个", self.items.len()));
@@ -1202,14 +1701,35 @@ impl eframe::App for FolderApp {
             .resizable(true)
             .default_width(390.0)
             .show(context, |ui| {
-                ui.heading("素材区");
+                ui.horizontal(|ui| {
+                    ui.heading("素材区");
+                    let before = self.preferences.file_view;
+                    ui.selectable_value(&mut self.preferences.file_view, FileView::Tree, "目录树");
+                    ui.selectable_value(&mut self.preferences.file_view, FileView::List, "列表");
+                    if before != self.preferences.file_view {
+                        self.scroll_to_selected = true;
+                        if self.config_error.is_none() {
+                            if let Some(root) = &self.project_root {
+                                if let Err(error) = self.preferences.save(root) {
+                                    self.message = format!("视图设置保存失败：{error}");
+                                }
+                            }
+                        }
+                    }
+                });
+                if self.preferences.file_view == FileView::Tree {
+                    if let Some(root) = &self.project_root {
+                        ui.strong(root.file_name().unwrap_or_default().to_string_lossy());
+                    }
+                }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(
                             self.project_root.is_some() && self.selected.is_some(),
-                            egui::Button::new("重命名 (R)"),
+                            egui::Button::new("生成名称 (R)"),
                         )
+                        .on_hover_text("生成显示名称并保存到 SQLite，原文件名不变")
                         .clicked()
                     {
                         self.rename_selected();
@@ -1230,16 +1750,27 @@ impl eframe::App for FolderApp {
                                 && self.tag_path.is_some()
                                 && !self.scanning
                                 && !probe_in_progress,
-                            egui::Button::new("全部重命名"),
+                            egui::Button::new("批量生成名称"),
                         )
-                        .on_hover_text("按当前标记重命名所有已分类素材")
+                        .on_hover_text(
+                            "按当前标记生成所有已分类素材的显示名称，仅保存到 SQLite，原文件名不变",
+                        )
                         .clicked()
                     {
                         self.rename_all(context);
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.add_enabled(false, egui::Button::new("分割视频"));
+                    if ui
+                        .add_enabled(
+                            self.selected_video_range().is_some() && self.export_job.is_none(),
+                            egui::Button::new("分割视频"),
+                        )
+                        .on_hover_text("用 I / O 标记入点和出点，再导出选中范围为新 MP4")
+                        .clicked()
+                    {
+                        self.export_selected_range(context);
+                    }
                     if ui
                         .add_enabled(
                             self.project_root.is_some() && self.selected.is_some(),
@@ -1252,7 +1783,10 @@ impl eframe::App for FolderApp {
                 });
                 ui.add_space(6.0);
                 self.text_input_focused |= ui
-                    .add(egui::TextEdit::singleline(&mut self.query).hint_text("搜索文件名"))
+                    .add(
+                        egui::TextEdit::singleline(&mut self.query)
+                            .hint_text("搜索文件名或显示名称"),
+                    )
                     .has_focus();
                 self.text_input_focused |= ui
                     .add(
@@ -1312,124 +1846,15 @@ impl eframe::App for FolderApp {
                     });
                 } else {
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        for (index, name) in visible_items {
-                            let item = &self.items[index];
-                            let thumbnail_path = item.absolute_path.clone();
-                            let thumbnail_type = item.media_type;
-                            let fully_marked = self
-                                .tags
-                                .marks
-                                .get(&item.relative_path)
-                                .is_some_and(|mark| !mark.category.is_empty());
-                            let media_label = format!(
-                                "{}  {}{}",
-                                status_icon(item.status),
-                                media_type_label(item.media_type),
-                                if fully_marked { "  • 已标记" } else { "" }
-                            );
-                            let selected = self.selected == Some(index);
-                            let abnormal = item.status != folder::MediaStatus::Ready
-                                || item.probe_error.is_some()
-                                || (selected && self.preview_error.is_some());
-                            let marked_video =
-                                item.media_type == folder::MediaType::Video && fully_marked;
-                            let color_frame = egui::Frame::none()
-                                .inner_margin(egui::Margin::same(0.0))
-                                .fill(if abnormal {
-                                    egui::Color32::from_rgb(255, 224, 224)
-                                } else {
-                                    egui::Color32::TRANSPARENT
-                                })
-                                .stroke(if abnormal {
-                                    egui::Stroke::new(
-                                        1.0_f32,
-                                        egui::Color32::from_rgb(238, 150, 150),
-                                    )
-                                } else if marked_video {
-                                    egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(55, 175, 90))
-                                } else {
-                                    egui::Stroke::NONE
-                                });
-                            let mut thumbnail_clicked = false;
-                            let response = color_frame
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let thumb_size = egui::vec2(112.0, 63.0);
-                                        if let Some(texture) = self.thumbnails.get(&thumbnail_path)
-                                        {
-                                            thumbnail_clicked = ui
-                                                .add(
-                                                    egui::Image::new(texture)
-                                                        .fit_to_exact_size(thumb_size)
-                                                        .sense(egui::Sense::click()),
-                                                )
-                                                .clicked();
-                                        } else {
-                                            let (rect, response) = ui.allocate_exact_size(
-                                                thumb_size,
-                                                egui::Sense::click(),
-                                            );
-                                            let fill =
-                                                if self.failed_thumbnails.contains(&thumbnail_path)
-                                                {
-                                                    egui::Color32::from_gray(52)
-                                                } else {
-                                                    egui::Color32::from_gray(38)
-                                                };
-                                            ui.painter().rect_filled(rect, 2.0, fill);
-                                            ui.painter().text(
-                                                rect.center(),
-                                                egui::Align2::CENTER_CENTER,
-                                                if self.failed_thumbnails.contains(&thumbnail_path)
-                                                {
-                                                    "无预览"
-                                                } else {
-                                                    "生成中"
-                                                },
-                                                egui::FontId::proportional(11.0),
-                                                egui::Color32::LIGHT_GRAY,
-                                            );
-                                            thumbnail_clicked = response.clicked();
-                                        }
-                                        ui.add_space(6.0);
-                                        ui.vertical(|ui| {
-                                            ui.label(media_label);
-                                            ui.add_sized(
-                                                [ui.available_width(), 40.0],
-                                                egui::Button::new(name.clone())
-                                                    .selected(selected)
-                                                    .truncate()
-                                                    .frame(false),
-                                            )
-                                            .on_hover_text(name)
-                                        })
-                                        .inner
-                                    })
-                                    .inner
-                                })
-                                .inner;
-                            if response.rect.intersects(ui.clip_rect())
-                                && !self.thumbnails.contains_key(&thumbnail_path)
-                                && !self.pending_thumbnails.contains(&thumbnail_path)
-                                && !self.failed_thumbnails.contains(&thumbnail_path)
-                                && self.pending_thumbnails.insert(thumbnail_path.clone())
-                            {
-                                let sender = self.worker_sender.clone();
-                                let context = context.clone();
-                                thread::spawn(move || {
-                                    let result = load_thumbnail(&thumbnail_path, thumbnail_type);
-                                    let _ = sender
-                                        .send(WorkerResult::Thumbnail(thumbnail_path, result));
-                                    context.request_repaint();
-                                });
-                            }
-                            if selected && self.scroll_to_selected {
-                                ui.scroll_to_rect(response.rect, Some(egui::Align::Center));
-                                self.scroll_to_selected = false;
-                            }
-                            if response.clicked() || thumbnail_clicked {
-                                self.selected = Some(index);
-                                context.request_repaint();
+                        if self.preferences.file_view == FileView::Tree {
+                            let tree =
+                                MediaTree::from_paths(visible_items.iter().map(|(index, _)| {
+                                    (*index, self.items[*index].relative_path.as_path())
+                                }));
+                            self.show_media_tree(ui, context, &tree);
+                        } else {
+                            for (index, name) in visible_items {
+                                self.show_media_row(ui, context, index, name);
                             }
                         }
                     });
@@ -1440,11 +1865,12 @@ impl eframe::App for FolderApp {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    self.preview_available_width = ui.available_width().min(960.0);
+                    self.update_buffered_ranges(context);
                     if let Some(index) = self.selected {
                         if let Some(item) = self.items.get(index).cloned() {
                             ui.heading("预览区");
                             ui.add_space(12.0);
-                            self.preview_available_width = ui.available_width().min(960.0);
                             let preview_width = ui.available_width().min(960.0);
                             let texture = self
                                 .playback_texture
@@ -1484,7 +1910,11 @@ impl eframe::App for FolderApp {
                                     if self.is_playing {
                                         "正在启动播放…"
                                     } else {
-                                        "正在加载预览…"
+                                        if self.proxy_cache.is_none() {
+                                            "请先选择代理缓存位置"
+                                        } else {
+                                            "正在准备预览代理…"
+                                        }
                                     }
                                 } else {
                                     "当前素材暂无可用预览"
@@ -1516,44 +1946,155 @@ impl eframe::App for FolderApp {
                                     .and_then(|data| data.duration_seconds)
                                 {
                                     let max_time = duration.max(0.0);
+                                    let (in_point, out_point) = if self.split_source.as_ref()
+                                        == Some(&item.absolute_path)
+                                    {
+                                        (self.split_in, self.split_out)
+                                    } else {
+                                        (None, None)
+                                    };
+                                    let response = timeline::video_timeline(
+                                        ui,
+                                        &mut self.preview_seconds,
+                                        max_time,
+                                        in_point,
+                                        out_point,
+                                        &self.buffered_ranges,
+                                    );
+                                    self.timeline_slider_id = Some(response.id);
+                                    let mut seek_changed = response.changed();
                                     ui.horizontal(|ui| {
                                         ui.label("预览时间");
-                                        let response = ui.add(
-                                            egui::Slider::new(
-                                                &mut self.preview_seconds,
-                                                0.0..=max_time,
-                                            )
-                                            .suffix(" 秒"),
+                                        let position = ui.add(
+                                            egui::DragValue::new(&mut self.preview_seconds)
+                                                .range(0.0..=max_time)
+                                                .speed(0.01)
+                                                .fixed_decimals(3)
+                                                .suffix(" 秒"),
                                         );
-                                        if response.changed() {
-                                            self.loaded_preview_seconds = None;
-                                            self.preview_change_at = Some(Instant::now());
-                                            if self.playback.is_some() {
-                                                self.stop_playback();
-                                            }
-                                            self.playback_texture = None;
-                                            context
-                                                .request_repaint_after(Duration::from_millis(150));
-                                        }
-                                        ui.label(format!(
-                                            "{:.2} / {:.2} 秒",
-                                            self.preview_seconds, max_time
-                                        ));
+                                        self.text_input_focused |= position.has_focus();
+                                        seek_changed |= position.changed();
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(format!("总时长 {max_time:.3} 秒"));
+                                            },
+                                        );
                                     });
+                                    let completed =
+                                        buffered_seconds(&self.buffered_ranges, Some(duration));
+                                    let percent = if max_time > 0.0 {
+                                        (completed / max_time * 100.0).clamp(0.0, 100.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    ui.label(format!(
+                                        "已代理 {completed:.1} / {max_time:.1} 秒 ({percent:.0}%)"
+                                    ))
+                                    .on_hover_text(self.buffered_error.as_deref().unwrap_or(
+                                        "蓝色底线表示已完成且与当前源文件和预览尺寸匹配的代理片段",
+                                    ));
+                                    if seek_changed {
+                                        self.loaded_preview_seconds = None;
+                                        self.preview_change_at = Some(Instant::now());
+                                        self.stop_playback();
+                                        self.autoplay_pending = false;
+                                        self.playback_texture = None;
+                                        context.request_repaint_after(Duration::from_millis(150));
+                                    }
                                 }
                             }
                             if item.media_type == folder::MediaType::Video {
                                 ui.horizontal(|ui| {
-                                    let label = if self.is_playing { "暂停" } else { "播放" };
+                                    let label = if self.is_playing {
+                                        "暂停 (空格)"
+                                    } else {
+                                        "播放 (空格)"
+                                    };
                                     if ui.button(label).clicked() {
                                         self.toggle_playback(&item, context);
                                     }
                                     ui.label(format!(
-                                        "代理 {}p · 24 fps",
+                                        "分段代理 {}p · 24 fps",
                                         ProxySize::for_preview_width(self.preview_available_width)
                                             .height
                                     ));
                                 });
+                                ui.horizontal_wrapped(|ui| {
+                                    let ready = self.selected_video_duration().is_some();
+                                    if ui
+                                        .add_enabled(ready, egui::Button::new("标记入点 (I)"))
+                                        .clicked()
+                                    {
+                                        self.mark_video_range(true);
+                                    }
+                                    if ui
+                                        .add_enabled(ready, egui::Button::new("标记出点 (O)"))
+                                        .clicked()
+                                    {
+                                        self.mark_video_range(false);
+                                    }
+                                    ui.label(format!(
+                                        "入点 {} → 出点 {}",
+                                        self.split_in
+                                            .map(|v| format!("{v:.3}s"))
+                                            .unwrap_or_else(|| "未标记".into()),
+                                        self.split_out
+                                            .map(|v| format!("{v:.3}s"))
+                                            .unwrap_or_else(|| "未标记".into())
+                                    ));
+                                    if let Some((start, end)) = self.selected_video_range() {
+                                        ui.label(format!("选中 {:.3} 秒", end - start));
+                                    }
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui
+                                        .add_enabled(
+                                            self.split_in.is_some(),
+                                            egui::Button::new("清除入点"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.split_in = None;
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            self.split_out.is_some(),
+                                            egui::Button::new("清除出点"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.split_out = None;
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            self.split_in.is_some() || self.split_out.is_some(),
+                                            egui::Button::new("清除范围"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.split_in = None;
+                                        self.split_out = None;
+                                        self.split_source = None;
+                                    }
+                                });
+                                if self
+                                    .split_in
+                                    .zip(self.split_out)
+                                    .is_some_and(|(start, end)| start >= end)
+                                {
+                                    ui.colored_label(egui::Color32::LIGHT_RED, "出点必须晚于入点");
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.selected_video_range().is_some()
+                                            && self.export_job.is_none(),
+                                        egui::Button::new("导出选中范围…"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.export_selected_range(context);
+                                }
                             }
                             ui.add_space(14.0);
                             ui.heading("素材信息");
@@ -1561,8 +2102,15 @@ impl eframe::App for FolderApp {
                                 .num_columns(2)
                                 .spacing([24.0, 8.0])
                                 .show(ui, |ui| {
-                                    ui.label("文件名");
+                                    ui.label("磁盘文件");
                                     ui.monospace(item.relative_path.display().to_string());
+                                    ui.end_row();
+                                    ui.label("显示名称");
+                                    ui.label(
+                                        self.tags
+                                            .display_label(&item.relative_path)
+                                            .unwrap_or("未设置"),
+                                    );
                                     ui.end_row();
                                     ui.label("类型");
                                     ui.label(media_type_label(item.media_type));
@@ -1603,10 +2151,16 @@ impl eframe::App for FolderApp {
                                             "无音频"
                                         });
                                         ui.end_row();
-                                        ui.label("拍摄时间");
-                                        ui.label(
-                                            metadata.capture_time.as_deref().unwrap_or("未读取到"),
-                                        );
+                                        ui.label("拍摄时间（本地）");
+                                        ui.label(metadata.capture_time.as_deref().map_or_else(
+                                            || "未读取到".to_string(),
+                                            |timestamp| {
+                                                folder::file_ops::display_capture_time(timestamp)
+                                                    .unwrap_or_else(|| {
+                                                        format!("{timestamp}（原始值，无有效时区）")
+                                                    })
+                                            },
+                                        ));
                                         ui.end_row();
                                     }
                                     if let Some(error) = &item.probe_error {
@@ -1615,6 +2169,16 @@ impl eframe::App for FolderApp {
                                         ui.end_row();
                                     }
                                 });
+                            if self.tags.display_label(&item.relative_path).is_some()
+                                && ui
+                                    .button("清除显示名称")
+                                    .on_hover_text("删除 SQLite 中的名称映射，显示原文件名")
+                                    .clicked()
+                            {
+                                let mut next = self.tags.clone();
+                                next.display_labels.remove(&item.relative_path);
+                                self.commit_tags(next);
+                            }
                             let has_automatic_date = item
                                 .metadata
                                 .as_ref()
@@ -1632,6 +2196,7 @@ impl eframe::App for FolderApp {
                                         egui::TextEdit::singleline(&mut self.manual_date_input)
                                             .hint_text("YYYYMMDD"),
                                     );
+                                    self.text_input_focused |= response.has_focus();
                                     if response.changed() {
                                         let value = self.manual_date_input.trim().to_string();
                                         let mut next = self.tags.clone();
@@ -1711,11 +2276,335 @@ impl eframe::App for FolderApp {
         });
         self.show_tag_rules(context);
         self.show_organize_plan(context);
+        self.proxy_location_dialog(context);
+        self.update_selected_proxy(context);
+        self.update_idle_proxy(context);
     }
 }
 
 impl FolderApp {
+    fn show_media_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        context: &egui::Context,
+        index: usize,
+        name: String,
+    ) {
+        let item = &self.items[index];
+        let full_path = item.relative_path.display().to_string();
+        let display_label = self
+            .tags
+            .display_label(&item.relative_path)
+            .map(str::to_owned);
+        let display_name = display_label.as_deref().unwrap_or(&name);
+        let hover_text = display_label.as_ref().map_or_else(
+            || full_path.clone(),
+            |label| format!("显示名称：{label}\n磁盘文件：{full_path}"),
+        );
+        let thumbnail_path = item.absolute_path.clone();
+        let thumbnail_type = item.media_type;
+        let duration_pending = self.pending_probes.contains(&thumbnail_path);
+        let duration_label = (thumbnail_type == folder::MediaType::Video).then(|| {
+            format_thumbnail_duration(
+                item.metadata
+                    .as_ref()
+                    .and_then(|data| data.duration_seconds),
+            )
+            .unwrap_or_else(|| if duration_pending { "…" } else { "--:--" }.to_string())
+        });
+        let fully_marked = self
+            .tags
+            .marks
+            .get(&item.relative_path)
+            .is_some_and(|mark| !mark.category.is_empty());
+        let media_label = format!(
+            "{}  {}{}",
+            status_icon(item.status),
+            media_type_label(item.media_type),
+            if fully_marked { "  • 已标记" } else { "" }
+        );
+        let selected = self.selected == Some(index);
+        let abnormal = item.status != folder::MediaStatus::Ready
+            || item.probe_error.is_some()
+            || (selected && self.preview_error.is_some());
+        let marked_video = item.media_type == folder::MediaType::Video && fully_marked;
+        let color_frame = egui::Frame::none()
+            .inner_margin(egui::Margin::same(0.0))
+            .fill(if abnormal {
+                egui::Color32::from_rgb(255, 224, 224)
+            } else {
+                egui::Color32::TRANSPARENT
+            })
+            .stroke(if abnormal {
+                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(238, 150, 150))
+            } else if marked_video {
+                egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(55, 175, 90))
+            } else {
+                egui::Stroke::NONE
+            });
+        let mut thumbnail_clicked = false;
+        let response = color_frame
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let thumb_size = egui::vec2(112.0, 63.0);
+                    let thumbnail_response =
+                        if let Some(texture) = self.thumbnails.get(&thumbnail_path) {
+                            ui.add(
+                                egui::Image::new(texture)
+                                    .fit_to_exact_size(thumb_size)
+                                    .sense(egui::Sense::click()),
+                            )
+                        } else {
+                            let (rect, response) =
+                                ui.allocate_exact_size(thumb_size, egui::Sense::click());
+                            let fill = if self.failed_thumbnails.contains(&thumbnail_path) {
+                                egui::Color32::from_gray(52)
+                            } else {
+                                egui::Color32::from_gray(38)
+                            };
+                            ui.painter().rect_filled(rect, 2.0, fill);
+                            ui.painter().text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                if self.failed_thumbnails.contains(&thumbnail_path) {
+                                    "无预览"
+                                } else {
+                                    "生成中"
+                                },
+                                egui::FontId::proportional(11.0),
+                                egui::Color32::LIGHT_GRAY,
+                            );
+                            response
+                        };
+                    thumbnail_clicked = thumbnail_response.clicked();
+                    if let Some(duration) = &duration_label {
+                        draw_thumbnail_duration(ui, thumbnail_response.rect, duration);
+                        thumbnail_response.on_hover_text(if duration_pending {
+                            "正在读取视频时长".to_string()
+                        } else if duration == "--:--" {
+                            "无法读取视频时长".to_string()
+                        } else {
+                            format!("视频时长：{duration}")
+                        });
+                    }
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.label(media_label);
+                        let response = ui
+                            .add_sized(
+                                [
+                                    ui.available_width(),
+                                    if display_label.is_some() { 24.0 } else { 40.0 },
+                                ],
+                                egui::Button::new(display_name)
+                                    .selected(selected)
+                                    .truncate()
+                                    .frame(false),
+                            )
+                            .on_hover_text(hover_text);
+                        if display_label.is_some() {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("源文件：{name}"))
+                                        .small()
+                                        .weak(),
+                                )
+                                .truncate(),
+                            );
+                        }
+                        response
+                    })
+                    .inner
+                })
+                .inner
+            })
+            .inner;
+        if response.rect.intersects(ui.clip_rect())
+            && !self.thumbnails.contains_key(&thumbnail_path)
+            && !self.pending_thumbnails.contains(&thumbnail_path)
+            && !self.failed_thumbnails.contains(&thumbnail_path)
+            && self.pending_thumbnails.insert(thumbnail_path.clone())
+        {
+            let sender = self.worker_sender.clone();
+            let context = context.clone();
+            thread::spawn(move || {
+                let result = load_thumbnail(&thumbnail_path, thumbnail_type);
+                let _ = sender.send(WorkerResult::Thumbnail(thumbnail_path, result));
+                context.request_repaint();
+            });
+        }
+        if selected && self.scroll_to_selected {
+            ui.scroll_to_rect(response.rect, Some(egui::Align::Center));
+            self.scroll_to_selected = false;
+        }
+        if response.clicked() || thumbnail_clicked {
+            self.selected = Some(index);
+            context.request_repaint();
+        }
+    }
+
+    fn show_media_tree(&mut self, ui: &mut egui::Ui, context: &egui::Context, tree: &MediaTree) {
+        let searching = !self.query.trim().is_empty()
+            || !self.tag_query.trim().is_empty()
+            || !self.date_from_query.trim().is_empty()
+            || !self.date_to_query.trim().is_empty();
+        for directory in &tree.directories {
+            let reveal = self.scroll_to_selected
+                && self
+                    .selected
+                    .and_then(|index| self.items.get(index))
+                    .is_some_and(|item| item.relative_path.starts_with(&directory.path));
+            egui::CollapsingHeader::new(format!(
+                "{} ({})",
+                directory.name,
+                directory.children.file_count()
+            ))
+            .id_salt(("media-directory", &self.project_root, &directory.path))
+            .default_open(true)
+            .open((searching || reveal).then_some(true))
+            .show(ui, |ui| {
+                self.show_media_tree(ui, context, &directory.children)
+            });
+        }
+        for &index in &tree.files {
+            let name = self.items[index]
+                .relative_path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            self.show_media_row(ui, context, index, name);
+        }
+    }
+
+    fn load_project_config(&mut self) {
+        self.stop_idle_proxy();
+        self.clear_buffered_ranges();
+        self.stop_playback();
+        self.proxy_cache = None;
+        self.show_proxy_location = true;
+        self.config_error = None;
+        let Some(root) = &self.project_root else {
+            return;
+        };
+        match ProjectConfig::migrate_legacy(root) {
+            Ok(config) => {
+                self.proxy_cache = config
+                    .resolved_proxy_directory(root)
+                    .map(|directory| Arc::new(ProxyCache::new(directory)));
+                self.preferences = config;
+                self.show_proxy_location = self.proxy_cache.is_none();
+            }
+            Err(error) => {
+                self.preferences = ProjectConfig::default();
+                self.message = format!("项目设置读取失败：{error}");
+                self.config_error = Some(error);
+            }
+        }
+    }
+
+    fn set_proxy_location(&mut self, base: PathBuf) {
+        let Some(root) = self.project_root.clone() else {
+            return;
+        };
+        if self.config_error.is_some() {
+            return;
+        }
+        let result = (|| -> Result<(), String> {
+            let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
+            let canonical_base = base.canonicalize().map_err(|error| error.to_string())?;
+            let directory = if canonical_base == canonical_root {
+                canonical_root.join(".dit-folder/proxies")
+            } else {
+                canonical_base.join(".folder-dit-proxies")
+            };
+            std::fs::create_dir_all(&directory)
+                .map_err(|error| format!("无法创建代理目录：{error}"))?;
+            let mut config = self.preferences.clone();
+            config.proxy.directory = Some(if canonical_base == canonical_root {
+                PathBuf::from(".dit-folder/proxies")
+            } else {
+                directory.clone()
+            });
+            config.save(&root)?;
+            self.stop_idle_proxy();
+            self.clear_buffered_ranges();
+            self.stop_playback();
+            self.preferences = config;
+            self.proxy_cache = Some(Arc::new(ProxyCache::new(directory)));
+            self.show_proxy_location = false;
+            self.loaded_preview_seconds = None;
+            self.autoplay_pending = self.preferences.autoplay
+                && self
+                    .selected
+                    .and_then(|index| self.items.get(index))
+                    .is_some_and(|item| item.media_type == folder::MediaType::Video);
+            self.message = "代理位置已保存到 .dit-folder/config.json".into();
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.message = error;
+        }
+    }
+
+    fn proxy_location_dialog(&mut self, context: &egui::Context) {
+        if !self.show_proxy_location {
+            return;
+        }
+        let Some(root) = self.project_root.clone() else {
+            return;
+        };
+        let mut choice = None;
+        let mut reload = false;
+        let mut open = true;
+        egui::Window::new("代理缓存位置")
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(context, |ui| {
+                if let Some(error) = &self.config_error {
+                    ui.colored_label(
+                        egui::Color32::LIGHT_RED,
+                        format!("项目 config.json 无法读取：{error}"),
+                    );
+                    ui.label("请修复配置文件后重新读取，原文件不会被覆盖。");
+                    reload = ui.button("重新读取配置").clicked();
+                    return;
+                }
+                ui.label("此项目的预览代理保存在什么位置？");
+                ui.label("按需生成短片段；可启用闲时准备。设置保存在项目内的 .dit-folder/config.json。");
+                if let Some(directory) = self.preferences.resolved_proxy_directory(&root) {
+                    ui.label(format!("当前：{}", directory.display()));
+                }
+                ui.add_space(8.0);
+                if ui
+                    .button("项目文件夹内")
+                    .on_hover_text(root.join(".dit-folder/proxies").display().to_string())
+                    .clicked()
+                {
+                    choice = Some(root.clone());
+                }
+                if ui.button("选择其他位置…").clicked() {
+                    choice = rfd::FileDialog::new()
+                        .set_title("选择代理缓存的存储位置")
+                        .pick_folder();
+                }
+                ui.label("项目内缓存放在 .dit-folder/proxies；外部位置使用 .folder-dit-proxies 子文件夹。");
+                ui.label("更换位置不会移动或删除旧缓存。");
+            });
+        if reload {
+            self.load_project_config();
+        } else if let Some(base) = choice {
+            self.set_proxy_location(base);
+        } else if !open {
+            self.show_proxy_location = false;
+            self.loaded_preview_seconds = None;
+        }
+    }
+
     fn toggle_playback(&mut self, item: &folder::MediaItem, context: &egui::Context) {
+        self.pause_idle_proxy();
+        self.autoplay_pending = false;
         if self.is_playing {
             if let Some(playback) = &self.playback {
                 playback.control.pause();
@@ -1736,17 +2625,44 @@ impl FolderApp {
         context.request_repaint();
     }
 
+    fn step_video_frame(&mut self, forward: bool, context: &egui::Context) {
+        if self.is_playing {
+            return;
+        }
+        let Some(duration) = self.selected_video_duration() else {
+            return;
+        };
+        let Some(seconds) = stepped_preview_seconds(self.preview_seconds, duration, forward) else {
+            return;
+        };
+        if seconds == self.preview_seconds {
+            return;
+        }
+        self.stop_playback();
+        self.preview_seconds = seconds;
+        self.loaded_preview_seconds = None;
+        self.preview_change_at = None;
+        self.autoplay_pending = false;
+        self.playback_texture = None;
+        context.request_repaint();
+    }
+
     fn choose_project_folder(&mut self, context: &egui::Context) {
+        self.pause_idle_proxy();
         let Some(path) = rfd::FileDialog::new()
             .set_title("选择 Folder DIT 项目文件夹")
             .pick_folder()
         else {
             return;
         };
+        self.stop_selected_proxy();
+        self.stop_idle_proxy();
+        self.clear_buffered_ranges();
         self.project_input = path.display().to_string();
         self.project_root = Some(path);
         self.selected = None;
         self.load_tags();
+        self.load_project_config();
         self.register_project();
         self.scan_current_project(context);
     }
@@ -1771,22 +2687,96 @@ impl FolderApp {
             self.message = "请先选择项目文件夹".to_string();
             return;
         };
+        self.stop_selected_proxy();
+        self.stop_idle_proxy();
+        self.clear_buffered_ranges();
         self.scanning = true;
-        self.message = "正在扫描项目文件夹…".to_string();
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        let generation = self.scan_generation;
+        self.message = "正在扫描项目文件夹并读取文件指纹…".to_string();
         let sender = self.worker_sender.clone();
         let context = context.clone();
         thread::spawn(move || {
             let mut options = ScanOptions::default();
             options.probe_video = false;
             options.include_unknown = false;
-            let result = MediaScanner::new(options).scan(&root);
-            let _ = sender.send(WorkerResult::Scan(root, result));
+            let result = MediaScanner::new(options).scan(&root).map(|report| {
+                let identities = scan_media_identities(&report.items);
+                (report, identities)
+            });
+            let _ = sender.send(WorkerResult::Scan(generation, root, result));
             context.request_repaint();
         });
     }
 
     fn handle_keyboard(&mut self, context: &egui::Context) {
-        if self.text_input_focused || self.show_rules || context.wants_keyboard_input() {
+        let timeline_focused = self
+            .timeline_slider_id
+            .is_some_and(|id| context.memory(|memory| memory.has_focus(id)));
+        if self.text_input_focused
+            || self.show_rules
+            || self.show_proxy_location
+            || self.show_organize_plan
+        {
+            return;
+        }
+        if let Some(item) = self
+            .selected
+            .and_then(|index| self.items.get(index))
+            .filter(|item| item.media_type == folder::MediaType::Video)
+            .cloned()
+        {
+            // Consume repeats too, so a focused button cannot activate a second
+            // time while Space is held. Text fields and dialogs retain Space.
+            let mut toggle = false;
+            context.input_mut(|input| {
+                input.events.retain(|event| {
+                    if let egui::Event::Key {
+                        key: egui::Key::Space,
+                        pressed: true,
+                        repeat,
+                        modifiers,
+                        ..
+                    } = event
+                    {
+                        if modifiers.is_none() {
+                            toggle |= !repeat;
+                            return false;
+                        }
+                    }
+                    true
+                });
+            });
+            if toggle {
+                self.toggle_playback(&item, context);
+                return;
+            }
+            // Override the slider's pixel-sized arrow increments with exact
+            // preview frames. Consume arrows while playing too, so a focused
+            // slider cannot accidentally seek and stop playback.
+            let mut steps = Vec::new();
+            context.input_mut(|input| {
+                input.events.retain(|event| {
+                    if let egui::Event::Key {
+                        key: key @ (egui::Key::ArrowLeft | egui::Key::ArrowRight),
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } = event
+                    {
+                        if modifiers.is_none() {
+                            steps.push(*key == egui::Key::ArrowRight);
+                            return false;
+                        }
+                    }
+                    true
+                });
+            });
+            for forward in steps {
+                self.step_video_frame(forward, context);
+            }
+        }
+        if context.wants_keyboard_input() && !timeline_focused {
             return;
         }
         let shortcuts: Vec<String> = context.input(|input| {
@@ -1811,6 +2801,11 @@ impl FolderApp {
         });
         for shortcut in shortcuts {
             match shortcut.as_str() {
+                "I" | "O" if self.selected_video_duration().is_some() => {
+                    self.mark_video_range(shortcut == "I");
+                    return;
+                }
+                _ if timeline_focused => return,
                 "R" => {
                     self.rename_selected();
                     return;
@@ -1838,6 +2833,9 @@ impl FolderApp {
                 return;
             }
         }
+        if timeline_focused {
+            return;
+        }
         let (next, previous) = context.input(|input| {
             (
                 input.key_pressed(egui::Key::ArrowDown)
@@ -1849,12 +2847,19 @@ impl FolderApp {
         if !next && !previous {
             return;
         }
-        let visible: Vec<usize> = self
+        let matching = self
             .items
             .iter()
             .enumerate()
-            .filter_map(|(index, item)| self.item_matches_search(item).then_some(index))
-            .collect();
+            .filter(|(_, item)| self.item_matches_search(item));
+        let visible: Vec<usize> = if self.preferences.file_view == FileView::Tree {
+            MediaTree::from_paths(
+                matching.map(|(index, item)| (index, item.relative_path.as_path())),
+            )
+            .file_indices()
+        } else {
+            matching.map(|(index, _)| index).collect()
+        };
         if visible.is_empty() {
             return;
         }
@@ -1878,10 +2883,26 @@ impl FolderApp {
     fn poll_workers(&mut self, context: &egui::Context) {
         while let Ok(result) = self.worker_receiver.try_recv() {
             match result {
-                WorkerResult::Scan(root, result) if self.project_root.as_ref() == Some(&root) => {
+                WorkerResult::Scan(generation, root, result)
+                    if generation == self.scan_generation
+                        && self.project_root.as_ref() == Some(&root) =>
+                {
                     self.scanning = false;
                     match result {
-                        Ok(report) => {
+                        Ok((report, identities)) => {
+                            let mut next = self.tags.clone();
+                            let identity_report =
+                                reconcile_media_identities(&mut next, &identities);
+                            let identity_saved = if self.tag_path.is_some() {
+                                !identity_report.changed || self.commit_tags(next)
+                            } else {
+                                self.message = self
+                                    .tag_load_error
+                                    .clone()
+                                    .unwrap_or_else(|| "项目数据库不可用".into());
+                                false
+                            };
+                            let identity_error = (!identity_saved).then(|| self.message.clone());
                             self.stop_playback();
                             self.items = report.items;
                             self.pending_probes.clear();
@@ -1930,11 +2951,46 @@ impl FolderApp {
                             self.preview_texture = None;
                             self.playback_texture = None;
                             self.preview_seconds = 0.0;
+                            self.split_in = None;
+                            self.split_out = None;
+                            self.split_source = None;
                             self.selected_at = None;
                             self.message = format!("扫描完成：{} 个素材", self.items.len());
+                            if identity_report.relocated > 0 && identity_saved {
+                                self.message.push_str(&format!(
+                                    "；已识别 {} 个移动文件",
+                                    identity_report.relocated
+                                ));
+                            }
+                            if let Some(error) = identity_error {
+                                self.message.push_str(&format!("；{error}"));
+                            }
+                            let warnings: Vec<_> = report
+                                .warnings
+                                .into_iter()
+                                .chain(identity_report.messages)
+                                .collect();
+                            if let Some(first) = warnings.first() {
+                                self.message.push_str(&format!(
+                                    "；{} 条提示：{}",
+                                    warnings.len(),
+                                    first
+                                ));
+                            }
                         }
                         Err(error) => self.message = format!("扫描失败：{error}"),
                     }
+                }
+                WorkerResult::VideoExport(destination, result) => {
+                    if let Some(job) = self.export_job.take() {
+                        let _ = job.worker.join();
+                    }
+                    self.message = match result {
+                        Ok(()) => {
+                            format!("已导出选中范围：{}（原视频未修改）", destination.display())
+                        }
+                        Err(error) => format!("视频导出：{error}"),
+                    };
                 }
                 WorkerResult::Probe(path, result) => {
                     self.pending_probes.remove(&path);
@@ -1976,26 +3032,55 @@ impl FolderApp {
                         }
                     }
                 }
-                WorkerResult::Preview(path, position, result) => {
-                    if self.preview_request.as_ref() == Some(&(path.clone(), position)) {
+                WorkerResult::Preview(generation, path, position, result) => {
+                    if generation == self.preview_generation
+                        && self.preview_request.as_ref() == Some(&(path.clone(), position))
+                    {
                         self.preview_request = None;
+                        self.preview_control = None;
                         let current_position = (self.preview_seconds * 1000.0) as u64;
                         if !self.is_playing
                             && self.preview_path.as_ref() == Some(&path)
                             && current_position == position
                         {
+                            let mut loaded_position = position;
                             match result {
-                                Ok(image) => {
+                                Ok((image, actual_seconds)) => {
                                     self.preview_texture = Some(context.load_texture(
                                         "selected-preview",
                                         image,
                                         egui::TextureOptions::LINEAR,
                                     ));
+                                    self.playback_texture = None;
                                     self.preview_error = None;
+                                    if let Some(seconds) = actual_seconds {
+                                        self.preview_seconds = seconds;
+                                        loaded_position = (seconds * 1000.0) as u64;
+                                    }
                                 }
                                 Err(error) => self.preview_error = Some(error),
                             }
-                            self.loaded_preview_seconds = Some(position as f64 / 1000.0);
+                            self.loaded_preview_seconds = Some(loaded_position as f64 / 1000.0);
+                        }
+                    }
+                }
+                WorkerResult::ProxyRanges(generation, source, revision, result) => {
+                    if generation == self.buffered_generation
+                        && self.buffered_request == Some((generation, revision))
+                        && !self.scanning
+                        && self.buffered_scope_matches(&source)
+                    {
+                        self.buffered_request = None;
+                        self.buffered_revision = Some(revision);
+                        match result {
+                            Ok(ranges) => {
+                                self.buffered_ranges = ranges;
+                                self.buffered_error = None;
+                            }
+                            Err(error) => {
+                                self.buffered_ranges.clear();
+                                self.buffered_error = Some(error);
+                            }
                         }
                     }
                 }
@@ -2013,6 +3098,7 @@ impl FolderApp {
             self.stop_playback();
             self.preview_path = None;
             self.preview_texture = None;
+            self.preview_proxy_size = None;
             return;
         };
         let path = item.absolute_path.clone();
@@ -2030,15 +3116,42 @@ impl FolderApp {
             self.preview_request = None;
             self.preview_error = None;
             self.preview_seconds = 0.0;
+            self.split_in = None;
+            self.split_out = None;
+            self.split_source = None;
             self.loaded_preview_seconds = None;
+            self.preview_proxy_size = None;
+            self.preview_change_at = None;
             self.selected_at = Some(Instant::now());
-            if item.media_type == folder::MediaType::Video {
-                self.start_playback(
-                    path.clone(),
-                    item.metadata.as_ref().is_none_or(|data| data.has_audio),
-                    context,
-                );
+            self.autoplay_pending =
+                item.media_type == folder::MediaType::Video && self.preferences.autoplay;
+        }
+        if item.media_type == folder::MediaType::Video
+            && (self.proxy_cache.is_none() || self.show_proxy_location)
+        {
+            return;
+        }
+        let proxy_size = ProxySize::for_preview_width(self.preview_available_width);
+        if item.media_type == folder::MediaType::Video {
+            if self
+                .preview_proxy_size
+                .is_some_and(|previous| previous != proxy_size)
+            {
+                let resume_playback = self.is_playing;
+                self.stop_playback();
+                self.loaded_preview_seconds = None;
+                self.preview_error = None;
+                self.autoplay_pending |= resume_playback;
             }
+            self.preview_proxy_size = Some(proxy_size);
+        }
+        if self.autoplay_pending && item.media_type == folder::MediaType::Video {
+            self.autoplay_pending = false;
+            self.start_playback(
+                path.clone(),
+                item.metadata.as_ref().is_none_or(|data| data.has_audio),
+                context,
+            );
         }
         if item.media_type == folder::MediaType::Video
             && item.metadata.is_none()
@@ -2086,26 +3199,68 @@ impl FolderApp {
         {
             return;
         }
+        if let Some(control) = self.preview_control.take() {
+            control.stop();
+        }
+        self.stop_selected_proxy();
+        let cache = self.proxy_cache.clone();
+        self.pause_idle_proxy();
+        let control = Arc::new(PlaybackControl::default());
+        self.preview_control = Some(Arc::clone(&control));
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        let generation = self.preview_generation;
         self.preview_request = Some((path.clone(), position));
         self.preview_error = None;
         let sender = self.worker_sender.clone();
         let context = context.clone();
         thread::spawn(move || {
-            let result = load_preview_image(&path, item.media_type, position as f64 / 1000.0);
-            let _ = sender.send(WorkerResult::Preview(path, position, result));
-            context.request_repaint();
+            let result = load_preview_image(
+                &path,
+                item.media_type,
+                position as f64 / 1000.0,
+                &control,
+                cache.as_deref(),
+                proxy_size,
+            );
+            if !control.stop.load(Ordering::Relaxed) {
+                let _ = sender.send(WorkerResult::Preview(generation, path, position, result));
+                context.request_repaint();
+            }
         });
     }
 
     fn start_playback(&mut self, path: PathBuf, has_audio: bool, context: &egui::Context) {
-        self.stop_playback();
-        self.preview_request = None;
+        self.pause_idle_proxy();
+        let Some(cache) = self.proxy_cache.clone() else {
+            self.show_proxy_location = true;
+            return;
+        };
+        let proxy_size = ProxySize::for_preview_width(self.preview_available_width);
+        let position = (self.preview_seconds * 1000.0) as u64;
+        let keep_preparation = self.preview_request.as_ref() == Some(&(path.clone(), position))
+            && self.preview_proxy_size == Some(proxy_size)
+            && self
+                .preview_control
+                .as_ref()
+                .is_some_and(|control| !control.stop.load(Ordering::Relaxed));
+        if keep_preparation {
+            // The playback worker waits on the cache's chunk lock and reuses
+            // this encode. Preserve its control and generation until completion
+            // so later stop/seek/selection changes can still cancel it.
+            if let Some(playback) = self.playback.take() {
+                playback.control.stop();
+            }
+        } else {
+            // Starting playback reuses the selected video's background fill.
+            // Explicit seek/selection/stop paths still cancel both kinds of work.
+            self.stop_foreground_playback();
+        }
+        self.preview_proxy_size = Some(proxy_size);
         self.preview_error = None;
         let control = Arc::new(PlaybackControl::default());
         let thread_control = Arc::clone(&control);
         let (sender, receiver) = mpsc::sync_channel(2);
         let offset_seconds = self.preview_seconds;
-        let proxy_size = ProxySize::for_preview_width(self.preview_available_width);
         let worker_path = path.clone();
         let worker_context = context.clone();
         thread::spawn(move || {
@@ -2117,6 +3272,7 @@ impl FolderApp {
                 thread_control,
                 sender,
                 worker_context,
+                cache,
             )
         });
         self.playback = Some(PlaybackState { control, receiver });
@@ -2124,6 +3280,16 @@ impl FolderApp {
     }
 
     fn stop_playback(&mut self) {
+        self.stop_selected_proxy();
+        self.stop_foreground_playback();
+    }
+
+    fn stop_foreground_playback(&mut self) {
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        if let Some(control) = self.preview_control.take() {
+            control.stop();
+        }
+        self.preview_request = None;
         if let Some(playback) = self.playback.take() {
             playback.control.stop();
         }
@@ -2174,13 +3340,200 @@ impl FolderApp {
         if disconnected {
             self.playback = None;
             self.is_playing = false;
-            self.loaded_preview_seconds = Some(self.preview_seconds);
+            self.loaded_preview_seconds =
+                Some((self.preview_seconds * 1000.0) as u64 as f64 / 1000.0);
         }
+    }
+}
+
+fn buffered_seconds(ranges: &[(f64, f64)], duration: Option<f64>) -> f64 {
+    let limit = duration.filter(|duration| duration.is_finite() && *duration >= 0.0);
+    ranges
+        .iter()
+        .filter(|(start, end)| start.is_finite() && end.is_finite())
+        .map(|(start, end)| {
+            let end = limit.map_or(*end, |duration| end.min(duration));
+            (end - start.max(0.0)).max(0.0)
+        })
+        .fold(0.0, |total, seconds| total + seconds)
+}
+
+#[cfg(test)]
+mod idle_proxy_ui_tests {
+    use super::*;
+
+    fn app_with_range_request() -> FolderApp {
+        let mut app = FolderApp::default();
+        app.items.push(folder::MediaItem {
+            relative_path: PathBuf::from("clip.mp4"),
+            absolute_path: PathBuf::from("/project/clip.mp4"),
+            media_type: folder::MediaType::Video,
+            status: folder::MediaStatus::Ready,
+            size: 100,
+            modified: Some(SystemTime::UNIX_EPOCH),
+            metadata: None,
+            probe_error: None,
+        });
+        app.selected = Some(0);
+        app.proxy_cache = Some(Arc::new(ProxyCache::new(PathBuf::from("/cache"))));
+        app.buffered_source = app.selected_proxy_source();
+        app.buffered_cache = app.proxy_cache.clone();
+        app.buffered_generation = 4;
+        app.buffered_request = Some((4, 0));
+        app
+    }
+
+    fn queue_ranges(app: &FolderApp, ranges: Vec<(f64, f64)>) {
+        app.worker_sender
+            .send(WorkerResult::ProxyRanges(
+                app.buffered_generation,
+                app.buffered_source.clone().unwrap(),
+                0,
+                Ok(ranges),
+            ))
+            .unwrap();
+    }
+
+    #[test]
+    fn completed_proxy_ranges_update_selected_video_and_clip_last_chunk() {
+        assert_eq!(format!("{:.1}", buffered_seconds(&[], Some(9.0))), "0.0");
+        let mut app = app_with_range_request();
+        queue_ranges(&app, vec![(0.0, 2.0), (4.0, 6.0), (8.0, 9.1)]);
+        app.poll_workers(&egui::Context::default());
+        assert_eq!(app.buffered_ranges, [(0.0, 2.0), (4.0, 6.0), (8.0, 9.1)]);
+        assert_eq!(buffered_seconds(&app.buffered_ranges, Some(9.0)), 5.0);
+        assert_eq!(app.buffered_revision, Some(0));
+        assert!(app.buffered_request.is_none());
+    }
+
+    #[test]
+    fn stale_proxy_ranges_cannot_cross_selection_source_resolution_cache_or_generation() {
+        for change in 0..7 {
+            let mut app = app_with_range_request();
+            queue_ranges(&app, vec![(0.0, 2.0)]);
+            match change {
+                0 => app.selected = None,
+                1 => app.items[0].absolute_path = PathBuf::from("/project/other.mp4"),
+                2 => app.items[0].size += 1,
+                3 => app.items[0].modified = None,
+                4 => app.preview_available_width = 640.0,
+                5 => app.proxy_cache = Some(Arc::new(ProxyCache::new(PathBuf::from("/cache")))),
+                6 => app.buffered_generation += 1,
+                _ => unreachable!(),
+            }
+            app.poll_workers(&egui::Context::default());
+            assert!(
+                app.buffered_ranges.is_empty(),
+                "accepted stale range case {change}"
+            );
+            assert_eq!(app.buffered_revision, None);
+        }
+    }
+
+    #[test]
+    fn disabling_idle_render_stops_worker_and_reenabling_rebuilds_current_scope() {
+        let mut app = app_with_range_request();
+        let root = std::env::temp_dir().join(format!(
+            "folder-idle-ui-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        app.project_root = Some(root.clone());
+        // The scheduler must remain foreground-blocked: this is a lifecycle
+        // test and must not encode fixtures or inspect the user's media.
+        app.is_playing = true;
+        let context = egui::Context::default();
+        app.update_idle_proxy(&context);
+        assert!(app.idle_proxy.is_some());
+        assert_eq!(
+            app.idle_proxy.as_ref().unwrap().status(),
+            IdleProxyStatus::Waiting
+        );
+        app.set_idle_proxy_enabled(false);
+        app.update_idle_proxy(&context);
+        assert!(app.idle_proxy.is_none());
+        assert!(!ProjectConfig::load(&root).unwrap().proxy.idle_render);
+        app.preview_available_width = 640.0;
+        app.set_idle_proxy_enabled(true);
+        app.update_idle_proxy(&context);
+        assert!(app.idle_proxy.is_some());
+        assert_eq!(app.idle_proxy_scope.as_ref().unwrap().size.height, 360);
+        assert!(ProjectConfig::load(&root).unwrap().proxy.idle_render);
+        app.scanning = true;
+        app.update_idle_proxy(&context);
+        assert!(app.idle_proxy.is_none());
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn selected_buffer_tracks_source_cache_and_size_but_not_natural_playhead_progress() {
+        let mut app = app_with_range_request();
+        let context = egui::Context::default();
+        app.preview_path = Some(app.items[0].absolute_path.clone());
+        app.preview_proxy_size = Some(ProxySize::for_preview_width(app.preview_available_width));
+        // Keep the fake source's worker waiting; no filesystem work belongs in
+        // this scope/lifecycle test.
+        app.preview_request = Some((app.items[0].absolute_path.clone(), 0));
+        app.update_selected_proxy(&context);
+        assert_eq!(app.selected_proxy_scope.as_ref().unwrap().start_chunk, 0);
+        app.preview_seconds = 5.0;
+        app.is_playing = true;
+        app.update_selected_proxy(&context);
+        assert_eq!(app.selected_proxy_scope.as_ref().unwrap().start_chunk, 0);
+        app.items[0].size += 1;
+        app.update_selected_proxy(&context);
+        assert_eq!(app.selected_proxy_scope.as_ref().unwrap().start_chunk, 2);
+        assert_eq!(
+            app.selected_proxy_scope
+                .as_ref()
+                .unwrap()
+                .source
+                .source
+                .bytes,
+            101
+        );
+        app.proxy_cache = Some(Arc::new(ProxyCache::new(PathBuf::from("/new-cache"))));
+        app.update_selected_proxy(&context);
+        assert!(Arc::ptr_eq(
+            &app.selected_proxy_scope.as_ref().unwrap().cache,
+            app.proxy_cache.as_ref().unwrap()
+        ));
+        app.preview_available_width = 640.0;
+        app.update_selected_proxy(&context);
+        assert!(
+            app.selected_proxy.is_none(),
+            "wait until the resized foreground preview is installed"
+        );
+        app.preview_proxy_size = Some(ProxySize::for_preview_width(640.0));
+        app.update_selected_proxy(&context);
+        assert_eq!(
+            app.selected_proxy_scope
+                .as_ref()
+                .unwrap()
+                .source
+                .size
+                .height,
+            360
+        );
+        app.selected = None;
+        app.update_selected_proxy(&context);
+        assert!(app.selected_proxy.is_none());
     }
 }
 
 impl Drop for FolderApp {
     fn drop(&mut self) {
+        self.stop_idle_proxy();
+        self.stop_playback();
+        if let Some(job) = self.export_job.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+            let _ = job.worker.join();
+        }
         if let Some(path) = &self.tag_path {
             if let Err(error) = self.tags.save_sqlite(path) {
                 eprintln!("退出前保存项目数据库失败：{error}");
@@ -2251,56 +3604,155 @@ fn shortcut_from_key(key: egui::Key, modifiers: egui::Modifiers) -> Option<Strin
     Some(result)
 }
 
-fn hardware_decoder_backend() -> Option<&'static str> {
-    #[cfg(target_os = "macos")]
-    {
-        // VideoToolbox uses the Intel iGPU on Intel Macs and the media engine on Apple silicon.
-        return Some("videotoolbox");
+fn seek_frame(seconds: f64) -> Result<(u64, u64), String> {
+    if !seconds.is_finite() || seconds < 0.0 || seconds > u32::MAX as f64 {
+        return Err("预览时间无效".into());
     }
-    #[cfg(target_os = "windows")]
-    {
-        return Some("qsv");
-    }
-    #[cfg(target_os = "linux")]
-    {
-        return Some("vaapi");
-    }
-    #[allow(unreachable_code)]
-    None
+    let frame = (seconds * PROXY_FPS - 1e-7).ceil().max(0.0) as u64;
+    Ok((frame / CHUNK_FRAMES, frame % CHUNK_FRAMES))
 }
 
-fn spawn_proxy_process(
-    executable: &std::ffi::OsStr,
-    path: &std::path::Path,
-    offset_seconds: f64,
-    filter: &str,
-    hardware_backend: Option<&str>,
-) -> std::io::Result<std::process::Child> {
-    let mut command = std::process::Command::new(executable);
-    command.args(["-hide_banner", "-loglevel", "error"]);
-    if let Some(backend) = hardware_backend {
-        command.args(["-hwaccel", backend]);
+fn stepped_preview_seconds(seconds: f64, duration: f64, forward: bool) -> Option<f64> {
+    if !seconds.is_finite()
+        || !duration.is_finite()
+        || duration <= 0.0
+        || duration > u32::MAX as f64
+    {
+        return None;
     }
-    command
-        // 预览省略环路滤波，并限制为 480p24 等级的解码输出。
+    // Still previews round upward to a proxy frame and clamp at the final
+    // frame. Step from that displayed frame, including after arbitrary seeks.
+    let last = ((duration * PROXY_FPS - 1e-7).ceil() - 1.0).max(0.0) as u64;
+    let current = ((seconds.max(0.0) * PROXY_FPS - 1e-7).ceil().max(0.0) as u64).min(last);
+    let next = if forward {
+        current.saturating_add(1).min(last)
+    } else {
+        current.saturating_sub(1)
+    };
+    Some(next as f64 / PROXY_FPS)
+}
+
+fn finish_process(slot: &Mutex<Option<std::process::Child>>, kill: bool) -> Result<(), String> {
+    let child = slot.lock().map_err(|_| "播放进程锁不可用")?.take();
+    if let Some(mut child) = child {
+        if kill {
+            let _ = child.kill();
+        }
+        let status = child
+            .wait()
+            .map_err(|error| format!("无法回收播放进程：{error}"))?;
+        if !kill && !status.success() {
+            return Err(format!("代理解码失败：{status}"));
+        }
+    }
+    Ok(())
+}
+
+fn spawn_cached_decoder(
+    chunk: &ProxyChunk,
+    control: &PlaybackControl,
+) -> Result<std::process::ChildStdout, String> {
+    let executable = env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+    let mut child = std::process::Command::new(executable)
         .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
             "-threads",
-            "4",
-            "-skip_loop_filter",
-            "all",
-            "-skip_frame",
-            "noref",
-            "-ss",
+            "2",
+            "-i",
         ])
-        .arg(format!("{offset_seconds:.3}"))
-        .args(["-re", "-i"])
-        .arg(path)
-        .args(["-map", "0:v:0", "-an", "-sn", "-dn", "-vf"])
-        .arg(filter)
-        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .arg(&chunk.path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-fps_mode",
+            "passthrough",
+            "-threads",
+            "2",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-",
+        ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
+        .map_err(|error| format!("无法启动代理解码：{error}"))?;
+    let stdout = child.stdout.take().ok_or("无法读取代理帧")?;
+    let mut slot = control.process.lock().map_err(|_| "播放进程锁不可用")?;
+    if control.stop.load(Ordering::Relaxed) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("播放已取消".into());
+    }
+    *slot = Some(child);
+    Ok(stdout)
+}
+
+impl PlaybackControl {
+    fn wait_for_frame(&self, deadline: &mut Instant) -> bool {
+        let Ok(mut paused) = self.paused.lock() else {
+            return false;
+        };
+        loop {
+            if self.stop.load(Ordering::Relaxed) {
+                return false;
+            }
+            if *paused {
+                let Ok(guard) = self.wake.wait(paused) else {
+                    return false;
+                };
+                paused = guard;
+                *deadline = Instant::now();
+            } else {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return true;
+                }
+                let Ok((guard, _)) = self.wake.wait_timeout(paused, remaining) else {
+                    return false;
+                };
+                paused = guard;
+            }
+        }
+    }
+
+    fn start_audio(&self, path: &std::path::Path, seconds: f64) -> Result<(), String> {
+        let paused = self.paused.lock().map_err(|_| "播放状态不可用")?;
+        if *paused || self.stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let mut audio = self.audio.lock().map_err(|_| "音频进程锁不可用")?;
+        if audio.is_some() {
+            return Ok(());
+        }
+        let executable = env::var_os("FOLDER_FFPLAY").unwrap_or_else(|| "ffplay".into());
+        *audio = Some(
+            std::process::Command::new(executable)
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-nodisp",
+                    "-autoexit",
+                    "-vn",
+                    "-ss",
+                ])
+                .arg(format!("{seconds:.9}"))
+                .arg(path)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|error| format!("音频无法播放：{error}"))?,
+        );
+        Ok(())
+    }
 }
 
 fn run_proxy_decoder(
@@ -2311,164 +3763,111 @@ fn run_proxy_decoder(
     control: Arc<PlaybackControl>,
     sender: SyncSender<PlaybackEvent>,
     context: egui::Context,
+    cache: Arc<ProxyCache>,
 ) {
-    let executable = std::env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
-    let filter = format!(
-        "fps=24,scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2",
-        proxy_size.width, proxy_size.height, proxy_size.width, proxy_size.height
-    );
-    let hardware_backend = hardware_decoder_backend();
-    let mut child = match spawn_proxy_process(
-        &executable,
-        &path,
-        offset_seconds,
-        &filter,
-        hardware_backend,
-    ) {
-        Ok(child) => child,
-        Err(error) => {
-            let _ = sender.try_send(PlaybackEvent::Error(format!("无法启动 FFmpeg：{error}")));
-            context.request_repaint();
-            return;
-        }
-    };
-
-    let Some(mut stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        return;
-    };
-    if let Ok(mut guard) = control.process.lock() {
-        *guard = Some(child);
-    }
-    let frame_size = proxy_size.width * proxy_size.height * 4;
-    let mut first_frame = vec![0_u8; frame_size];
-    let mut first_frame_ready = stdout.read_exact(&mut first_frame).is_ok();
-    if !first_frame_ready && hardware_backend.is_some() && !control.stop.load(Ordering::Relaxed) {
-        drop(stdout);
-        if let Ok(mut guard) = control.process.lock() {
-            if let Some(mut failed_child) = guard.take() {
-                let _ = failed_child.kill();
-                let _ = failed_child.wait();
+    let mut prefetch: Option<thread::JoinHandle<Result<Option<ProxyChunk>, String>>> = None;
+    let result = (|| -> Result<(), String> {
+        let (mut index, mut skip) = seek_frame(offset_seconds)?;
+        let frame_interval = Duration::from_secs_f64(1.0 / PROXY_FPS);
+        let mut audio_enabled = has_audio;
+        let mut deadline = Instant::now();
+        loop {
+            if !control.wait_until_playing() {
+                return Ok(());
             }
-        }
-        match spawn_proxy_process(&executable, &path, offset_seconds, &filter, None) {
-            Ok(mut software_child) => {
-                stdout = match software_child.stdout.take() {
-                    Some(stdout) => stdout,
-                    None => return,
-                };
-                if let Ok(mut guard) = control.process.lock() {
-                    *guard = Some(software_child);
+            let chunk = if let Some(worker) = prefetch.take() {
+                if !worker.is_finished() {
+                    control.stop_audio();
                 }
-                let _ = sender.try_send(PlaybackEvent::Warning(
-                    "硬件解码不可用，已切换软件解码".into(),
-                ));
-                first_frame_ready = stdout.read_exact(&mut first_frame).is_ok();
-            }
-            Err(error) => {
-                let _ = sender.try_send(PlaybackEvent::Error(format!(
-                    "硬件解码失败，软件解码也无法启动：{error}"
-                )));
-                context.request_repaint();
-                return;
-            }
-        }
-    }
-    if first_frame_ready {
-        if let Some(backend) = hardware_backend {
-            let label = match backend {
-                "videotoolbox" => "VideoToolbox",
-                "qsv" => "Intel Quick Sync",
-                "vaapi" => "VAAPI",
-                _ => backend,
+                worker.join().map_err(|_| "代理生成线程异常退出")??
+            } else {
+                cache.ensure_chunk(&path, index, proxy_size, &control.stop, &control.encoder)?
             };
-            let _ = sender.try_send(PlaybackEvent::Warning(format!("硬件解码：{label}")));
-        }
-    }
-    let mut frame_index = 0_u64;
-    let mut first_pending = first_frame_ready;
-    loop {
-        if !control.wait_until_playing() {
-            break;
-        }
-        let rgba = if first_pending {
-            first_pending = false;
-            std::mem::take(&mut first_frame)
-        } else {
-            let mut rgba = vec![0_u8; frame_size];
-            if stdout.read_exact(&mut rgba).is_err() {
-                break;
+            let Some(chunk) = chunk else {
+                return Ok(());
+            };
+            if !control.wait_until_playing() {
+                return Ok(());
             }
-            rgba
-        };
-        if !control.wait_until_playing() {
-            break;
-        }
-        let frame = PlaybackEvent::Frame(PlaybackFrame {
-            rgba,
-            seconds: offset_seconds + frame_index as f64 / 24.0,
-            size: proxy_size,
-        });
-        frame_index += 1;
-        let audio_seconds = offset_seconds + (frame_index - 1) as f64 / 24.0;
-        match sender.try_send(frame) {
-            Ok(()) => {
-                if has_audio {
-                    if let Ok(paused) = control.paused.lock() {
-                        if !*paused {
-                            if let Ok(mut audio) = control.audio.lock() {
-                                if audio.is_none() {
-                                    let executable = std::env::var_os("FOLDER_FFPLAY")
-                                        .unwrap_or_else(|| "ffplay".into());
-                                    match std::process::Command::new(&executable)
-                                        .args([
-                                            "-hide_banner",
-                                            "-loglevel",
-                                            "error",
-                                            "-nodisp",
-                                            "-autoexit",
-                                            "-vn",
-                                            "-ss",
-                                        ])
-                                        .arg(format!("{audio_seconds:.3}"))
-                                        .arg(&path)
-                                        .stdout(std::process::Stdio::null())
-                                        .stderr(std::process::Stdio::null())
-                                        .spawn()
-                                    {
-                                        Ok(child) => *audio = Some(child),
-                                        Err(error) => {
-                                            let _ = sender.try_send(PlaybackEvent::Warning(
-                                                format!("音频无法播放：{error}"),
-                                            ));
-                                        }
-                                    }
-                                }
+            // The next chunk is the only speculative work, even for very long clips.
+            let full_chunk = chunk.frame_count == CHUNK_FRAMES;
+            if full_chunk {
+                let cache = Arc::clone(&cache);
+                let control = Arc::clone(&control);
+                let path = path.clone();
+                prefetch = Some(thread::spawn(move || {
+                    if !control.wait_until_playing() {
+                        return Ok(None);
+                    }
+                    cache.ensure_chunk(
+                        &path,
+                        index + 1,
+                        proxy_size,
+                        &control.stop,
+                        &control.encoder,
+                    )
+                }));
+            }
+            let mut stdout = spawn_cached_decoder(&chunk, &control)?;
+            for frame_index in 0..chunk.frame_count {
+                if control.stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let mut rgba = vec![0; proxy_size.width * proxy_size.height * 4];
+                stdout
+                    .read_exact(&mut rgba)
+                    .map_err(|error| format!("无法读取代理帧：{error}"))?;
+                if frame_index < skip {
+                    continue;
+                }
+                // A cold chunk or a slow decoder can stall. Rebase video and audio together.
+                if Instant::now().saturating_duration_since(deadline) > frame_interval {
+                    control.stop_audio();
+                    deadline = Instant::now();
+                }
+                if !control.wait_for_frame(&mut deadline) {
+                    return Ok(());
+                }
+                let seconds = chunk.start_seconds + frame_index as f64 / PROXY_FPS;
+                match sender.try_send(PlaybackEvent::Frame(PlaybackFrame {
+                    rgba,
+                    seconds,
+                    size: proxy_size,
+                })) {
+                    Ok(()) => {
+                        if audio_enabled {
+                            if let Err(error) = control.start_audio(&path, seconds) {
+                                audio_enabled = false;
+                                let _ = sender.try_send(PlaybackEvent::Warning(error));
                             }
                         }
+                        context.request_repaint();
                     }
+                    Err(mpsc::TrySendError::Full(_)) => {}
+                    Err(mpsc::TrySendError::Disconnected(_)) => return Ok(()),
                 }
-                context.request_repaint();
+                deadline += frame_interval;
             }
-            Err(mpsc::TrySendError::Full(_)) => {}
-            Err(mpsc::TrySendError::Disconnected(_)) => {
-                control.stop();
-                break;
+            drop(stdout);
+            finish_process(&control.process, false)?;
+            if !full_chunk {
+                return Ok(());
             }
+            index += 1;
+            skip = 0;
         }
+    })();
+    let cancelled = control.stop.load(Ordering::Relaxed);
+    control.stop();
+    let _ = finish_process(&control.process, true);
+    if let Some(worker) = prefetch {
+        let _ = worker.join();
     }
-    control.stop_audio();
-    let child = control
-        .process
-        .lock()
-        .ok()
-        .and_then(|mut guard| guard.take());
-    if let Some(mut child) = child {
-        if let Ok(status) = child.wait() {
-            if !status.success() && !control.stop.load(Ordering::Relaxed) {
-                let _ = sender.try_send(PlaybackEvent::Error(format!("FFmpeg 解码失败：{status}")));
-                context.request_repaint();
-            }
+    let _ = finish_process(&control.encoder, true);
+    if let Err(error) = result {
+        if !cancelled {
+            let _ = sender.try_send(PlaybackEvent::Error(error));
+            context.request_repaint();
         }
     }
 }
@@ -2537,85 +3936,71 @@ fn load_preview_image(
     path: &std::path::Path,
     media_type: folder::MediaType,
     seconds: f64,
-) -> Result<egui::ColorImage, String> {
+    control: &PlaybackControl,
+    cache: Option<&ProxyCache>,
+    size: ProxySize,
+) -> Result<(egui::ColorImage, Option<f64>), String> {
     let image = match media_type {
         folder::MediaType::Image => {
             image::open(path).map_err(|error| format!("图片无法读取：{error}"))?
         }
-        folder::MediaType::Video => return extract_video_frame(path, seconds),
+        folder::MediaType::Video => {
+            return extract_video_frame(
+                path,
+                seconds,
+                control,
+                cache.ok_or("请先选择代理缓存位置")?,
+                size,
+            );
+        }
         folder::MediaType::Unknown => return Err("不支持预览此文件".to_string()),
     };
     let image = image.thumbnail(960, 540).to_rgba8();
-    Ok(egui::ColorImage::from_rgba_unmultiplied(
-        [image.width() as usize, image.height() as usize],
-        image.as_raw(),
+    Ok((
+        egui::ColorImage::from_rgba_unmultiplied(
+            [image.width() as usize, image.height() as usize],
+            image.as_raw(),
+        ),
+        None,
     ))
 }
 
-fn extract_video_frame(path: &std::path::Path, seconds: f64) -> Result<egui::ColorImage, String> {
-    if let Some(backend) = hardware_decoder_backend() {
-        match extract_video_frame_with_backend(path, seconds, Some(backend)) {
-            Ok(image) => Ok(image),
-            Err(hardware_error) => {
-                extract_video_frame_with_backend(path, seconds, None).map_err(|software_error| {
-                    format!("硬件解码失败：{hardware_error}；软件解码失败：{software_error}")
-                })
-            }
-        }
-    } else {
-        extract_video_frame_with_backend(path, seconds, None)
-    }
-}
-
-fn extract_video_frame_with_backend(
+fn extract_video_frame(
     path: &std::path::Path,
     seconds: f64,
-    hardware_backend: Option<&str>,
-) -> Result<egui::ColorImage, String> {
-    let executable = std::env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
-    let mut command = std::process::Command::new(&executable);
-    command.args(["-hide_banner", "-loglevel", "error"]);
-    if let Some(backend) = hardware_backend {
-        command.args(["-hwaccel", backend]);
+    control: &PlaybackControl,
+    cache: &ProxyCache,
+    size: ProxySize,
+) -> Result<(egui::ColorImage, Option<f64>), String> {
+    let (mut index, mut frame) = seek_frame(seconds)?;
+    let mut chunk = cache.ensure_chunk(path, index, size, &control.stop, &control.encoder)?;
+    // The slider includes the duration endpoint. Show the last frame there.
+    if chunk.is_none() && index > 0 {
+        index -= 1;
+        chunk = cache.ensure_chunk(path, index, size, &control.stop, &control.encoder)?;
+        frame = u64::MAX;
     }
-    let output = command
-        .arg("-ss")
-        .arg(format!("{seconds:.3}"))
-        .arg("-i")
-        .arg(path)
-        .args([
-            "-map",
-            "0:v:0",
-            "-an",
-            "-sn",
-            "-dn",
-            "-frames:v",
-            "1",
-            "-vf",
-            "scale=854:480:force_original_aspect_ratio=decrease,pad=854:480:(ow-iw)/2:(oh-ih)/2",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-",
-        ])
-        .output()
-        .map_err(|error| format!("无法启动 FFmpeg：{error}"))?;
-    if !output.status.success() {
-        let error = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if error.is_empty() {
-            format!("FFmpeg 退出码：{}", output.status)
-        } else {
-            error
-        });
-    }
-    if output.stdout.len() != 854 * 480 * 3 {
-        return Err(format!(
-            "FFmpeg 预览帧大小不正确：{} 字节",
-            output.stdout.len()
-        ));
-    }
-    Ok(egui::ColorImage::from_rgb([854, 480], &output.stdout))
+    let chunk = chunk.ok_or("此位置没有可预览的视频帧")?;
+    let target = frame.min(chunk.frame_count.saturating_sub(1));
+    let mut stdout = spawn_cached_decoder(&chunk, control)?;
+    let result = (|| {
+        let mut rgba = vec![0; size.width * size.height * 4];
+        for _ in 0..=target {
+            if control.stop.load(Ordering::Relaxed) {
+                return Err("预览已取消".into());
+            }
+            stdout
+                .read_exact(&mut rgba)
+                .map_err(|error| format!("无法读取代理预览：{error}"))?;
+        }
+        Ok((
+            egui::ColorImage::from_rgba_unmultiplied([size.width, size.height], &rgba),
+            Some(chunk.start_seconds + target as f64 / PROXY_FPS),
+        ))
+    })();
+    drop(stdout);
+    let _ = finish_process(&control.process, true);
+    result
 }
 
 fn configure_chinese_font(context: &egui::Context) {
@@ -2685,6 +4070,39 @@ fn status_color(status: folder::MediaStatus) -> egui::Color32 {
         | folder::MediaStatus::Unsupported
         | folder::MediaStatus::MissingDate => egui::Color32::from_rgb(210, 60, 60),
     }
+}
+
+fn format_thumbnail_duration(seconds: Option<f64>) -> Option<String> {
+    let seconds = seconds
+        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0 && *seconds < u64::MAX as f64)?;
+    let total_seconds = seconds.floor() as u64;
+    let seconds = total_seconds % 60;
+    let minutes = (total_seconds / 60) % 60;
+    let hours = total_seconds / 3600;
+    Some(if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    })
+}
+
+fn draw_thumbnail_duration(ui: &egui::Ui, thumbnail_rect: egui::Rect, duration: &str) {
+    let painter = ui
+        .painter()
+        .with_clip_rect(thumbnail_rect.intersect(ui.clip_rect()));
+    let galley = painter.layout_no_wrap(
+        duration.to_string(),
+        egui::FontId::monospace(11.0),
+        egui::Color32::WHITE,
+    );
+    let padding = egui::vec2(4.0, 2.0);
+    let badge_size = galley.size() + 2.0 * padding;
+    let badge_rect = egui::Rect::from_min_size(
+        thumbnail_rect.right_bottom() - egui::vec2(3.0, 3.0) - badge_size,
+        badge_size,
+    );
+    painter.rect_filled(badge_rect, 2.0, egui::Color32::from_black_alpha(210));
+    painter.galley(badge_rect.min + padding, galley, egui::Color32::WHITE);
 }
 
 fn format_duration(seconds: f64) -> String {
@@ -2816,102 +4234,902 @@ fn human_size(bytes: u64) -> String {
 }
 
 #[cfg(test)]
-mod playback_tests {
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+mod thumbnail_duration_tests {
+    use super::format_thumbnail_duration;
 
     #[test]
-    fn ffmpeg_proxy_delivers_frames_in_order() {
-        let executable = std::env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
-        if std::process::Command::new(&executable)
-            .arg("-version")
-            .output()
-            .is_err()
-        {
-            return;
+    fn duration_badges_handle_seconds_minutes_and_hours() {
+        for (seconds, expected) in [
+            (0.0, "00:00"),
+            (9.9, "00:09"),
+            (59.99, "00:59"),
+            (60.0, "01:00"),
+            (3599.99, "59:59"),
+            (3600.0, "1:00:00"),
+            (3661.9, "1:01:01"),
+            (360000.0, "100:00:00"),
+        ] {
+            assert_eq!(
+                format_thumbnail_duration(Some(seconds)).as_deref(),
+                Some(expected)
+            );
         }
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("folder-playback-{unique}.mp4"));
-        let generation = std::process::Command::new(&executable)
-            .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
-            .arg("testsrc2=duration=2:size=640x360:rate=30")
-            .args(["-c:v", "mpeg4", "-y"])
-            .arg(&path)
-            .status()
-            .unwrap();
-        assert!(generation.success());
-        let preview = extract_video_frame(&path, 0.0).unwrap();
-        assert_eq!(preview.size, [854, 480]);
-
-        let control = Arc::new(PlaybackControl::default());
-        let (sender, receiver) = mpsc::sync_channel(2);
-        let worker_control = Arc::clone(&control);
-        let worker_path = path.clone();
-        let worker = thread::spawn(move || {
-            run_proxy_decoder(
-                worker_path,
-                0.0,
-                false,
-                ProxySize {
-                    width: 640,
-                    height: 360,
-                },
-                worker_control,
-                sender,
-                egui::Context::default(),
-            )
-        });
-        let mut times = Vec::new();
-        for _ in 0..3 {
-            match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
-                PlaybackEvent::Frame(frame) => {
-                    assert_eq!(frame.rgba.len(), 640 * 360 * 4);
-                    assert_eq!(
-                        frame.size,
-                        ProxySize {
-                            width: 640,
-                            height: 360
-                        }
-                    );
-                    times.push(frame.seconds);
-                }
-                PlaybackEvent::Error(error) => panic!("{error}"),
-                PlaybackEvent::Warning(message) => panic!("{message}"),
-            }
-        }
-        assert!(times[0] < times[1] && times[1] < times[2]);
-        let original_process = control.process.lock().unwrap().as_ref().unwrap().id();
-        control.pause();
-        thread::sleep(Duration::from_millis(100));
-        while receiver.try_recv().is_ok() {}
-        assert!(matches!(
-            receiver.recv_timeout(Duration::from_millis(150)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
-        control.resume();
-        let resumed = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
-        match resumed {
-            PlaybackEvent::Frame(frame) => assert!(frame.seconds > times[2]),
-            PlaybackEvent::Error(error) => panic!("{error}"),
-            PlaybackEvent::Warning(message) => panic!("{message}"),
-        }
-        assert_eq!(
-            control.process.lock().unwrap().as_ref().unwrap().id(),
-            original_process
-        );
-        control.stop();
-        drop(receiver);
-        worker.join().unwrap();
-        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
-    fn proxy_size_tracks_preview_width() {
-        assert_eq!(ProxySize::for_preview_width(500.0).height, 360);
-        assert_eq!(ProxySize::for_preview_width(800.0).height, 480);
-        assert_eq!(ProxySize::for_preview_width(1200.0).height, 720);
+    fn unavailable_and_invalid_durations_do_not_show_a_false_length() {
+        for seconds in [
+            None,
+            Some(-1.0),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(f64::NEG_INFINITY),
+            Some(f64::MAX),
+        ] {
+            assert_eq!(format_thumbnail_duration(seconds), None);
+        }
+    }
+}
+
+#[cfg(test)]
+mod playback_tests {
+    use super::*;
+    static NEXT_FIXTURE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn stop_synchronizes_with_the_paused_predicate_check() {
+        let control = Arc::new(PlaybackControl::default());
+        let mut paused = control.paused.lock().unwrap();
+        *paused = true;
+        let (entered_sender, entered_receiver) = mpsc::sync_channel(1);
+        let (done_sender, done_receiver) = mpsc::sync_channel(1);
+        let stopping = Arc::clone(&control);
+        let stopper = thread::spawn(move || {
+            entered_sender.send(()).unwrap();
+            stopping.stop();
+            done_sender.send(()).unwrap();
+        });
+        entered_receiver
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        // A waiter still owns the mutex after checking its predicate. Stop
+        // must not publish/notify until wait atomically releases that mutex.
+        let finished_while_locked = done_receiver.recv_timeout(Duration::from_millis(100));
+        let stopped_while_locked = control.stop.load(Ordering::Relaxed);
+        let (paused, _) = control
+            .wake
+            .wait_timeout_while(paused, Duration::from_secs(2), |_| {
+                !control.stop.load(Ordering::Relaxed)
+            })
+            .unwrap();
+        let stopped_after_wait = control.stop.load(Ordering::Relaxed);
+        drop(paused);
+        stopper.join().unwrap();
+        assert!(matches!(
+            finished_while_locked,
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert!(!stopped_while_locked);
+        assert!(stopped_after_wait, "stop must wake the paused waiter");
+    }
+
+    #[test]
+    fn stop_cancels_both_paused_wait_paths() {
+        let control = Arc::new(PlaybackControl::default());
+        control.pause();
+        let (sender, receiver) = mpsc::channel();
+        let waiting = Arc::clone(&control);
+        let first_sender = sender.clone();
+        let first = thread::spawn(move || {
+            first_sender.send(waiting.wait_until_playing()).unwrap();
+        });
+        let waiting = Arc::clone(&control);
+        let second = thread::spawn(move || {
+            let mut deadline = Instant::now() + Duration::from_secs(60);
+            sender.send(waiting.wait_for_frame(&mut deadline)).unwrap();
+        });
+        control.stop();
+        assert!(!receiver.recv_timeout(Duration::from_secs(2)).unwrap());
+        assert!(!receiver.recv_timeout(Duration::from_secs(2)).unwrap());
+        first.join().unwrap();
+        second.join().unwrap();
+    }
+
+    #[test]
+    fn stop_recovers_a_poisoned_pause_mutex() {
+        let control = Arc::new(PlaybackControl::default());
+        let poisoning = Arc::clone(&control);
+        assert!(
+            thread::spawn(move || {
+                let _paused = poisoning.paused.lock().unwrap();
+                panic!("poison pause state for cancellation test");
+            })
+            .join()
+            .is_err()
+        );
+        control.stop();
+        assert!(control.stop.load(Ordering::Relaxed));
+        assert!(!control.wait_until_playing());
+        assert!(!control.wait_for_frame(&mut Instant::now()));
+    }
+
+    #[test]
+    fn stop_does_not_wait_for_decoder_or_encoder_slots() {
+        let control = Arc::new(PlaybackControl::default());
+        let decoder = control.process.lock().unwrap();
+        let encoder = control.encoder.lock().unwrap();
+        let (done_sender, done_receiver) = mpsc::sync_channel(1);
+        let stopping = Arc::clone(&control);
+        let stopper = thread::spawn(move || {
+            stopping.stop();
+            done_sender.send(()).unwrap();
+        });
+        let stopped_while_slots_locked = done_receiver.recv_timeout(Duration::from_secs(2));
+        drop(decoder);
+        drop(encoder);
+        stopper.join().unwrap();
+        assert!(stopped_while_slots_locked.is_ok());
+        assert!(control.stop.load(Ordering::Relaxed));
+    }
+
+    const TEST_SIZE: ProxySize = ProxySize {
+        width: 160,
+        height: 90,
+    };
+
+    struct Fixture {
+        directory: PathBuf,
+        source: PathBuf,
+        cache: Arc<ProxyCache>,
+    }
+
+    impl Fixture {
+        fn new() -> Option<Self> {
+            Self::with_source_filter("testsrc2=duration=9:size=160x90:rate=24")
+        }
+
+        fn with_source_filter(filter: &str) -> Option<Self> {
+            let executable = env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+            let version = match std::process::Command::new(&executable)
+                .arg("-version")
+                .output()
+            {
+                Ok(output) => output,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    eprintln!("FFmpeg unavailable; skipping playback integration test");
+                    return None;
+                }
+                Err(error) => panic!("cannot check FFmpeg: {error}"),
+            };
+            assert!(version.status.success(), "FFmpeg -version failed");
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
+            let directory = env::temp_dir().join(format!(
+                "folder-playback-{}-{unique}-{sequence}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&directory).unwrap();
+            let fixture = Self {
+                source: directory.join("source.mp4"),
+                cache: Arc::new(ProxyCache::new(directory.join("cache"))),
+                directory,
+            };
+            let output = std::process::Command::new(&executable)
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-nostdin",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    filter,
+                    "-c:v",
+                    "mpeg4",
+                    "-q:v",
+                    "2",
+                    "-threads",
+                    "2",
+                ])
+                .arg(&fixture.source)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "fixture encoding failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Some(fixture)
+        }
+
+        fn playback(&self, seconds: f64) -> PlaybackRun {
+            let control = Arc::new(PlaybackControl::default());
+            let (sender, receiver) = mpsc::sync_channel(64);
+            let worker_control = Arc::clone(&control);
+            let source = self.source.clone();
+            let cache = Arc::clone(&self.cache);
+            let worker = thread::spawn(move || {
+                run_proxy_decoder(
+                    source,
+                    seconds,
+                    false,
+                    TEST_SIZE,
+                    worker_control,
+                    sender,
+                    egui::Context::default(),
+                    cache,
+                )
+            });
+            PlaybackRun {
+                control,
+                receiver,
+                worker: Some(worker),
+            }
+        }
+
+        fn paused_app(&self) -> FolderApp {
+            let mut app = FolderApp::default();
+            app.preferences.autoplay = false;
+            app.proxy_cache = Some(Arc::clone(&self.cache));
+            app.preview_available_width = 640.0;
+            app.items.push(folder::MediaItem {
+                relative_path: PathBuf::from("source.mp4"),
+                absolute_path: self.source.clone(),
+                media_type: folder::MediaType::Video,
+                status: folder::MediaStatus::Ready,
+                size: std::fs::metadata(&self.source).unwrap().len(),
+                modified: None,
+                metadata: None,
+                probe_error: None,
+            });
+            app.selected = Some(0);
+            app
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    struct PlaybackRun {
+        control: Arc<PlaybackControl>,
+        receiver: Receiver<PlaybackEvent>,
+        worker: Option<thread::JoinHandle<()>>,
+    }
+
+    impl PlaybackRun {
+        fn frame(&self) -> PlaybackFrame {
+            loop {
+                match self
+                    .receiver
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("playback did not produce a frame")
+                {
+                    PlaybackEvent::Frame(frame) => {
+                        assert_eq!(frame.size, TEST_SIZE);
+                        assert_eq!(frame.rgba.len(), TEST_SIZE.width * TEST_SIZE.height * 4);
+                        return frame;
+                    }
+                    PlaybackEvent::Error(error) => panic!("{error}"),
+                    PlaybackEvent::Warning(message) => eprintln!("playback warning: {message}"),
+                }
+            }
+        }
+
+        fn stop_and_check(&mut self) {
+            self.control.stop();
+            if let Some(worker) = self.worker.take() {
+                worker.join().unwrap();
+            }
+            assert!(self.control.process.lock().unwrap().is_none());
+            assert!(self.control.encoder.lock().unwrap().is_none());
+            assert!(self.control.audio.lock().unwrap().is_none());
+        }
+    }
+
+    impl Drop for PlaybackRun {
+        fn drop(&mut self) {
+            self.control.stop();
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
+    }
+
+    fn wait_for_still(app: &mut FolderApp, context: &egui::Context) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.preview_request.is_some() {
+            app.poll_workers(context);
+            assert!(Instant::now() < deadline, "still preview did not finish");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.preview_error.is_none(), "{:?}", app.preview_error);
+        assert!(app.preview_texture.is_some());
+    }
+
+    fn app_playback_frame(app: &FolderApp) -> PlaybackFrame {
+        let playback = app.playback.as_ref().expect("playback did not start");
+        loop {
+            match playback.receiver.recv_timeout(Duration::from_secs(10)) {
+                Ok(PlaybackEvent::Frame(frame)) => return frame,
+                Ok(PlaybackEvent::Warning(message)) => eprintln!("{message}"),
+                Ok(PlaybackEvent::Error(error)) => panic!("{error}"),
+                Err(error) => panic!("playback did not produce a frame: {error}"),
+            }
+        }
+    }
+
+    #[test]
+    fn foreground_selection_prepares_current_chunk_immediately_and_resizing_refreshes_it() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let context = egui::Context::default();
+        let mut app = fixture.paused_app();
+        // A previous selection's seek debounce must not delay this selection.
+        app.preview_change_at = Some(Instant::now());
+        app.update_preview(&context);
+        assert_eq!(app.preview_request, Some((fixture.source.clone(), 0)));
+        assert!(!app.is_playing && app.playback.is_none());
+        assert!(
+            app.pending_probes.is_empty(),
+            "metadata still has its own debounce"
+        );
+        wait_for_still(&mut app, &context);
+        assert_eq!(app.preview_texture.as_ref().unwrap().size(), [640, 360]);
+        let directories = std::fs::read_dir(fixture.directory.join("cache"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        assert_eq!(directories.len(), 1);
+        let chunks = std::fs::read_dir(&directories[0])
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "ts"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            chunks.len(),
+            1,
+            "the foreground still request only prepares its current chunk"
+        );
+        assert_eq!(
+            chunks[0].file_name().unwrap(),
+            "chunk-00000000000000000000.ts"
+        );
+        let modified = std::fs::metadata(&chunks[0]).unwrap().modified().unwrap();
+
+        // A loaded still at the same timestamp must refresh when its size changes,
+        // without starting playback for a paused selection.
+        app.preview_available_width = 800.0;
+        app.update_preview(&context);
+        assert!(app.preview_request.is_some());
+        assert!(!app.is_playing && app.playback.is_none());
+        wait_for_still(&mut app, &context);
+        assert_eq!(app.preview_texture.as_ref().unwrap().size(), [854, 480]);
+
+        // Returning to the original size reuses the already completed chunk.
+        app.preview_available_width = 640.0;
+        app.update_preview(&context);
+        wait_for_still(&mut app, &context);
+        assert_eq!(
+            std::fs::metadata(&chunks[0]).unwrap().modified().unwrap(),
+            modified
+        );
+    }
+
+    fn wait_for_selected_buffer(app: &mut FolderApp, context: &egui::Context) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            app.poll_workers(context);
+            app.update_selected_proxy(context);
+            match app.selected_proxy.as_ref().unwrap().status() {
+                IdleProxyStatus::Complete => break,
+                IdleProxyStatus::Error { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+            assert!(
+                Instant::now() < deadline,
+                "selected video did not finish buffering"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn paused_selection_buffers_to_end_even_with_project_idle_render_disabled() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let context = egui::Context::default();
+        let mut app = fixture.paused_app();
+        app.preferences.proxy.idle_render = false;
+        app.update_preview(&context);
+        app.update_selected_proxy(&context);
+        assert!(app.selected_proxy.is_some());
+        assert_eq!(
+            app.selected_proxy.as_ref().unwrap().status(),
+            IdleProxyStatus::Waiting
+        );
+        wait_for_still(&mut app, &context);
+        wait_for_selected_buffer(&mut app, &context);
+        assert!(!app.is_playing && app.playback.is_none());
+        assert_eq!(
+            fixture
+                .cache
+                .completed_ranges(&fixture.source, ProxySize::for_preview_width(640.0))
+                .unwrap(),
+            vec![(0.0, 9.0)],
+        );
+        // Advancing the playhead must not restart the completed fill or change
+        // the original starting chunk. Explicit seeks use stop_playback below.
+        app.preview_seconds = 5.0;
+        app.update_selected_proxy(&context);
+        assert_eq!(app.selected_proxy_scope.as_ref().unwrap().start_chunk, 0);
+        assert_eq!(
+            app.selected_proxy.as_ref().unwrap().status(),
+            IdleProxyStatus::Complete
+        );
+        app.stop_playback();
+        assert!(app.selected_proxy.is_none());
+    }
+
+    #[test]
+    fn explicit_seek_restarts_selected_buffer_from_new_chunk_and_drops_stale_preparation() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let context = egui::Context::default();
+        let mut app = fixture.paused_app();
+        app.update_preview(&context);
+        app.update_selected_proxy(&context);
+        let old_preview = Arc::clone(app.preview_control.as_ref().unwrap());
+        let old_generation = app.preview_generation;
+        app.preview_seconds = 6.1;
+        app.stop_playback();
+        assert!(old_preview.stop.load(Ordering::Relaxed));
+        assert!(app.selected_proxy.is_none());
+        assert_ne!(app.preview_generation, old_generation);
+        app.update_preview(&context);
+        app.update_selected_proxy(&context);
+        assert_eq!(app.selected_proxy_scope.as_ref().unwrap().start_chunk, 3);
+        wait_for_still(&mut app, &context);
+        wait_for_selected_buffer(&mut app, &context);
+        assert!(!app.is_playing);
+        let ranges = fixture
+            .cache
+            .completed_ranges(&fixture.source, ProxySize::for_preview_width(640.0))
+            .unwrap();
+        assert!(
+            ranges.contains(&(6.0, 9.0)),
+            "missing forward buffer: {ranges:?}"
+        );
+        assert!(
+            ranges
+                .iter()
+                .all(|(start, end)| *end <= 2.0 || *start >= 6.0),
+            "seek unexpectedly filled the skipped middle: {ranges:?}"
+        );
+    }
+
+    #[test]
+    fn play_preserves_matching_preparation_and_stop_still_cancels_both_workers() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let context = egui::Context::default();
+        let mut app = fixture.paused_app();
+        app.update_preview(&context);
+        let preparation = Arc::clone(app.preview_control.as_ref().unwrap());
+        let generation = app.preview_generation;
+        let item = app.items[0].clone();
+        app.toggle_playback(&item, &context);
+        assert!(Arc::ptr_eq(
+            app.preview_control.as_ref().unwrap(),
+            &preparation
+        ));
+        assert!(!preparation.stop.load(Ordering::Relaxed));
+        assert_eq!(app.preview_generation, generation);
+        assert_eq!(app.preview_request, Some((fixture.source.clone(), 0)));
+        let frame = app_playback_frame(&app);
+        assert_eq!(frame.seconds, 0.0);
+        assert_eq!(frame.size, ProxySize::for_preview_width(640.0));
+        let playback = Arc::clone(&app.playback.as_ref().unwrap().control);
+        app.stop_playback();
+        assert!(preparation.stop.load(Ordering::Relaxed));
+        assert!(playback.stop.load(Ordering::Relaxed));
+        assert_ne!(app.preview_generation, generation);
+        app.poll_workers(&context);
+        assert!(
+            app.preview_texture.is_none(),
+            "stale preparation result was accepted"
+        );
+    }
+
+    #[test]
+    fn seek_selection_and_resolution_changes_cancel_obsolete_preparation() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let context = egui::Context::default();
+        let mut app = fixture.paused_app();
+        app.update_preview(&context);
+        let initial = Arc::clone(app.preview_control.as_ref().unwrap());
+        app.preview_seconds = 2.1;
+        app.update_preview(&context);
+        assert!(initial.stop.load(Ordering::Relaxed));
+        assert_eq!(app.preview_request, Some((fixture.source.clone(), 2100)));
+
+        let seek = Arc::clone(app.preview_control.as_ref().unwrap());
+        app.preview_available_width = 800.0;
+        app.update_preview(&context);
+        assert!(seek.stop.load(Ordering::Relaxed));
+        assert_eq!(
+            app.preview_proxy_size,
+            Some(ProxySize::for_preview_width(800.0))
+        );
+        assert!(!app.is_playing);
+
+        let resized = Arc::clone(app.preview_control.as_ref().unwrap());
+        let second_path = fixture.directory.join("second.mp4");
+        std::fs::copy(&fixture.source, &second_path).unwrap();
+        let mut second = app.items[0].clone();
+        second.absolute_path = second_path.clone();
+        second.relative_path = PathBuf::from("second.mp4");
+        app.items.push(second);
+        app.selected = Some(1);
+        app.update_preview(&context);
+        assert!(resized.stop.load(Ordering::Relaxed));
+        assert_eq!(app.preview_request, Some((second_path, 0)));
+        wait_for_still(&mut app, &context);
+        assert_eq!(app.preview_seconds, 0.0);
+        assert!(!app.is_playing);
+    }
+
+    #[test]
+    fn play_rejects_wrong_size_preparation_and_resize_preserves_play_intent() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let context = egui::Context::default();
+        let mut app = fixture.paused_app();
+        app.update_preview(&context);
+        let preparation = Arc::clone(app.preview_control.as_ref().unwrap());
+        app.preview_available_width = 800.0;
+        let item = app.items[0].clone();
+        app.toggle_playback(&item, &context);
+        assert!(preparation.stop.load(Ordering::Relaxed));
+        assert_eq!(
+            app_playback_frame(&app).size,
+            ProxySize::for_preview_width(800.0)
+        );
+
+        let playback = Arc::clone(&app.playback.as_ref().unwrap().control);
+        app.preview_seconds = 0.5;
+        app.preview_available_width = 640.0;
+        app.update_preview(&context);
+        assert!(playback.stop.load(Ordering::Relaxed));
+        assert!(app.is_playing);
+        let frame = app_playback_frame(&app);
+        assert_eq!(frame.size, ProxySize::for_preview_width(640.0));
+        assert_eq!(frame.seconds, 0.5);
+        app.stop_playback();
+    }
+
+    #[test]
+    fn paused_playback_resize_replaces_visible_frame_when_still_is_ready() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let context = egui::Context::default();
+        let mut app = fixture.paused_app();
+        app.update_preview(&context);
+        let item = app.items[0].clone();
+        app.toggle_playback(&item, &context);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.playback_texture.is_none() {
+            app.poll_playback(&context);
+            assert!(
+                Instant::now() < deadline,
+                "playback texture was not displayed"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.playback_texture.as_ref().unwrap().size(), [640, 360]);
+        app.toggle_playback(&item, &context);
+        assert!(!app.is_playing);
+
+        app.preview_available_width = 800.0;
+        app.update_preview(&context);
+        assert!(
+            app.playback_texture.is_some(),
+            "retain the old frame while loading"
+        );
+        wait_for_still(&mut app, &context);
+        assert!(!app.is_playing && app.playback.is_none());
+        assert!(app.playback_texture.is_none());
+        let visible = app
+            .playback_texture
+            .as_ref()
+            .or(app.preview_texture.as_ref());
+        assert_eq!(visible.unwrap().size(), [854, 480]);
+    }
+
+    #[test]
+    fn playback_crosses_proxy_chunk_boundary_in_source_time() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let mut playback = fixture.playback(1.9);
+        for index in 46..52 {
+            let frame = playback.frame();
+            assert!(
+                (frame.seconds - index as f64 / 24.0).abs() < 1e-8,
+                "unexpected source time {} for frame {index}",
+                frame.seconds
+            );
+        }
+        playback.stop_and_check();
+    }
+
+    #[test]
+    fn nonaligned_seek_uses_the_next_proxy_frame() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let mut playback = fixture.playback(5.14);
+        assert!((playback.frame().seconds - 124.0 / 24.0).abs() < 1e-8);
+        assert!((playback.frame().seconds - 125.0 / 24.0).abs() < 1e-8);
+        playback.stop_and_check();
+    }
+
+    #[test]
+    fn pause_resume_keeps_decoder_and_paces_frames() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let mut playback = fixture.playback(0.5);
+        let first = playback.frame();
+        let process_id = playback
+            .control
+            .process
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .id();
+        playback.control.pause();
+        thread::sleep(Duration::from_millis(50));
+        while let Ok(event) = playback.receiver.try_recv() {
+            if let PlaybackEvent::Error(error) = event {
+                panic!("{error}");
+            }
+        }
+        assert!(matches!(
+            playback.receiver.recv_timeout(Duration::from_millis(150)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        playback.control.resume();
+        let resumed = playback.frame();
+        assert!(resumed.seconds > first.seconds);
+        let start = Instant::now();
+        for offset in 1..=3 {
+            let next = playback.frame();
+            assert!((next.seconds - resumed.seconds - offset as f64 / 24.0).abs() < 1e-8);
+        }
+        assert!(
+            start.elapsed() >= Duration::from_millis(80),
+            "frames burst after resume instead of following the playback clock"
+        );
+        assert_eq!(
+            playback
+                .control
+                .process
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .id(),
+            process_id
+        );
+        playback.stop_and_check();
+    }
+
+    #[test]
+    fn playback_finishes_at_last_partial_chunk() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let mut playback = fixture.playback(7.9);
+        let mut times = Vec::new();
+        loop {
+            match playback.receiver.recv_timeout(Duration::from_secs(10)) {
+                Ok(PlaybackEvent::Frame(frame)) => times.push(frame.seconds),
+                Ok(PlaybackEvent::Warning(message)) => eprintln!("playback warning: {message}"),
+                Ok(PlaybackEvent::Error(error)) => panic!("{error}"),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => panic!("playback did not finish at EOF"),
+            }
+        }
+        assert_eq!(times.len(), 26);
+        for (offset, seconds) in times.iter().enumerate() {
+            assert!((*seconds - (190 + offset) as f64 / 24.0).abs() < 1e-8);
+        }
+        assert!(times.last().copied().unwrap() < 9.0);
+        playback.stop_and_check();
+    }
+
+    #[test]
+    fn still_preview_reuses_chunk_and_cleans_decoder() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let control = PlaybackControl::default();
+        let first = extract_video_frame(&fixture.source, 5.14, &control, &fixture.cache, TEST_SIZE)
+            .unwrap();
+        let second =
+            extract_video_frame(&fixture.source, 5.14, &control, &fixture.cache, TEST_SIZE)
+                .unwrap();
+        assert_eq!(first.0.size, [160, 90]);
+        assert_eq!(first.0.pixels, second.0.pixels);
+        assert!((first.1.unwrap() - 124.0 / PROXY_FPS).abs() < 1e-8);
+        assert_eq!(first.1, second.1);
+        assert!(control.process.lock().unwrap().is_none());
+        assert!(control.encoder.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn eof_still_uses_actual_proxy_timestamp_for_marking_and_backward_step() {
+        let Some(fixture) =
+            Fixture::with_source_filter("testsrc2=duration=8.96:size=160x90:rate=25")
+        else {
+            return;
+        };
+        let control = PlaybackControl::default();
+        let preview = load_preview_image(
+            &fixture.source,
+            folder::MediaType::Video,
+            8.96,
+            &control,
+            Some(&fixture.cache),
+            TEST_SIZE,
+        )
+        .unwrap();
+        // 224 source frames at 25fps produce 215 proxy frames, not ceil(8.96*24).
+        let actual_seconds = 214.0 / PROXY_FPS;
+        assert!((preview.1.unwrap() - actual_seconds).abs() < 1e-8);
+
+        let context = egui::Context::default();
+        let mut app = FolderApp::default();
+        app.items.push(folder::MediaItem {
+            relative_path: PathBuf::from("source.mp4"),
+            absolute_path: fixture.source.clone(),
+            media_type: folder::MediaType::Video,
+            status: folder::MediaStatus::Ready,
+            size: std::fs::metadata(&fixture.source).unwrap().len(),
+            modified: None,
+            metadata: Some(folder::MediaMetadata {
+                duration_seconds: Some(8.96),
+                width: Some(160),
+                height: Some(90),
+                video_codec: Some("mpeg4".into()),
+                audio_codec: None,
+                has_audio: false,
+                capture_time: None,
+            }),
+            probe_error: None,
+        });
+        app.selected = Some(0);
+        app.preview_path = Some(fixture.source.clone());
+        app.proxy_cache = Some(Arc::clone(&fixture.cache));
+        app.preview_seconds = 8.96;
+        app.preview_generation = 4;
+        app.preview_request = Some((fixture.source.clone(), 8960));
+        app.worker_sender
+            .send(WorkerResult::Preview(
+                3,
+                fixture.source.clone(),
+                8960,
+                Ok(preview.clone()),
+            ))
+            .unwrap();
+        app.poll_workers(&context);
+        assert_eq!(app.preview_seconds, 8.96);
+        assert!(app.preview_texture.is_none());
+        app.worker_sender
+            .send(WorkerResult::Preview(
+                4,
+                fixture.source.clone(),
+                8960,
+                Ok(preview.clone()),
+            ))
+            .unwrap();
+        app.poll_workers(&context);
+        assert!((app.preview_seconds - actual_seconds).abs() < 1e-8);
+        assert_eq!(
+            app.loaded_preview_seconds,
+            Some((actual_seconds * 1000.0) as u64 as f64 / 1000.0)
+        );
+        app.mark_video_range(true);
+        assert_eq!(app.split_in, Some(actual_seconds));
+        app.update_preview(&context);
+        assert!(
+            app.preview_request.is_none(),
+            "the snapped still must not reload"
+        );
+
+        let previous = stepped_preview_seconds(app.preview_seconds, 8.96, false).unwrap();
+        assert!((previous - 213.0 / PROXY_FPS).abs() < 1e-8);
+        let previous_preview = extract_video_frame(
+            &fixture.source,
+            previous,
+            &control,
+            &fixture.cache,
+            TEST_SIZE,
+        )
+        .unwrap();
+        assert!((previous_preview.1.unwrap() - previous).abs() < 1e-8);
+        assert_ne!(preview.0.pixels, previous_preview.0.pixels);
+        assert!(control.process.lock().unwrap().is_none());
+        assert!(control.encoder.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn seek_frame_rounds_up_and_rejects_invalid_positions() {
+        assert_eq!(seek_frame(0.0).unwrap(), (0, 0));
+        assert_eq!(seek_frame(1.9).unwrap(), (0, 46));
+        assert_eq!(seek_frame(1.99).unwrap(), (1, 0));
+        assert_eq!(seek_frame(2.0).unwrap(), (1, 0));
+        assert_eq!(seek_frame(3.9).unwrap(), (1, 46));
+        assert_eq!(seek_frame(3.99).unwrap(), (2, 0));
+        assert_eq!(seek_frame(4.0).unwrap(), (2, 0));
+        assert_eq!(seek_frame(5.14).unwrap(), (2, 28));
+        assert_eq!(seek_frame(124.0 / 24.0).unwrap(), (2, 28));
+        for invalid in [
+            -0.1,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            u32::MAX as f64 + 1.0,
+        ] {
+            assert!(seek_frame(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn proxy_size_tracks_preview_width_thresholds() {
+        assert_eq!(
+            ProxySize::for_preview_width(699.0),
+            ProxySize {
+                width: 640,
+                height: 360
+            }
+        );
+        assert_eq!(
+            ProxySize::for_preview_width(700.0),
+            ProxySize {
+                width: 854,
+                height: 480
+            }
+        );
+        assert_eq!(
+            ProxySize::for_preview_width(1099.0),
+            ProxySize {
+                width: 854,
+                height: 480
+            }
+        );
+        assert_eq!(
+            ProxySize::for_preview_width(1100.0),
+            ProxySize {
+                width: 1280,
+                height: 720
+            }
+        );
     }
 }

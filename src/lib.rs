@@ -8,7 +8,17 @@ use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
 pub mod file_ops;
+pub mod idle_proxy;
+pub mod media_identity;
+pub mod media_tree;
+pub mod preferences;
+pub mod project_storage;
+pub mod proxy;
+pub mod proxy_encoder;
+mod proxy_process;
+pub mod system_idle;
 pub mod tagging;
+pub mod video_export;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
@@ -343,7 +353,16 @@ impl MediaScanner {
         }
 
         let mut report = ScanReport::default();
-        self.scan_directory(root, root, &mut report)?;
+        let excluded = match preferences::ProjectConfig::load(root) {
+            Ok(config) => config
+                .resolved_proxy_directory(root)
+                .and_then(|path| path.canonicalize().ok()),
+            Err(error) => {
+                report.warnings.push(error);
+                None
+            }
+        };
+        self.scan_directory(root, root, excluded.as_deref(), &mut report)?;
         report.items.sort_by(|left, right| {
             status_rank(left.status)
                 .cmp(&status_rank(right.status))
@@ -357,6 +376,7 @@ impl MediaScanner {
         &self,
         root: &Path,
         directory: &Path,
+        excluded: Option<&Path>,
         report: &mut ScanReport,
     ) -> Result<(), String> {
         let entries = fs::read_dir(directory)
@@ -374,6 +394,17 @@ impl MediaScanner {
                 }
             };
             let path = entry.path();
+            let temporary_export = entry.file_name().to_str().is_some_and(|name| {
+                name.starts_with(".folder-dit-export-") && name.ends_with(".tmp.mp4")
+            });
+            // Reserved application artifacts must never become source media.
+            if entry.file_name() == ".dit-folder"
+                || entry.file_name() == ".folder-dit-proxies"
+                || entry.file_name() == "dit-config.json"
+                || temporary_export
+            {
+                continue;
+            }
             let metadata = match entry.metadata() {
                 Ok(value) => value,
                 Err(error) => {
@@ -385,7 +416,12 @@ impl MediaScanner {
             };
 
             if metadata.is_dir() && self.options.recursive {
-                self.scan_directory(root, &path, report)?;
+                if excluded
+                    .is_some_and(|excluded| path.canonicalize().is_ok_and(|path| path == excluded))
+                {
+                    continue;
+                }
+                self.scan_directory(root, &path, excluded, report)?;
                 continue;
             }
             if !metadata.is_file() {
@@ -475,6 +511,29 @@ mod tests {
         let path = env::temp_dir().join(format!("folder-dit-test-{suffix}"));
         fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    #[test]
+    fn scanner_excludes_config_and_proxy_directories() {
+        let root = temporary_directory();
+        fs::write(root.join("source.jpg"), b"image").unwrap();
+        fs::write(root.join(".folder-dit-export-fixture.tmp.mp4"), b"partial").unwrap();
+        for directory in [".folder-dit-proxies", ".dit-folder", "custom cache"] {
+            fs::create_dir(root.join(directory)).unwrap();
+            fs::write(root.join(directory).join("proxy.mp4"), b"proxy").unwrap();
+        }
+        let mut config = preferences::ProjectConfig::default();
+        config.proxy.directory = Some(PathBuf::from("custom cache"));
+        config.save(&root).unwrap();
+        let report = MediaScanner::new(ScanOptions {
+            probe_video: false,
+            ..ScanOptions::default()
+        })
+        .scan(&root)
+        .unwrap();
+        assert_eq!(report.items.len(), 1);
+        assert_eq!(report.items[0].relative_path, PathBuf::from("source.jpg"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

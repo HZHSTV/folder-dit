@@ -1,0 +1,152 @@
+name: Desktop builds
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      sign_macos:
+        description: Sign and notarize the macOS app (main only; requires signing secrets)
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: 1.91.0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  desktop:
+    name: ${{ matrix.platform }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: macos
+            arch: arm64
+            python: python3
+            binary: target/release/folder
+          - runner: windows-2025
+            platform: windows
+            arch: x86_64
+            python: python
+            binary: target/release/folder.exe
+    steps:
+      - name: Require main for requested signing
+        if: github.event_name == 'workflow_dispatch' && inputs.sign_macos && github.ref != 'refs/heads/main'
+        run: |
+          echo "Signing is only available for manual builds from refs/heads/main."
+          exit 1
+
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.91.0
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
+          rustc --version --verbose
+          cargo --version
+
+      - name: Cache Rust dependencies and build outputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+            ~/.cargo/git/db
+            target
+          key: desktop-${{ matrix.runner }}-${{ matrix.arch }}-rust-1.91.0-${{ hashFiles('Cargo.lock') }}
+
+      - name: Install FFmpeg tools on macOS
+        if: runner.os == 'macOS'
+        run: |
+          brew install ffmpeg
+          echo "$(brew --prefix ffmpeg)/bin" >> "$GITHUB_PATH"
+
+      - name: Install FFmpeg tools on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install ffmpeg --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "FFmpeg installation failed" }
+          # Use the actual programs, not Chocolatey process-launching shims.
+          $package = Join-Path $env:ChocolateyInstall 'lib/ffmpeg'
+          $encoder = Get-ChildItem $package -Recurse -Filter ffmpeg.exe -File |
+            Where-Object {
+              (Test-Path (Join-Path $_.DirectoryName 'ffprobe.exe')) -and
+              (Test-Path (Join-Path $_.DirectoryName 'ffplay.exe'))
+            } | Select-Object -First 1
+          if (-not $encoder) { throw "The FFmpeg package must include ffmpeg, ffprobe and ffplay" }
+          foreach ($tool in @('ffmpeg', 'ffprobe', 'ffplay')) {
+            $program = Join-Path $encoder.DirectoryName "$tool.exe"
+            "FOLDER_$($tool.ToUpperInvariant())=$program" >> $env:GITHUB_ENV
+          }
+          $encoder.DirectoryName >> $env:GITHUB_PATH
+
+      - name: Verify media tools and H.264/AAC encoding
+        run: ${{ matrix.python }} scripts/ci/verify_media_tools.py
+
+      - name: Check Rust formatting
+        if: runner.os == 'macOS'
+        run: cargo fmt --all -- --check
+
+      - name: Run all tests
+        run: ${{ matrix.python }} scripts/ci/run_tests.py
+
+      - name: Test packaging and signing safeguards
+        run: ${{ matrix.python }} -m unittest discover -s scripts/ci -p 'test_*.py' -v
+
+      - name: Build release executable
+        run: cargo build --release --locked
+
+      - name: Package test build
+        if: runner.os != 'macOS' || github.event_name != 'workflow_dispatch' || !inputs.sign_macos
+        run: >-
+          ${{ matrix.python }} scripts/ci/package.py
+          --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
+          --binary "${{ matrix.binary }}" --output "$RUNNER_TEMP/artifacts"
+
+      - name: Sign, notarize and package macOS app
+        if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch' && inputs.sign_macos && github.ref == 'refs/heads/main'
+        timeout-minutes: 40
+        env:
+          SIGN_MACOS: 'true'
+          MACOS_SIGNING_CERTIFICATE_BASE64: ${{ secrets.MACOS_SIGNING_CERTIFICATE_BASE64 }}
+          MACOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_SIGNING_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: >-
+          python3 scripts/ci/package.py --platform macos --arch arm64 --sign-macos
+          --binary "${{ matrix.binary }}" --output "$RUNNER_TEMP/artifacts"
+
+      - name: Remove temporary signing credentials
+        if: always() && runner.os == 'macOS' && github.event_name == 'workflow_dispatch' && inputs.sign_macos && github.ref == 'refs/heads/main'
+        run: python3 scripts/ci/sign_macos.py --cleanup
+
+      - name: Upload downloadable test build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: folder-dit-${{ matrix.platform }}-${{ matrix.arch }}${{ runner.os == 'macOS' && github.event_name == 'workflow_dispatch' && inputs.sign_macos && '-signed-notarized' || '' }}
+          path: ${{ runner.temp }}/artifacts/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
