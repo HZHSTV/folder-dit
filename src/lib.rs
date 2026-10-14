@@ -15,6 +15,7 @@ pub mod preferences;
 pub mod project_storage;
 pub mod proxy;
 pub mod proxy_encoder;
+mod proxy_process;
 pub mod system_idle;
 pub mod tagging;
 pub mod video_export;

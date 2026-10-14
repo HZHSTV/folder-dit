@@ -4,14 +4,14 @@
 //! The caller must retry a failed hardware encode with the next candidate and
 //! call `mark_failed` only for an actual failure, never for cancellation.
 
+use crate::proxy_process::{self, Files, Limits, Permit};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const PROBE_OUTPUT_LIMIT: usize = 256 * 1024;
@@ -200,24 +200,17 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result<(), String> {
     }
 }
 
-struct ProbeChild<'a> {
-    process: &'a Mutex<Option<Child>>,
-    id: u32,
-}
-
-impl Drop for ProbeChild<'_> {
-    fn drop(&mut self) {
-        let mut slot = self
-            .process
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if slot.as_ref().is_some_and(|child| child.id() == self.id) {
-            if let Some(mut child) = slot.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-    }
+/// A waiting worker must re-check this after obtaining the hardware permit.
+pub(crate) fn has_failed(executable: &OsStr, encoder: ProxyEncoder) -> bool {
+    state_for(executable)
+        .ok()
+        .and_then(|state| {
+            state
+                .lock()
+                .ok()
+                .map(|state| state.failed.contains(&encoder))
+        })
+        .unwrap_or(true)
 }
 
 fn probe_encoders(
@@ -226,74 +219,35 @@ fn probe_encoders(
     process: &Mutex<Option<Child>>,
     timeout: Duration,
 ) -> Result<Option<Vec<u8>>, String> {
-    let mut slot = process.lock().map_err(|_| "代理编码器进程锁不可用")?;
-    check_cancelled(cancelled)?;
-    if slot.is_some() {
-        return Err("代理编码进程仍在运行".into());
-    }
-    let Ok(mut child) = Command::new(executable)
-        .args(["-hide_banner", "-encoders"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return Ok(None);
-    };
-    let stdout = child.stdout.take().expect("piped encoder listing");
-    let owner = ProbeChild {
+    let permit = Permit::acquire(cancelled, false)?.ok_or("代理探测资源不可用")?;
+    let files = Files::new(&std::env::temp_dir().join("folder-encoder-probe"))?;
+    let mut command = Command::new(executable);
+    command.args(["-hide_banner", "-encoders"]);
+    let result = proxy_process::run(
+        command,
+        files,
+        permit,
+        cancelled,
         process,
-        id: child.id(),
-    };
-    *slot = Some(child);
-    drop(slot);
-    // Limit memory and close the pipe on oversized output. stderr is discarded,
-    // so neither stream can fill its pipe and deadlock the FFmpeg child.
-    let (sender, receiver) = mpsc::sync_channel(1);
-    thread::spawn(move || {
-        let mut output = Vec::new();
-        let result = stdout
-            .take(PROBE_OUTPUT_LIMIT as u64 + 1)
-            .read_to_end(&mut output)
-            .ok()
-            .filter(|_| output.len() <= PROBE_OUTPUT_LIMIT)
-            .map(|_| output);
-        let _ = sender.send(result);
-    });
-    let deadline = Instant::now() + timeout;
-    let success = loop {
-        check_cancelled(cancelled)?;
-        let status = {
-            let mut slot = process.lock().map_err(|_| "代理编码器进程锁不可用")?;
-            slot.as_mut()
-                .filter(|child| child.id() == owner.id)
-                .ok_or("代理编码器探测进程已移除")?
-                .try_wait()
-        };
-        match status {
-            Ok(Some(status)) => break status.success(),
-            Err(_) => break false,
-            Ok(None) if Instant::now() >= deadline => break false,
-            Ok(None) => thread::sleep(POLL_INTERVAL),
-        }
-    };
-    drop(owner);
+        Limits {
+            wall: timeout,
+            stalled: None,
+            stdout_bytes: PROBE_OUTPUT_LIMIT,
+        },
+        || {},
+    );
     check_cancelled(cancelled)?;
-    // Do not wait indefinitely if a custom executable leaves a descendant
-    // holding stdout open after its own exit. Normal FFmpeg closes it on exit.
-    Ok(success
-        .then(|| {
-            receiver
-                .recv_timeout(Duration::from_millis(100))
-                .ok()
-                .flatten()
-        })
-        .flatten())
+    Ok(result
+        .ok()
+        .filter(|done| done.status.success())
+        .map(|done| done.stdout.clone()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
+    use std::time::Instant;
 
     const LISTING: &[u8] = b"Encoders:\n V....D h264_videotoolbox hardware\n V....D h264_nvenc NVIDIA\n V..... h264_qsv Intel\n V....D h264_amf AMD\n V....D libx264 software\n A..... aac audio\n";
 
