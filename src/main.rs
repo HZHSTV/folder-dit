@@ -5,6 +5,7 @@ mod project_tests;
 mod timeline;
 
 use eframe::egui;
+use folder::idle_proxy::{IdleProxyStatus, IdleProxyWorker};
 use folder::media_identity::{
     ScannedMediaIdentity, reconcile_media_identities, scan_media_identities,
 };
@@ -21,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 fn print_usage() {
     println!(
@@ -110,6 +111,15 @@ struct FolderApp {
     preferences: ProjectConfig,
     autoplay_pending: bool,
     proxy_cache: Option<Arc<ProxyCache>>,
+    idle_proxy: Option<IdleProxyWorker>,
+    idle_proxy_scope: Option<IdleProxyScope>,
+    buffered_ranges: Vec<(f64, f64)>,
+    buffered_source: Option<BufferedProxySource>,
+    buffered_cache: Option<Arc<ProxyCache>>,
+    buffered_generation: u64,
+    buffered_revision: Option<u64>,
+    buffered_request: Option<(u64, u64)>,
+    buffered_error: Option<String>,
     show_proxy_location: bool,
     config_error: Option<String>,
     playback_texture: Option<egui::TextureHandle>,
@@ -147,6 +157,37 @@ struct OrganizeMove {
     state: Result<(), String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProxySource {
+    path: PathBuf,
+    bytes: u64,
+    modified: Option<SystemTime>,
+}
+
+impl From<&folder::MediaItem> for ProxySource {
+    fn from(item: &folder::MediaItem) -> Self {
+        Self {
+            path: item.absolute_path.clone(),
+            bytes: item.size,
+            modified: item.modified,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BufferedProxySource {
+    source: ProxySource,
+    size: ProxySize,
+}
+
+struct IdleProxyScope {
+    root: PathBuf,
+    scan_generation: u64,
+    cache: Arc<ProxyCache>,
+    size: ProxySize,
+    sources: Vec<ProxySource>,
+}
+
 enum WorkerResult {
     Scan(
         u64,
@@ -160,6 +201,12 @@ enum WorkerResult {
         PathBuf,
         u64,
         Result<(egui::ColorImage, Option<f64>), String>,
+    ),
+    ProxyRanges(
+        u64,
+        BufferedProxySource,
+        u64,
+        Result<Vec<(f64, f64)>, String>,
     ),
     Thumbnail(PathBuf, Result<egui::ColorImage, String>),
     VideoExport(PathBuf, Result<(), String>),
@@ -277,6 +324,15 @@ impl Default for FolderApp {
             preferences: ProjectConfig::default(),
             autoplay_pending: false,
             proxy_cache: None,
+            idle_proxy: None,
+            idle_proxy_scope: None,
+            buffered_ranges: Vec::new(),
+            buffered_source: None,
+            buffered_cache: None,
+            buffered_generation: 0,
+            buffered_revision: None,
+            buffered_request: None,
+            buffered_error: None,
             show_proxy_location: false,
             config_error: None,
             playback_texture: None,
@@ -310,6 +366,176 @@ impl Default for FolderApp {
 }
 
 impl FolderApp {
+    fn pause_idle_proxy(&self) {
+        if let Some(worker) = &self.idle_proxy {
+            worker.set_foreground_busy(true);
+        }
+    }
+
+    fn stop_idle_proxy(&mut self) {
+        if let Some(worker) = self.idle_proxy.take() {
+            worker.stop();
+        }
+        self.idle_proxy_scope = None;
+    }
+
+    fn set_idle_proxy_enabled(&mut self, enabled: bool) {
+        let Some(root) = &self.project_root else {
+            return;
+        };
+        let mut config = self.preferences.clone();
+        config.proxy.idle_render = enabled;
+        match config.save(root) {
+            Ok(()) => {
+                self.stop_idle_proxy();
+                self.preferences = config;
+            }
+            Err(error) => self.message = format!("闲时代理设置保存失败：{error}"),
+        }
+    }
+
+    fn update_idle_proxy(&mut self, context: &egui::Context) {
+        if !self.preferences.proxy.idle_render
+            || self.scanning
+            || self.show_proxy_location
+            || self.config_error.is_some()
+        {
+            self.stop_idle_proxy();
+            return;
+        }
+        let (Some(root), Some(cache)) = (&self.project_root, &self.proxy_cache) else {
+            self.stop_idle_proxy();
+            return;
+        };
+        let size = ProxySize::for_preview_width(self.preview_available_width);
+        let scope_matches = self.idle_proxy_scope.as_ref().is_some_and(|scope| {
+            scope.root == *root
+                && scope.scan_generation == self.scan_generation
+                && Arc::ptr_eq(&scope.cache, cache)
+                && scope.size == size
+                && self
+                    .items
+                    .iter()
+                    .filter(|item| item.media_type == folder::MediaType::Video)
+                    .map(|item| (&item.absolute_path, item.size, item.modified))
+                    .eq(scope
+                        .sources
+                        .iter()
+                        .map(|source| (&source.path, source.bytes, source.modified)))
+        });
+        if !scope_matches {
+            let scope = IdleProxyScope {
+                root: root.clone(),
+                scan_generation: self.scan_generation,
+                cache: Arc::clone(cache),
+                size,
+                sources: self
+                    .items
+                    .iter()
+                    .filter(|item| item.media_type == folder::MediaType::Video)
+                    .map(ProxySource::from)
+                    .collect(),
+            };
+            self.stop_idle_proxy();
+            if scope.sources.is_empty() {
+                return;
+            }
+            self.idle_proxy = Some(IdleProxyWorker::start(
+                scope
+                    .sources
+                    .iter()
+                    .map(|source| source.path.clone())
+                    .collect(),
+                Arc::clone(&scope.cache),
+                scope.size,
+            ));
+            self.idle_proxy_scope = Some(scope);
+        }
+        if let Some(worker) = &self.idle_proxy {
+            // A paused playback may still be finishing its current chunk.
+            // Never wait for its process lock on the GUI thread.
+            let encoder_busy = self.playback.as_ref().is_some_and(|playback| {
+                playback
+                    .control
+                    .encoder
+                    .try_lock()
+                    .map_or(true, |slot| slot.is_some())
+            });
+            worker.set_foreground_busy(
+                self.is_playing
+                    || self.preview_request.is_some()
+                    || self.autoplay_pending
+                    || encoder_busy
+                    || self.show_rules
+                    || self.show_organize_plan
+                    || self.export_job.is_some(),
+            );
+            context.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
+    fn selected_proxy_source(&self) -> Option<BufferedProxySource> {
+        self.selected
+            .and_then(|index| self.items.get(index))
+            .filter(|item| item.media_type == folder::MediaType::Video)
+            .map(|item| BufferedProxySource {
+                source: ProxySource::from(item),
+                size: ProxySize::for_preview_width(self.preview_available_width),
+            })
+    }
+
+    fn clear_buffered_ranges(&mut self) {
+        self.buffered_generation = self.buffered_generation.wrapping_add(1);
+        self.buffered_ranges.clear();
+        self.buffered_source = None;
+        self.buffered_cache = None;
+        self.buffered_revision = None;
+        self.buffered_request = None;
+        self.buffered_error = None;
+    }
+
+    fn buffered_scope_matches(&self, source: &BufferedProxySource) -> bool {
+        self.buffered_source.as_ref() == Some(source)
+            && self.selected_proxy_source().as_ref() == Some(source)
+            && self
+                .buffered_cache
+                .as_ref()
+                .zip(self.proxy_cache.as_ref())
+                .is_some_and(|(previous, current)| Arc::ptr_eq(previous, current))
+    }
+
+    fn update_buffered_ranges(&mut self, context: &egui::Context) {
+        let scope = self.selected_proxy_source().zip(self.proxy_cache.clone());
+        let Some((source, cache)) = scope.filter(|_| !self.scanning) else {
+            if self.buffered_source.is_some() {
+                self.clear_buffered_ranges();
+            }
+            return;
+        };
+        if !self.buffered_scope_matches(&source) {
+            self.clear_buffered_ranges();
+            self.buffered_source = Some(source.clone());
+            self.buffered_cache = Some(Arc::clone(&cache));
+        }
+        let revision = cache.revision();
+        if self.buffered_request.is_some() || self.buffered_revision == Some(revision) {
+            return;
+        }
+        let generation = self.buffered_generation;
+        self.buffered_request = Some((generation, revision));
+        let sender = self.worker_sender.clone();
+        let context = context.clone();
+        thread::spawn(move || {
+            // Capture revision before the filesystem snapshot. A concurrent
+            // publication or eviction then forces another refresh afterward.
+            let result = cache.completed_ranges(&source.source.path, source.size);
+            let _ = sender.send(WorkerResult::ProxyRanges(
+                generation, source, revision, result,
+            ));
+            context.request_repaint();
+        });
+    }
+
     fn new(creation_context: &eframe::CreationContext<'_>) -> Self {
         configure_chinese_font(&creation_context.egui_ctx);
         Self::default()
@@ -371,6 +597,7 @@ impl FolderApp {
     }
 
     fn export_selected_range(&mut self, context: &egui::Context) {
+        self.pause_idle_proxy();
         if self.export_job.is_some() {
             return;
         }
@@ -664,6 +891,8 @@ impl FolderApp {
             self.message = "请先打开项目，再整理素材目录".into();
             return;
         };
+        self.stop_idle_proxy();
+        self.clear_buffered_ranges();
         self.stop_playback();
         self.preview_path = None;
         self.preview_request = None;
@@ -936,6 +1165,8 @@ impl FolderApp {
             self.message = "当前素材不存在，请刷新项目".into();
             return;
         };
+        self.stop_idle_proxy();
+        self.clear_buffered_ranges();
         self.stop_playback();
         self.preview_path = None;
         self.preview_texture = None;
@@ -1269,7 +1500,19 @@ impl eframe::App for FolderApp {
                     .clicked()
                 {
                     self.stop_playback();
+                    self.stop_idle_proxy();
                     self.show_proxy_location = true;
+                }
+                let mut idle_render = self.preferences.proxy.idle_render;
+                if ui
+                    .add_enabled(
+                        self.project_root.is_some() && self.config_error.is_none(),
+                        egui::Checkbox::new(&mut idle_render, "闲时准备代理"),
+                    )
+                    .on_hover_text("系统闲置 60 秒后逐个准备项目视频；操作电脑或预览播放时暂停。设置保存在此项目。")
+                    .changed()
+                {
+                    self.set_idle_proxy_enabled(idle_render);
                 }
                 ui.separator();
                 ui.label("项目：");
@@ -1298,6 +1541,24 @@ impl eframe::App for FolderApp {
                         job.cancel.store(true, Ordering::Relaxed);
                         self.message = "正在取消导出…".into();
                     }
+                }
+                if let Some(worker) = &self.idle_proxy {
+                    ui.separator();
+                    let status = match worker.status() {
+                        IdleProxyStatus::Waiting => "闲时代理：等待系统闲置".into(),
+                        IdleProxyStatus::Preparing { file, chunk } => format!(
+                            "闲时代理：{} · 第 {} 段",
+                            file.file_name().unwrap_or_default().to_string_lossy(),
+                            chunk + 1,
+                        ),
+                        IdleProxyStatus::CacheFull => "闲时代理：缓存已满".into(),
+                        IdleProxyStatus::Complete => "闲时代理：已完成".into(),
+                        IdleProxyStatus::Error { file, message } => format!(
+                            "闲时代理：{} · {message}",
+                            file.file_name().unwrap_or_default().to_string_lossy(),
+                        ),
+                    };
+                    ui.label(status);
                 }
                 if let Some(root) = &self.project_root {
                     ui.separator();
@@ -1476,11 +1737,12 @@ impl eframe::App for FolderApp {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    self.preview_available_width = ui.available_width().min(960.0);
+                    self.update_buffered_ranges(context);
                     if let Some(index) = self.selected {
                         if let Some(item) = self.items.get(index).cloned() {
                             ui.heading("预览区");
                             ui.add_space(12.0);
-                            self.preview_available_width = ui.available_width().min(960.0);
                             let preview_width = ui.available_width().min(960.0);
                             let texture = self
                                 .playback_texture
@@ -1569,6 +1831,7 @@ impl eframe::App for FolderApp {
                                         max_time,
                                         in_point,
                                         out_point,
+                                        &self.buffered_ranges,
                                     );
                                     self.timeline_slider_id = Some(response.id);
                                     let mut seek_changed = response.changed();
@@ -1590,6 +1853,19 @@ impl eframe::App for FolderApp {
                                             },
                                         );
                                     });
+                                    let completed =
+                                        buffered_seconds(&self.buffered_ranges, Some(duration));
+                                    let percent = if max_time > 0.0 {
+                                        (completed / max_time * 100.0).clamp(0.0, 100.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    ui.label(format!(
+                                        "已代理 {completed:.1} / {max_time:.1} 秒 ({percent:.0}%)"
+                                    ))
+                                    .on_hover_text(self.buffered_error.as_deref().unwrap_or(
+                                        "蓝色底线表示已完成且与当前源文件和预览尺寸匹配的代理片段",
+                                    ));
                                     if seek_changed {
                                         self.loaded_preview_seconds = None;
                                         self.preview_change_at = Some(Instant::now());
@@ -1873,6 +2149,7 @@ impl eframe::App for FolderApp {
         self.show_tag_rules(context);
         self.show_organize_plan(context);
         self.proxy_location_dialog(context);
+        self.update_idle_proxy(context);
     }
 }
 
@@ -2072,6 +2349,8 @@ impl FolderApp {
     }
 
     fn load_project_config(&mut self) {
+        self.stop_idle_proxy();
+        self.clear_buffered_ranges();
         self.stop_playback();
         self.proxy_cache = None;
         self.show_proxy_location = true;
@@ -2119,6 +2398,8 @@ impl FolderApp {
                 directory.clone()
             });
             config.save(&root)?;
+            self.stop_idle_proxy();
+            self.clear_buffered_ranges();
             self.stop_playback();
             self.preferences = config;
             self.proxy_cache = Some(Arc::new(ProxyCache::new(directory)));
@@ -2162,7 +2443,7 @@ impl FolderApp {
                     return;
                 }
                 ui.label("此项目的预览代理保存在什么位置？");
-                ui.label("仅按需生成短片段；设置保存在项目内的 .dit-folder/config.json。");
+                ui.label("按需生成短片段；可启用闲时准备。设置保存在项目内的 .dit-folder/config.json。");
                 if let Some(directory) = self.preferences.resolved_proxy_directory(&root) {
                     ui.label(format!("当前：{}", directory.display()));
                 }
@@ -2193,6 +2474,7 @@ impl FolderApp {
     }
 
     fn toggle_playback(&mut self, item: &folder::MediaItem, context: &egui::Context) {
+        self.pause_idle_proxy();
         self.autoplay_pending = false;
         if self.is_playing {
             if let Some(playback) = &self.playback {
@@ -2237,12 +2519,15 @@ impl FolderApp {
     }
 
     fn choose_project_folder(&mut self, context: &egui::Context) {
+        self.pause_idle_proxy();
         let Some(path) = rfd::FileDialog::new()
             .set_title("选择 Folder DIT 项目文件夹")
             .pick_folder()
         else {
             return;
         };
+        self.stop_idle_proxy();
+        self.clear_buffered_ranges();
         self.project_input = path.display().to_string();
         self.project_root = Some(path);
         self.selected = None;
@@ -2272,6 +2557,8 @@ impl FolderApp {
             self.message = "请先选择项目文件夹".to_string();
             return;
         };
+        self.stop_idle_proxy();
+        self.clear_buffered_ranges();
         self.scanning = true;
         self.scan_generation = self.scan_generation.wrapping_add(1);
         let generation = self.scan_generation;
@@ -2646,6 +2933,26 @@ impl FolderApp {
                         }
                     }
                 }
+                WorkerResult::ProxyRanges(generation, source, revision, result) => {
+                    if generation == self.buffered_generation
+                        && self.buffered_request == Some((generation, revision))
+                        && !self.scanning
+                        && self.buffered_scope_matches(&source)
+                    {
+                        self.buffered_request = None;
+                        self.buffered_revision = Some(revision);
+                        match result {
+                            Ok(ranges) => {
+                                self.buffered_ranges = ranges;
+                                self.buffered_error = None;
+                            }
+                            Err(error) => {
+                                self.buffered_ranges.clear();
+                                self.buffered_error = Some(error);
+                            }
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -2765,6 +3072,7 @@ impl FolderApp {
             control.stop();
         }
         let cache = self.proxy_cache.clone();
+        self.pause_idle_proxy();
         let control = Arc::new(PlaybackControl::default());
         self.preview_control = Some(Arc::clone(&control));
         self.preview_generation = self.preview_generation.wrapping_add(1);
@@ -2790,6 +3098,7 @@ impl FolderApp {
     }
 
     fn start_playback(&mut self, path: PathBuf, has_audio: bool, context: &egui::Context) {
+        self.pause_idle_proxy();
         let Some(cache) = self.proxy_cache.clone() else {
             self.show_proxy_location = true;
             return;
@@ -2898,8 +3207,133 @@ impl FolderApp {
     }
 }
 
+fn buffered_seconds(ranges: &[(f64, f64)], duration: Option<f64>) -> f64 {
+    let limit = duration.filter(|duration| duration.is_finite() && *duration >= 0.0);
+    ranges
+        .iter()
+        .filter(|(start, end)| start.is_finite() && end.is_finite())
+        .map(|(start, end)| {
+            let end = limit.map_or(*end, |duration| end.min(duration));
+            (end - start.max(0.0)).max(0.0)
+        })
+        .sum()
+}
+
+#[cfg(test)]
+mod idle_proxy_ui_tests {
+    use super::*;
+
+    fn app_with_range_request() -> FolderApp {
+        let mut app = FolderApp::default();
+        app.items.push(folder::MediaItem {
+            relative_path: PathBuf::from("clip.mp4"),
+            absolute_path: PathBuf::from("/project/clip.mp4"),
+            media_type: folder::MediaType::Video,
+            status: folder::MediaStatus::Ready,
+            size: 100,
+            modified: Some(SystemTime::UNIX_EPOCH),
+            metadata: None,
+            probe_error: None,
+        });
+        app.selected = Some(0);
+        app.proxy_cache = Some(Arc::new(ProxyCache::new(PathBuf::from("/cache"))));
+        app.buffered_source = app.selected_proxy_source();
+        app.buffered_cache = app.proxy_cache.clone();
+        app.buffered_generation = 4;
+        app.buffered_request = Some((4, 0));
+        app
+    }
+
+    fn queue_ranges(app: &FolderApp, ranges: Vec<(f64, f64)>) {
+        app.worker_sender
+            .send(WorkerResult::ProxyRanges(
+                app.buffered_generation,
+                app.buffered_source.clone().unwrap(),
+                0,
+                Ok(ranges),
+            ))
+            .unwrap();
+    }
+
+    #[test]
+    fn completed_proxy_ranges_update_selected_video_and_clip_last_chunk() {
+        let mut app = app_with_range_request();
+        queue_ranges(&app, vec![(0.0, 2.0), (4.0, 6.0), (8.0, 9.1)]);
+        app.poll_workers(&egui::Context::default());
+        assert_eq!(app.buffered_ranges, [(0.0, 2.0), (4.0, 6.0), (8.0, 9.1)]);
+        assert_eq!(buffered_seconds(&app.buffered_ranges, Some(9.0)), 5.0);
+        assert_eq!(app.buffered_revision, Some(0));
+        assert!(app.buffered_request.is_none());
+    }
+
+    #[test]
+    fn stale_proxy_ranges_cannot_cross_selection_source_resolution_cache_or_generation() {
+        for change in 0..7 {
+            let mut app = app_with_range_request();
+            queue_ranges(&app, vec![(0.0, 2.0)]);
+            match change {
+                0 => app.selected = None,
+                1 => app.items[0].absolute_path = PathBuf::from("/project/other.mp4"),
+                2 => app.items[0].size += 1,
+                3 => app.items[0].modified = None,
+                4 => app.preview_available_width = 640.0,
+                5 => app.proxy_cache = Some(Arc::new(ProxyCache::new(PathBuf::from("/cache")))),
+                6 => app.buffered_generation += 1,
+                _ => unreachable!(),
+            }
+            app.poll_workers(&egui::Context::default());
+            assert!(
+                app.buffered_ranges.is_empty(),
+                "accepted stale range case {change}"
+            );
+            assert_eq!(app.buffered_revision, None);
+        }
+    }
+
+    #[test]
+    fn disabling_idle_render_stops_worker_and_reenabling_rebuilds_current_scope() {
+        let mut app = app_with_range_request();
+        let root = std::env::temp_dir().join(format!(
+            "folder-idle-ui-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        app.project_root = Some(root.clone());
+        // The scheduler must remain foreground-blocked: this is a lifecycle
+        // test and must not encode fixtures or inspect the user's media.
+        app.is_playing = true;
+        let context = egui::Context::default();
+        app.update_idle_proxy(&context);
+        assert!(app.idle_proxy.is_some());
+        assert_eq!(
+            app.idle_proxy.as_ref().unwrap().status(),
+            IdleProxyStatus::Waiting
+        );
+        app.set_idle_proxy_enabled(false);
+        app.update_idle_proxy(&context);
+        assert!(app.idle_proxy.is_none());
+        assert!(!ProjectConfig::load(&root).unwrap().proxy.idle_render);
+        app.preview_available_width = 640.0;
+        app.set_idle_proxy_enabled(true);
+        app.update_idle_proxy(&context);
+        assert!(app.idle_proxy.is_some());
+        assert_eq!(app.idle_proxy_scope.as_ref().unwrap().size.height, 360);
+        assert!(ProjectConfig::load(&root).unwrap().proxy.idle_render);
+        app.scanning = true;
+        app.update_idle_proxy(&context);
+        assert!(app.idle_proxy.is_none());
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
 impl Drop for FolderApp {
     fn drop(&mut self) {
+        self.stop_idle_proxy();
         self.stop_playback();
         if let Some(job) = self.export_job.take() {
             job.cancel.store(true, Ordering::Relaxed);

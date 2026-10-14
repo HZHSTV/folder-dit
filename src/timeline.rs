@@ -11,6 +11,7 @@ pub fn video_timeline(
     duration: f64,
     in_point: Option<f64>,
     out_point: Option<f64>,
+    buffered_ranges: &[(f64, f64)],
 ) -> Response {
     ui.scope(|ui| {
         let width = ui.available_width();
@@ -43,6 +44,33 @@ pub fn video_timeline(
             Pos2::new(rail.right(), rail.center().y + 4.0),
         );
         painter.rect_filled(track, 1.0, Color32::from_gray(65));
+        // Completed proxy ranges occupy the lower edge of the rail so they stay
+        // visible alongside the neutral I/O selection band and red playhead.
+        let buffered_track = Rect::from_min_max(
+            Pos2::new(track.left(), track.bottom() + 3.0),
+            Pos2::new(track.right(), track.bottom() + 5.0),
+        );
+        painter.rect_filled(buffered_track, 0.0, Color32::from_gray(45));
+        for &(start, end) in buffered_ranges {
+            if !start.is_finite() || !end.is_finite() || end <= start {
+                continue;
+            }
+            if let (Some(left), Some(right)) = (
+                position(start.clamp(0.0, duration.max(0.0))),
+                position(end.clamp(0.0, duration.max(0.0))),
+            ) {
+                if left < right {
+                    painter.rect_filled(
+                        Rect::from_min_max(
+                            Pos2::new(left, buffered_track.top()),
+                            Pos2::new(right, buffered_track.bottom()),
+                        ),
+                        0.0,
+                        Color32::from_rgb(102, 172, 191),
+                    );
+                }
+            }
+        }
         if response.has_focus() {
             painter.rect_stroke(
                 response.rect,
@@ -129,7 +157,7 @@ pub fn video_timeline(
             ));
         }
         response
-            .on_hover_text("拖动时间轴预览；暂停时 ←/→ 逐帧预览 (24 fps)；I 标记入点，O 标记出点")
+            .on_hover_text("蓝色底线表示已完成的代理缓存；拖动时间轴预览；暂停时 ←/→ 逐帧预览 (24 fps)；I 标记入点，O 标记出点")
     })
     .inner
 }

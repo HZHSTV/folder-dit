@@ -1,5 +1,6 @@
 //! Small, reusable video proxies generated only when a playback position needs them.
 
+use crate::proxy_encoder::{self, ProxyEncoder};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
@@ -17,8 +18,9 @@ pub const CHUNK_FRAMES: u64 = (CHUNK_SECONDS * PROXY_FPS) as u64;
 const PROXY_CRF: u8 = 32;
 const PROXY_MAX_RATE_KBPS: u32 = 500;
 const PROXY_BUFFER_KBITS: u32 = 1000;
-const FORMAT_VERSION: &str = "folder-dit-proxy-v3";
+const FORMAT_VERSION: &str = "folder-dit-proxy-v4-auto-h264";
 const CACHE_LIMIT: u64 = 512 * 1024 * 1024;
+const IDLE_CHUNK_RESERVE: u64 = 1024 * 1024;
 const EVICTION_AGE: Duration = Duration::from_secs(60);
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 type LockMap = HashMap<PathBuf, Weak<Mutex<()>>>;
@@ -70,6 +72,12 @@ pub struct ProxyChunk {
 #[derive(Clone, Debug)]
 pub struct ProxyCache {
     root: PathBuf,
+    revision: Arc<AtomicU64>,
+}
+
+pub(crate) enum IdleChunkResult {
+    Ready(Option<ProxyChunk>),
+    CacheFull,
 }
 
 impl Default for ProxyCache {
@@ -124,7 +132,65 @@ impl SourceIdentity {
 
 impl ProxyCache {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            revision: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// A cheap change signal; inspect ranges on a worker when this changes.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    /// Completed source-relative intervals for this exact source and resolution.
+    /// This touches the filesystem and must not run on the GUI update path.
+    pub fn completed_ranges(
+        &self,
+        source: &Path,
+        size: ProxySize,
+    ) -> Result<Vec<(f64, f64)>, String> {
+        let identity = SourceIdentity::read(source, size)?;
+        let directory = self.root.join(identity.key());
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(format!("无法读取代理缓存：{error}")),
+        };
+        let marker = identity.marker();
+        let mut intervals = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let Some(index) = chunk_index(&entry.file_name().to_string_lossy()) else {
+                continue;
+            };
+            if !entry.file_type().is_ok_and(|kind| kind.is_file())
+                || !entry.metadata().is_ok_and(|metadata| metadata.len() > 0)
+            {
+                continue;
+            }
+            if let Some(frames) = read_marker(&entry.path().with_extension("meta"), &marker)
+                .filter(|frames| *frames > 0)
+            {
+                let start = index as f64 * CHUNK_SECONDS;
+                intervals.push((start, start + frames as f64 / PROXY_FPS));
+            }
+        }
+        if SourceIdentity::read(source, size)? != identity {
+            return Err("读取缓存范围时源文件发生变化".into());
+        }
+        intervals.sort_by(|left, right| left.0.total_cmp(&right.0));
+        let mut ranges: Vec<(f64, f64)> = Vec::new();
+        for (start, end) in intervals {
+            if let Some(last) = ranges.last_mut()
+                && start <= last.1 + 1e-6
+            {
+                last.1 = last.1.max(end);
+            } else {
+                ranges.push((start, end));
+            }
+        }
+        Ok(ranges)
     }
 
     /// Return a completed chunk, or `None` when the requested interval is past EOF.
@@ -137,6 +203,32 @@ impl ProxyCache {
         cancelled: &AtomicBool,
         process: &Mutex<Option<Child>>,
     ) -> Result<Option<ProxyChunk>, String> {
+        match self.ensure_chunk_mode(source, index, size, cancelled, process, false)? {
+            IdleChunkResult::Ready(chunk) => Ok(chunk),
+            IdleChunkResult::CacheFull => Err("代理缓存空间不足".into()),
+        }
+    }
+
+    pub(crate) fn ensure_idle_chunk(
+        &self,
+        source: &Path,
+        index: u64,
+        size: ProxySize,
+        cancelled: &AtomicBool,
+        process: &Mutex<Option<Child>>,
+    ) -> Result<IdleChunkResult, String> {
+        self.ensure_chunk_mode(source, index, size, cancelled, process, true)
+    }
+
+    fn ensure_chunk_mode(
+        &self,
+        source: &Path,
+        index: u64,
+        size: ProxySize,
+        cancelled: &AtomicBool,
+        process: &Mutex<Option<Child>>,
+        idle: bool,
+    ) -> Result<IdleChunkResult, String> {
         check_cancelled(cancelled)?;
         if size.width == 0
             || size.height == 0
@@ -174,23 +266,26 @@ impl ProxyCache {
         let marker = identity.marker();
         if let Some(frames) = read_marker(&marker_path, &marker) {
             if frames == 0 {
-                return Ok(None);
+                return Ok(IdleChunkResult::Ready(None));
             }
             if fs::metadata(&path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0) {
-                return Ok(Some(ProxyChunk {
+                return Ok(IdleChunkResult::Ready(Some(ProxyChunk {
                     path,
                     start_seconds: index as f64 * CHUNK_SECONDS,
                     frame_count: frames,
                     _lease: lease,
-                }));
+                })));
             }
         }
         // A completed short chunk establishes EOF without another FFmpeg process.
         if index > 0 {
             let previous = directory.join(format!("chunk-{:020}.meta", index - 1));
             if read_marker(&previous, &marker).is_some_and(|frames| frames < CHUNK_FRAMES) {
-                return Ok(None);
+                return Ok(IdleChunkResult::Ready(None));
             }
+        }
+        if idle && !self.has_idle_capacity(IDLE_CHUNK_RESERVE)? {
+            return Ok(IdleChunkResult::CacheFull);
         }
         fs::create_dir_all(&directory).map_err(|error| format!("无法创建代理缓存：{error}"))?;
         let temporary = TemporaryOutput::new(&path);
@@ -205,6 +300,14 @@ impl ProxyCache {
         check_cancelled(cancelled)?;
         if SourceIdentity::read(source, size)? != identity {
             return Err("源文件在代理生成期间发生变化，请重试".into());
+        }
+        if idle && frames > 0 {
+            let length = fs::metadata(&temporary.path)
+                .map_err(|error| error.to_string())?
+                .len();
+            if !self.has_idle_capacity(length)? {
+                return Ok(IdleChunkResult::CacheFull);
+            }
         }
         let mut publication = PendingPublication {
             path: path.clone(),
@@ -235,17 +338,53 @@ impl ProxyCache {
         check_cancelled(cancelled)?;
         fs::rename(&marker_temporary.path, &marker_path).map_err(|error| error.to_string())?;
         publication.armed = false;
-        self.cleanup();
+        self.revision.fetch_add(1, Ordering::Release);
+        if !idle {
+            self.cleanup();
+        }
         if frames == 0 {
-            Ok(None)
+            Ok(IdleChunkResult::Ready(None))
         } else {
-            Ok(Some(ProxyChunk {
+            Ok(IdleChunkResult::Ready(Some(ProxyChunk {
                 path,
                 start_seconds: index as f64 * CHUNK_SECONDS,
                 frame_count: frames,
                 _lease: lease,
-            }))
+            })))
         }
+    }
+
+    fn has_idle_capacity(&self, reserve: u64) -> Result<bool, String> {
+        let directories = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(format!("无法检查代理缓存空间：{error}")),
+        };
+        let mut total = 0_u64;
+        for directory in directories {
+            let directory = directory.map_err(|error| error.to_string())?;
+            if !source_directory_name(&directory.file_name().to_string_lossy())
+                || !directory
+                    .file_type()
+                    .map_err(|error| error.to_string())?
+                    .is_dir()
+            {
+                continue;
+            }
+            for entry in fs::read_dir(directory.path()).map_err(|error| error.to_string())? {
+                let entry = entry.map_err(|error| error.to_string())?;
+                if chunk_index(&entry.file_name().to_string_lossy()).is_some()
+                    && entry
+                        .file_type()
+                        .map_err(|error| error.to_string())?
+                        .is_file()
+                {
+                    total = total
+                        .saturating_add(entry.metadata().map_err(|error| error.to_string())?.len());
+                }
+            }
+        }
+        Ok(total.saturating_add(reserve) <= CACHE_LIMIT)
     }
 
     fn cleanup(&self) {
@@ -309,9 +448,25 @@ impl ProxyCache {
                 let _ = fs::remove_file(path.with_extension("meta"));
                 leases.remove(&path);
                 total = total.saturating_sub(length);
+                self.revision.fetch_add(1, Ordering::Release);
             }
         }
     }
+}
+
+fn source_directory_name(name: &str) -> bool {
+    name.len() == 23
+        && name.starts_with("source-")
+        && name[7..].bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn chunk_index(name: &str) -> Option<u64> {
+    (name.len() == 29
+        && name.starts_with("chunk-")
+        && name.ends_with(".ts")
+        && name[6..26].bytes().all(|byte| byte.is_ascii_digit()))
+    .then(|| name[6..26].parse().ok())
+    .flatten()
 }
 
 fn read_marker(path: &Path, expected: &str) -> Option<u64> {
@@ -399,6 +554,63 @@ fn encode_chunk(
     process: &Mutex<Option<Child>>,
 ) -> Result<u64, String> {
     let executable = std::env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+    encode_chunk_with_executable(
+        source,
+        destination,
+        index,
+        size,
+        cancelled,
+        process,
+        &executable,
+    )
+}
+
+fn encode_chunk_with_executable(
+    source: &Path,
+    destination: &Path,
+    index: u64,
+    size: ProxySize,
+    cancelled: &AtomicBool,
+    process: &Mutex<Option<Child>>,
+    executable: &std::ffi::OsStr,
+) -> Result<u64, String> {
+    for encoder in proxy_encoder::candidates(executable, cancelled, process)? {
+        match encode_chunk_using(
+            source,
+            destination,
+            index,
+            size,
+            cancelled,
+            process,
+            executable,
+            encoder,
+        ) {
+            Ok(frames) => return Ok(frames),
+            Err(error) => {
+                // Cancellation is never a hardware failure and must not start
+                // another process. An unsuccessful hardware attempt is reaped
+                // before retrying this same chunk with the next encoder.
+                check_cancelled(cancelled)?;
+                if encoder == ProxyEncoder::Software {
+                    return Err(error);
+                }
+                proxy_encoder::mark_failed(executable, encoder);
+            }
+        }
+    }
+    Err("没有可用的代理编码器".into())
+}
+
+fn encode_chunk_using(
+    source: &Path,
+    destination: &Path,
+    index: u64,
+    size: ProxySize,
+    cancelled: &AtomicBool,
+    process: &Mutex<Option<Child>>,
+    executable: &std::ffi::OsStr,
+    encoder: ProxyEncoder,
+) -> Result<u64, String> {
     let filter = format!(
         "fps={PROXY_FPS},scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS",
         size.width, size.height, size.width, size.height
@@ -410,7 +622,8 @@ fn encode_chunk(
     if slot.is_some() {
         return Err("代理编码进程仍在运行".into());
     }
-    let mut child = Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .args([
             "-hide_banner",
             "-loglevel",
@@ -427,13 +640,14 @@ fn encode_chunk(
         .args(["-map", "0:v:0", "-an", "-sn", "-dn", "-vf"])
         .arg(filter)
         .arg("-frames:v")
-        .arg(CHUNK_FRAMES.to_string())
-        .args(["-c:v", "libx264", "-preset", "ultrafast", "-crf"])
-        .arg(PROXY_CRF.to_string())
-        .arg("-maxrate")
-        .arg(format!("{PROXY_MAX_RATE_KBPS}k"))
-        .arg("-bufsize")
-        .arg(format!("{PROXY_BUFFER_KBITS}k"))
+        .arg(CHUNK_FRAMES.to_string());
+    encoder.append_args(
+        &mut command,
+        PROXY_CRF,
+        PROXY_MAX_RATE_KBPS,
+        PROXY_BUFFER_KBITS,
+    );
+    let mut child = command
         .args(["-threads", "2", "-pix_fmt", "yuv420p", "-g"])
         .arg(PROXY_FPS.to_string())
         .args([
@@ -628,6 +842,94 @@ mod tests {
         output.stdout[..3].try_into().unwrap()
     }
 
+    #[cfg(target_os = "macos")]
+    fn failing_hardware_wrapper(fixture: &Fixture, wait: bool) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let wrapper = fixture.0.join("ffmpeg-wrapper");
+        let log = fixture.0.join("encoder-attempts");
+        let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
+        let body = format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = -encoders ]; then\n    echo ' V..... h264_videotoolbox hardware'\n    exit 0\n  fi\n  if [ \"$arg\" = h264_videotoolbox ]; then\n    echo hardware >> {}\n    {}\n    exit 1\n  fi\n  if [ \"$arg\" = libx264 ]; then\n    echo software >> {}\n  fi\ndone\nexec {} \"$@\"\n",
+            quote(&log.to_string_lossy()),
+            if wait {
+                "exec sleep 20"
+            } else {
+                "echo 'hardware unavailable' >&2"
+            },
+            quote(&log.to_string_lossy()),
+            quote(&ffmpeg().to_string_lossy()),
+        );
+        fs::write(&wrapper, body).unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+        wrapper
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unavailable_hardware_falls_back_and_is_not_retried_for_every_chunk() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let executable = failing_hardware_wrapper(&fixture, false);
+        let process = Mutex::new(None);
+        for index in 0..2 {
+            let output = fixture.0.join(format!("fallback-{index}.ts"));
+            let frames = encode_chunk_with_executable(
+                &fixture.source(),
+                &output,
+                index,
+                size(),
+                &AtomicBool::new(false),
+                &process,
+                executable.as_os_str(),
+            )
+            .unwrap();
+            assert_eq!(frames, CHUNK_FRAMES);
+            assert!(fs::metadata(output).unwrap().len() > 0);
+            assert!(process.lock().unwrap().is_none());
+        }
+        assert_eq!(
+            fs::read_to_string(fixture.0.join("encoder-attempts")).unwrap(),
+            "hardware\nsoftware\nsoftware\n"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cancelling_hardware_does_not_start_software_fallback() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let executable = failing_hardware_wrapper(&fixture, true);
+        let source = fixture.source();
+        let destination = fixture.0.join("cancelled.ts");
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let process = Arc::new(Mutex::new(None));
+        let job_cancelled = Arc::clone(&cancelled);
+        let job_process = Arc::clone(&process);
+        let worker = thread::spawn(move || {
+            encode_chunk_with_executable(
+                &source,
+                &destination,
+                0,
+                size(),
+                &job_cancelled,
+                &job_process,
+                executable.as_os_str(),
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let log = fixture.0.join("encoder-attempts");
+        while !log.exists() {
+            assert!(Instant::now() < deadline, "hardware attempt never started");
+            thread::sleep(Duration::from_millis(5));
+        }
+        cancelled.store(true, Ordering::Release);
+        assert!(worker.join().unwrap().unwrap_err().contains("取消"));
+        assert!(process.lock().unwrap().is_none());
+        assert_eq!(fs::read_to_string(log).unwrap(), "hardware\n");
+    }
+
     #[test]
     fn cold_and_warm_chunks_reuse_completed_output() {
         let Some(fixture) = Fixture::new() else {
@@ -775,6 +1077,110 @@ mod tests {
     }
 
     #[test]
+    fn completed_ranges_use_current_identity_and_only_published_chunks() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let cache = fixture.cache();
+        let clone = cache.clone();
+        let cancelled = AtomicBool::new(false);
+        let process = Mutex::new(None);
+        assert!(
+            cache
+                .completed_ranges(&fixture.source(), size())
+                .unwrap()
+                .is_empty()
+        );
+        let first = cache
+            .ensure_chunk(&fixture.source(), 0, size(), &cancelled, &process)
+            .unwrap()
+            .unwrap();
+        assert_eq!(clone.revision(), 1);
+        cache
+            .ensure_chunk(&fixture.source(), 0, size(), &cancelled, &process)
+            .unwrap();
+        assert_eq!(clone.revision(), 1, "a cache hit is not a publication");
+        cache
+            .ensure_chunk(&fixture.source(), 1, size(), &cancelled, &process)
+            .unwrap();
+        cache
+            .ensure_chunk(&fixture.source(), 4, size(), &cancelled, &process)
+            .unwrap();
+        let incomplete = first.path.with_file_name("chunk-00000000000000000002.ts");
+        fs::write(&incomplete, b"unfinished transport stream").unwrap();
+        fs::write(incomplete.with_extension("meta"), b"wrong identity\n48\n").unwrap();
+        fs::write(
+            first
+                .path
+                .with_file_name("chunk-00000000000000000003.partial"),
+            b"partial",
+        )
+        .unwrap();
+        assert_eq!(
+            cache.completed_ranges(&fixture.source(), size()).unwrap(),
+            vec![(0.0, 4.0), (8.0, 9.5)]
+        );
+        assert_eq!(clone.revision(), 3);
+        File::options()
+            .write(true)
+            .open(fixture.source())
+            .unwrap()
+            .set_times(
+                fs::FileTimes::new().set_modified(SystemTime::now() + Duration::from_secs(3)),
+            )
+            .unwrap();
+        assert!(
+            cache
+                .completed_ranges(&fixture.source(), size())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn idle_budget_reuses_existing_chunks_but_never_encodes_or_evicts_when_full() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let cache = fixture.cache();
+        let cancelled = AtomicBool::new(false);
+        let process = Mutex::new(None);
+        let first = cache
+            .ensure_chunk(&fixture.source(), 0, size(), &cancelled, &process)
+            .unwrap()
+            .unwrap();
+        let directory = fixture.0.join("cache/source-0123456789abcdef");
+        fs::create_dir_all(&directory).unwrap();
+        let filler = directory.join("chunk-00000000000000000000.ts");
+        let file = File::create(&filler).unwrap();
+        file.set_len(CACHE_LIMIT - IDLE_CHUNK_RESERVE + 1).unwrap();
+        file.set_times(
+            fs::FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(120)),
+        )
+        .unwrap();
+        let revision = cache.revision();
+        assert!(matches!(
+            cache
+                .ensure_idle_chunk(&fixture.source(), 0, size(), &cancelled, &process)
+                .unwrap(),
+            IdleChunkResult::Ready(Some(_))
+        ));
+        assert!(matches!(
+            cache
+                .ensure_idle_chunk(&fixture.source(), 1, size(), &cancelled, &process)
+                .unwrap(),
+            IdleChunkResult::CacheFull
+        ));
+        assert_eq!(cache.revision(), revision);
+        assert!(first.path.exists() && filler.exists());
+        assert!(process.lock().unwrap().is_none());
+        assert_eq!(
+            cache.completed_ranges(&fixture.source(), size()).unwrap(),
+            vec![(0.0, 2.0)]
+        );
+    }
+
+    #[test]
     fn eviction_preserves_active_chunks_and_unrelated_files() {
         let root = std::env::temp_dir().join(format!(
             "folder-proxy-eviction-{}-{}",
@@ -799,10 +1205,12 @@ mod tests {
         let cache = ProxyCache::new(fixture.0.clone());
         cache.cleanup();
         assert!(path.exists());
+        assert_eq!(cache.revision(), 0);
         drop(lease);
         cache.cleanup();
         assert!(!path.exists());
         assert!(!path.with_extension("meta").exists());
+        assert_eq!(cache.revision(), 1);
         assert_eq!(fs::read_to_string(unrelated).unwrap(), "unrelated");
     }
 }
