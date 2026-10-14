@@ -39,7 +39,9 @@ SQLite is linked through `libsqlite3-sys` with its `bundled` feature, so a separ
 
 [Desktop CI](.github/workflows/desktop.yml) runs on pushes, pull requests, and manual dispatches. It uses Rust 1.91.0 on native macOS 15 ARM64 and Windows Server 2025 x86_64 runners, checks formatting on macOS, and runs locked tests and release builds on both. Each job installs and checks `ffmpeg`, `ffprobe`, and `ffplay`; missing media tools fail the job.
 
-After a successful GitHub Actions run, download `folder-dit-macos-arm64` or `folder-dit-windows-x86_64` from its artifacts. The ZIP contains a macOS `.app` or Windows `.exe` and runtime instructions. FFmpeg remains an external prerequisite. These are unsigned test packages; the macOS app is not notarized. The workflow does not publish releases or deploy the app. Hosted results depend on the actual run; adding the workflow alone does not establish cross-platform validation.
+After a successful GitHub Actions run, download `folder-dit-macos-arm64` or `folder-dit-windows-x86_64` from its artifacts. The ZIP contains a macOS `.app` or Windows `.exe` and runtime instructions; the artifact also includes a separate SHA-256 checksum. FFmpeg remains an external prerequisite. Normal push/PR builds and manual runs with the default `sign_macos=false` produce unsigned test packages; the macOS app is not notarized.
+
+An owner can request Developer ID signing and Apple notarization by manually running **Desktop builds** from `main` with `sign_macos=true`, after configuring the seven repository secrets listed in the signing step of [desktop.yml](.github/workflows/desktop.yml). Signing is restricted to manual runs on `refs/heads/main`. A successful signed run provides the `folder-dit-macos-arm64-signed-notarized` artifact containing `folder-dit-macos-arm64-signed-notarized.zip` and its checksum. Windows stays unsigned. No path publishes a GitHub release or deploys the app. Real credentials have not yet been used to validate notarization; use the actual run and downloaded app verification as evidence of success.
 
 ## Use the desktop app
 

@@ -19,13 +19,21 @@ def main():
     parser.add_argument("--arch", choices=("arm64", "x86_64"), required=True)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--sign-macos", action="store_true",
+        help="Developer ID sign, notarize and staple the macOS app before packaging",
+    )
     args = parser.parse_args()
+    if args.sign_macos and args.platform != "macos":
+        parser.error("--sign-macos is only valid with --platform macos")
     binary = args.binary.resolve(strict=True)
     if not binary.is_file():
         raise RuntimeError("The release executable is not a file")
     manifest = Path("Cargo.toml").read_text(encoding="utf-8")
     version = re.search(r'^version\s*=\s*"([^"]+)"', manifest, re.MULTILINE).group(1)
     name = "folder-dit-" + args.platform + "-" + args.arch
+    if args.sign_macos:
+        name += "-signed-notarized"
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     archive = output / (name + ".zip")
@@ -41,10 +49,11 @@ def main():
             shutil.copy2(binary, executables / "folder")
             (executables / "folder").chmod(0o755)
             launcher = executables / "launch"
-            launcher.write_text(
-                '#!/bin/sh\nexport PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"\n'
-                'exec "$(dirname "$0")/folder" "$@"\n', encoding="utf-8"
-            )
+            subprocess.run([
+                "xcrun", "--sdk", "macosx", "clang", "-arch", args.arch,
+                "-O2", "-Wall", "-Wextra", "-Werror",
+                str(Path(__file__).with_name("launch_macos.c")), "-o", str(launcher),
+            ], check=True)
             launcher.chmod(0o755)
             with (contents / "Info.plist").open("wb") as plist:
                 plistlib.dump({
@@ -57,12 +66,17 @@ def main():
                     "CFBundleVersion": version,
                     "NSHighResolutionCapable": True,
                 }, plist)
-            platform_notes = (
-                "Built and tested on macOS 15 (Apple Silicon / arm64).\n"
-                "Install media tools with Homebrew: brew install ffmpeg\n"
-                "Open Folder DIT.app. Its launcher also searches the usual Homebrew paths.\n"
+            signing_notes = (
+                "This app is Developer ID signed, notarized by Apple, and stapled.\n"
+                if args.sign_macos else
                 "This test app is not Developer ID signed or notarized. macOS may block\n"
                 "opening it until you allow this trusted build in Privacy & Security.\n"
+            )
+            platform_notes = (
+                "Built for macOS (" + args.arch + ").\n"
+                "Install media tools with Homebrew: brew install ffmpeg\n"
+                "Open Folder DIT.app. Its launcher also searches the usual Homebrew paths.\n"
+                + signing_notes +
                 "CLI: 'Folder DIT.app/Contents/MacOS/launch' help\n"
             )
         else:
@@ -89,6 +103,9 @@ def main():
         for readme in ("README.md", "README.zh-CN.md"):
             shutil.copy2(readme, package / readme)
         if args.platform == "macos":
+            if args.sign_macos:
+                from sign_macos import sign_and_notarize
+                sign_and_notarize(contents.parent)
             # Preserve executable permissions and macOS bundle metadata in the ZIP.
             subprocess.run([
                 "ditto", "-c", "-k", "--sequesterRsrc", "--keepParent",

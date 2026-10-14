@@ -30,7 +30,8 @@
 - `ffmpeg`、`ffprobe` 和 `ffplay` 是运行时工具，不是 Cargo 依赖。可通过 `FOLDER_FFMPEG`、`FOLDER_FFPROBE` 和 `FOLDER_FFPLAY` 覆盖可执行文件路径。
 - 如果媒体测试因 FFmpeg 无法启动而跳过工作，不能据此证明该环境中的播放功能正常。解释测试结果时应说明这一限制。修改桌面流程后，应在运行中的应用里验证可见行为。
 - 仅修改文档时，应对照源码核实命令和行为；不必仅为文字修改重新构建整个项目。
-- `.github/workflows/desktop.yml` 使用 Rust 1.91.0 在 macOS 15 ARM64 和 Windows Server 2025 x86_64 运行锁定依赖的测试和 release 构建，并在 macOS 检查格式。必须保留 FFmpeg/ffprobe/ffplay 安装及前置检查，避免托管环境中的媒体测试因缺少工具而静默跳过。产物为未签名测试包，FFmpeg 需单独安装，不发布 release 或部署应用。没有实际运行结果时，不得宣称托管任务通过。
+- `.github/workflows/desktop.yml` 使用 Rust 1.91.0 在 macOS 15 ARM64 和 Windows Server 2025 x86_64 运行锁定依赖的测试和 release 构建，并在 macOS 检查格式。必须保留 FFmpeg/ffprobe/ffplay 安装及前置检查，避免托管环境中的媒体测试因缺少工具而静默跳过。普通构建不签名。可选的 macOS Developer ID 签名/公证必须同时满足 `workflow_dispatch`、`sign_macos=true`（默认 false）及准确的 `refs/heads/main`；保留这三项限制。Windows 仍不签名，FFmpeg 仍需单独安装，所有路径均不发布 release 或部署应用。没有实际运行结果时，不得宣称托管任务或真实公证通过。
+- 签名凭据必须使用仅注入所需步骤的仓库 Secrets：`MACOS_SIGNING_CERTIFICATE_BASE64`、`MACOS_SIGNING_CERTIFICATE_PASSWORD`、`MACOS_SIGNING_IDENTITY`、`APPLE_TEAM_ID`、`APPLE_API_KEY_BASE64`、`APPLE_API_KEY_ID`、`APPLE_API_ISSUER_ID`。保留临时随机密码钥匙串及清理、嵌套代码和应用的 Hardened Runtime/时间戳签名、公证接受状态、票据装订和验证，然后才生成最终签名 ZIP 及校验文件。私钥材料不得出现在聊天、日志、源码、缓存或产物中。保存凭据和真实触发签名工作流须取得所有者明确授权；仅添加或本地测试脚本不构成这些操作的授权。
 
 ## 工作约定
 

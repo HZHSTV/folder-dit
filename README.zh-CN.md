@@ -39,7 +39,9 @@ SQLite 通过 `libsqlite3-sys` 的 `bundled` 功能链接，无需单独安装 S
 
 [Desktop CI](.github/workflows/desktop.yml) 在推送、拉取请求及手动触发时运行。它在原生 macOS 15 ARM64 和 Windows Server 2025 x86_64 runner 上使用 Rust 1.91.0，在 macOS 检查格式，在两个平台运行锁定依赖的测试和 release 构建。每个任务都安装并检查 `ffmpeg`、`ffprobe` 和 `ffplay`；缺少媒体工具时任务失败。
 
-GitHub Actions 运行成功后，可从产物中下载 `folder-dit-macos-arm64` 或 `folder-dit-windows-x86_64`。ZIP 包包含 macOS `.app` 或 Windows `.exe` 及运行说明。FFmpeg 仍需单独安装。这些是未签名测试包，macOS 应用未经公证。工作流不会发布 release 或部署应用。跨平台结果应以实际运行记录为准；仅添加工作流并不代表已经通过验证。
+GitHub Actions 运行成功后，可从产物中下载 `folder-dit-macos-arm64` 或 `folder-dit-windows-x86_64`。ZIP 包包含 macOS `.app` 或 Windows `.exe` 及运行说明，产物还附有独立的 SHA-256 校验文件。FFmpeg 仍需单独安装。普通推送/PR 构建，以及保持默认 `sign_macos=false` 的手动运行，均生成未签名测试包；其中 macOS 应用未经公证。
+
+所有者配置 [desktop.yml](.github/workflows/desktop.yml) 签名步骤列出的七个仓库 Secrets 后，可从 `main` 手动运行 **Desktop builds** 并设置 `sign_macos=true`，使用 Developer ID 签名和 Apple 公证。签名仅允许在 `refs/heads/main` 上手动触发。签名运行成功后，`folder-dit-macos-arm64-signed-notarized` 产物包含 `folder-dit-macos-arm64-signed-notarized.zip` 及校验文件。Windows 仍不签名。所有路径均不会发布 GitHub release 或部署应用。目前尚未使用真实凭据验证公证流程；是否成功应以实际运行记录及下载后的应用验证为准。
 
 ## 使用桌面应用
 

@@ -4,6 +4,12 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      sign_macos:
+        description: Sign and notarize the macOS app (main only; requires signing secrets)
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -40,6 +46,12 @@ jobs:
             python: python
             binary: target/release/folder.exe
     steps:
+      - name: Require main for requested signing
+        if: github.event_name == 'workflow_dispatch' && inputs.sign_macos && github.ref != 'refs/heads/main'
+        run: |
+          echo "Signing is only available for manual builds from refs/heads/main."
+          exit 1
+
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,19 +110,43 @@ jobs:
       - name: Run all tests
         run: cargo test --locked
 
+      - name: Test packaging and signing safeguards
+        run: ${{ matrix.python }} -m unittest discover -s scripts/ci -p 'test_*.py' -v
+
       - name: Build release executable
         run: cargo build --release --locked
 
       - name: Package test build
+        if: runner.os != 'macOS' || github.event_name != 'workflow_dispatch' || !inputs.sign_macos
         run: >-
           ${{ matrix.python }} scripts/ci/package.py
           --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
           --binary "${{ matrix.binary }}" --output "$RUNNER_TEMP/artifacts"
 
+      - name: Sign, notarize and package macOS app
+        if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch' && inputs.sign_macos && github.ref == 'refs/heads/main'
+        timeout-minutes: 40
+        env:
+          SIGN_MACOS: 'true'
+          MACOS_SIGNING_CERTIFICATE_BASE64: ${{ secrets.MACOS_SIGNING_CERTIFICATE_BASE64 }}
+          MACOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_SIGNING_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: >-
+          python3 scripts/ci/package.py --platform macos --arch arm64 --sign-macos
+          --binary "${{ matrix.binary }}" --output "$RUNNER_TEMP/artifacts"
+
+      - name: Remove temporary signing credentials
+        if: always() && runner.os == 'macOS' && github.event_name == 'workflow_dispatch' && inputs.sign_macos && github.ref == 'refs/heads/main'
+        run: python3 scripts/ci/sign_macos.py --cleanup
+
       - name: Upload downloadable test build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: folder-dit-${{ matrix.platform }}-${{ matrix.arch }}
+          name: folder-dit-${{ matrix.platform }}-${{ matrix.arch }}${{ runner.os == 'macOS' && github.event_name == 'workflow_dispatch' && inputs.sign_macos && '-signed-notarized' || '' }}
           path: ${{ runner.temp }}/artifacts/*
           if-no-files-found: error
           retention-days: 14
