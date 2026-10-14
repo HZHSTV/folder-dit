@@ -55,9 +55,9 @@ Video thumbnails, including tree leaves, show a duration badge in the bottom-rig
 
 ### Video preview proxies
 
-Playback uses reusable H.264 `.ts` proxy chunks of up to four seconds at 24 fps. The app generates the chunk needed for the current position and prepares at most one chunk ahead. It does not transcode the entire collection when a project opens. The first visit to an uncached position may wait for FFmpeg; later visits reuse the completed chunk.
+Playback uses reusable H.264 `.ts` proxy chunks of up to two seconds at 24 fps. Selecting a video immediately starts preparing its current chunk in the background, even with autoplay off. Pressing Play reuses that preparation instead of restarting it. During playback, the app prepares at most one chunk ahead; it does not transcode the entire collection when a project opens. An uncached position can still require FFmpeg processing, but preparation begins before you press Play and later visits reuse the completed chunk.
 
-Pausing defers further work, and stopping, seeking, or switching files cancels obsolete playback work. Proxies contain video only; audio is played from the original file with `ffplay`. Proxy resolution follows the preview size. Changes to the source path, file size, modification time, or proxy resolution prevent reuse of an incompatible cached chunk.
+Paused previews prepare only the current chunk; pausing playback defers further lookahead. Stopping, seeking, switching files, or changing preview resolution cancels obsolete work. Proxies contain video only; audio is played from the original file with `ffplay`. Proxy resolution follows the preview size. Changes to the source path, file size, modification time, or proxy resolution prevent reuse of an incompatible cached chunk.
 
 Proxy generation and playback are local; the app does not upload proxies to a cloud service. Each chosen cache root has a best-effort 512 MiB limit. Cleanup removes older unused completed chunks, protecting active and recently generated chunks, so disk usage can temporarily exceed that limit.
 
