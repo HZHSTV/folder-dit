@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 
 pub const CHUNK_SECONDS: f64 = 4.0;
 pub const PROXY_FPS: f64 = 24.0;
-const CHUNK_FRAMES: u64 = 96;
+pub const CHUNK_FRAMES: u64 = (CHUNK_SECONDS * PROXY_FPS) as u64;
 const FORMAT_VERSION: &str = "folder-dit-proxy-v1-h264-crf28-24fps";
 const CACHE_LIMIT: u64 = 512 * 1024 * 1024;
 const EVICTION_AGE: Duration = Duration::from_secs(60);
@@ -391,7 +391,7 @@ fn encode_chunk(
 ) -> Result<u64, String> {
     let executable = std::env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
     let filter = format!(
-        "fps=24,scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS",
+        "fps={PROXY_FPS},scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS",
         size.width, size.height, size.width, size.height
     );
     // Holding the slot lock while checking cancellation and installing the child
@@ -413,11 +413,13 @@ fn encode_chunk(
         .arg(format!("{:.6}", index as f64 * CHUNK_SECONDS))
         .args(["-threads", "2", "-i"])
         .arg(source)
-        .args(["-t", "4", "-map", "0:v:0", "-an", "-sn", "-dn", "-vf"])
+        .arg("-t")
+        .arg(CHUNK_SECONDS.to_string())
+        .args(["-map", "0:v:0", "-an", "-sn", "-dn", "-vf"])
         .arg(filter)
+        .arg("-frames:v")
+        .arg(CHUNK_FRAMES.to_string())
         .args([
-            "-frames:v",
-            "96",
             "-c:v",
             "libx264",
             "-preset",
@@ -429,7 +431,9 @@ fn encode_chunk(
             "-pix_fmt",
             "yuv420p",
             "-g",
-            "24",
+        ])
+        .arg(PROXY_FPS.to_string())
+        .args([
             "-bf",
             "0",
             "-muxdelay",
