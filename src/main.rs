@@ -101,6 +101,7 @@ struct FolderApp {
     loaded_preview_seconds: Option<f64>,
     playback: Option<PlaybackState>,
     preview_control: Option<Arc<PlaybackControl>>,
+    preview_proxy_size: Option<ProxySize>,
     preferences: ProjectConfig,
     autoplay_pending: bool,
     proxy_cache: Option<Arc<ProxyCache>>,
@@ -251,6 +252,7 @@ impl Default for FolderApp {
             loaded_preview_seconds: None,
             playback: None,
             preview_control: None,
+            preview_proxy_size: None,
             preferences: ProjectConfig::default(),
             autoplay_pending: false,
             proxy_cache: None,
@@ -1376,7 +1378,7 @@ impl eframe::App for FolderApp {
                                         if self.proxy_cache.is_none() {
                                             "请先选择代理缓存位置"
                                         } else {
-                                            "正在加载预览…"
+                                            "正在准备预览代理…"
                                         }
                                     }
                                 } else {
@@ -2282,6 +2284,7 @@ impl FolderApp {
                                         image,
                                         egui::TextureOptions::LINEAR,
                                     ));
+                                    self.playback_texture = None;
                                     self.preview_error = None;
                                 }
                                 Err(error) => self.preview_error = Some(error),
@@ -2304,6 +2307,7 @@ impl FolderApp {
             self.stop_playback();
             self.preview_path = None;
             self.preview_texture = None;
+            self.preview_proxy_size = None;
             return;
         };
         let path = item.absolute_path.clone();
@@ -2322,6 +2326,8 @@ impl FolderApp {
             self.preview_error = None;
             self.preview_seconds = 0.0;
             self.loaded_preview_seconds = None;
+            self.preview_proxy_size = None;
+            self.preview_change_at = None;
             self.selected_at = Some(Instant::now());
             self.autoplay_pending =
                 item.media_type == folder::MediaType::Video && self.preferences.autoplay;
@@ -2331,14 +2337,19 @@ impl FolderApp {
         {
             return;
         }
-        // Avoid starting encoders for selections the user only passes through.
-        if item.media_type == folder::MediaType::Video
-            && self
-                .selected_at
-                .is_some_and(|at| at.elapsed() < Duration::from_millis(200))
-        {
-            context.request_repaint_after(Duration::from_millis(200));
-            return;
+        let proxy_size = ProxySize::for_preview_width(self.preview_available_width);
+        if item.media_type == folder::MediaType::Video {
+            if self
+                .preview_proxy_size
+                .is_some_and(|previous| previous != proxy_size)
+            {
+                let resume_playback = self.is_playing;
+                self.stop_playback();
+                self.loaded_preview_seconds = None;
+                self.preview_error = None;
+                self.autoplay_pending |= resume_playback;
+            }
+            self.preview_proxy_size = Some(proxy_size);
         }
         if self.autoplay_pending && item.media_type == folder::MediaType::Video {
             self.autoplay_pending = false;
@@ -2398,7 +2409,6 @@ impl FolderApp {
             control.stop();
         }
         let cache = self.proxy_cache.clone();
-        let proxy_size = ProxySize::for_preview_width(self.preview_available_width);
         let control = Arc::new(PlaybackControl::default());
         self.preview_control = Some(Arc::clone(&control));
         self.preview_generation = self.preview_generation.wrapping_add(1);
@@ -2428,14 +2438,30 @@ impl FolderApp {
             self.show_proxy_location = true;
             return;
         };
-        self.stop_playback();
-        self.preview_request = None;
+        let proxy_size = ProxySize::for_preview_width(self.preview_available_width);
+        let position = (self.preview_seconds * 1000.0) as u64;
+        let keep_preparation = self.preview_request.as_ref() == Some(&(path.clone(), position))
+            && self.preview_proxy_size == Some(proxy_size)
+            && self
+                .preview_control
+                .as_ref()
+                .is_some_and(|control| !control.stop.load(Ordering::Relaxed));
+        if keep_preparation {
+            // The playback worker waits on the cache's chunk lock and reuses
+            // this encode. Preserve its control and generation until completion
+            // so later stop/seek/selection changes can still cancel it.
+            if let Some(playback) = self.playback.take() {
+                playback.control.stop();
+            }
+        } else {
+            self.stop_playback();
+        }
+        self.preview_proxy_size = Some(proxy_size);
         self.preview_error = None;
         let control = Arc::new(PlaybackControl::default());
         let thread_control = Arc::clone(&control);
         let (sender, receiver) = mpsc::sync_channel(2);
         let offset_seconds = self.preview_seconds;
-        let proxy_size = ProxySize::for_preview_width(self.preview_available_width);
         let worker_path = path.clone();
         let worker_context = context.clone();
         thread::spawn(move || {
@@ -3332,6 +3358,25 @@ mod playback_tests {
                 worker: Some(worker),
             }
         }
+
+        fn paused_app(&self) -> FolderApp {
+            let mut app = FolderApp::default();
+            app.preferences.autoplay = false;
+            app.proxy_cache = Some(Arc::clone(&self.cache));
+            app.preview_available_width = 640.0;
+            app.items.push(folder::MediaItem {
+                relative_path: PathBuf::from("source.mp4"),
+                absolute_path: self.source.clone(),
+                media_type: folder::MediaType::Video,
+                status: folder::MediaStatus::Ready,
+                size: std::fs::metadata(&self.source).unwrap().len(),
+                modified: None,
+                metadata: None,
+                probe_error: None,
+            });
+            app.selected = Some(0);
+            app
+        }
     }
 
     impl Drop for Fixture {
@@ -3385,13 +3430,233 @@ mod playback_tests {
         }
     }
 
+    fn wait_for_still(app: &mut FolderApp, context: &egui::Context) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.preview_request.is_some() {
+            app.poll_workers(context);
+            assert!(Instant::now() < deadline, "still preview did not finish");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.preview_error.is_none(), "{:?}", app.preview_error);
+        assert!(app.preview_texture.is_some());
+    }
+
+    fn app_playback_frame(app: &FolderApp) -> PlaybackFrame {
+        let playback = app.playback.as_ref().expect("playback did not start");
+        loop {
+            match playback.receiver.recv_timeout(Duration::from_secs(10)) {
+                Ok(PlaybackEvent::Frame(frame)) => return frame,
+                Ok(PlaybackEvent::Warning(message)) => eprintln!("{message}"),
+                Ok(PlaybackEvent::Error(error)) => panic!("{error}"),
+                Err(error) => panic!("playback did not produce a frame: {error}"),
+            }
+        }
+    }
+
+    #[test]
+    fn selection_prepares_only_current_chunk_immediately_and_resizing_refreshes_it() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let context = egui::Context::default();
+        let mut app = fixture.paused_app();
+        // A previous selection's seek debounce must not delay this selection.
+        app.preview_change_at = Some(Instant::now());
+        app.update_preview(&context);
+        assert_eq!(app.preview_request, Some((fixture.source.clone(), 0)));
+        assert!(!app.is_playing && app.playback.is_none());
+        assert!(
+            app.pending_probes.is_empty(),
+            "metadata still has its own debounce"
+        );
+        wait_for_still(&mut app, &context);
+        assert_eq!(app.preview_texture.as_ref().unwrap().size(), [640, 360]);
+        let directories = std::fs::read_dir(fixture.directory.join("cache"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        assert_eq!(directories.len(), 1);
+        let chunks = std::fs::read_dir(&directories[0])
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "ts"))
+            .collect::<Vec<_>>();
+        assert_eq!(chunks.len(), 1, "paused selection must not prefetch ahead");
+        assert_eq!(
+            chunks[0].file_name().unwrap(),
+            "chunk-00000000000000000000.ts"
+        );
+        let modified = std::fs::metadata(&chunks[0]).unwrap().modified().unwrap();
+
+        // A loaded still at the same timestamp must refresh when its size changes,
+        // without starting playback for a paused selection.
+        app.preview_available_width = 800.0;
+        app.update_preview(&context);
+        assert!(app.preview_request.is_some());
+        assert!(!app.is_playing && app.playback.is_none());
+        wait_for_still(&mut app, &context);
+        assert_eq!(app.preview_texture.as_ref().unwrap().size(), [854, 480]);
+
+        // Returning to the original size reuses the already completed chunk.
+        app.preview_available_width = 640.0;
+        app.update_preview(&context);
+        wait_for_still(&mut app, &context);
+        assert_eq!(
+            std::fs::metadata(&chunks[0]).unwrap().modified().unwrap(),
+            modified
+        );
+    }
+
+    #[test]
+    fn play_preserves_matching_preparation_and_stop_still_cancels_both_workers() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let context = egui::Context::default();
+        let mut app = fixture.paused_app();
+        app.update_preview(&context);
+        let preparation = Arc::clone(app.preview_control.as_ref().unwrap());
+        let generation = app.preview_generation;
+        let item = app.items[0].clone();
+        app.toggle_playback(&item, &context);
+        assert!(Arc::ptr_eq(
+            app.preview_control.as_ref().unwrap(),
+            &preparation
+        ));
+        assert!(!preparation.stop.load(Ordering::Relaxed));
+        assert_eq!(app.preview_generation, generation);
+        assert_eq!(app.preview_request, Some((fixture.source.clone(), 0)));
+        let frame = app_playback_frame(&app);
+        assert_eq!(frame.seconds, 0.0);
+        assert_eq!(frame.size, ProxySize::for_preview_width(640.0));
+        let playback = Arc::clone(&app.playback.as_ref().unwrap().control);
+        app.stop_playback();
+        assert!(preparation.stop.load(Ordering::Relaxed));
+        assert!(playback.stop.load(Ordering::Relaxed));
+        assert_ne!(app.preview_generation, generation);
+        app.poll_workers(&context);
+        assert!(
+            app.preview_texture.is_none(),
+            "stale preparation result was accepted"
+        );
+    }
+
+    #[test]
+    fn seek_selection_and_resolution_changes_cancel_obsolete_preparation() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let context = egui::Context::default();
+        let mut app = fixture.paused_app();
+        app.update_preview(&context);
+        let initial = Arc::clone(app.preview_control.as_ref().unwrap());
+        app.preview_seconds = 2.1;
+        app.update_preview(&context);
+        assert!(initial.stop.load(Ordering::Relaxed));
+        assert_eq!(app.preview_request, Some((fixture.source.clone(), 2100)));
+
+        let seek = Arc::clone(app.preview_control.as_ref().unwrap());
+        app.preview_available_width = 800.0;
+        app.update_preview(&context);
+        assert!(seek.stop.load(Ordering::Relaxed));
+        assert_eq!(
+            app.preview_proxy_size,
+            Some(ProxySize::for_preview_width(800.0))
+        );
+        assert!(!app.is_playing);
+
+        let resized = Arc::clone(app.preview_control.as_ref().unwrap());
+        let second_path = fixture.directory.join("second.mp4");
+        std::fs::copy(&fixture.source, &second_path).unwrap();
+        let mut second = app.items[0].clone();
+        second.absolute_path = second_path.clone();
+        second.relative_path = PathBuf::from("second.mp4");
+        app.items.push(second);
+        app.selected = Some(1);
+        app.update_preview(&context);
+        assert!(resized.stop.load(Ordering::Relaxed));
+        assert_eq!(app.preview_request, Some((second_path, 0)));
+        wait_for_still(&mut app, &context);
+        assert_eq!(app.preview_seconds, 0.0);
+        assert!(!app.is_playing);
+    }
+
+    #[test]
+    fn play_rejects_wrong_size_preparation_and_resize_preserves_play_intent() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let context = egui::Context::default();
+        let mut app = fixture.paused_app();
+        app.update_preview(&context);
+        let preparation = Arc::clone(app.preview_control.as_ref().unwrap());
+        app.preview_available_width = 800.0;
+        let item = app.items[0].clone();
+        app.toggle_playback(&item, &context);
+        assert!(preparation.stop.load(Ordering::Relaxed));
+        assert_eq!(
+            app_playback_frame(&app).size,
+            ProxySize::for_preview_width(800.0)
+        );
+
+        let playback = Arc::clone(&app.playback.as_ref().unwrap().control);
+        app.preview_seconds = 0.5;
+        app.preview_available_width = 640.0;
+        app.update_preview(&context);
+        assert!(playback.stop.load(Ordering::Relaxed));
+        assert!(app.is_playing);
+        let frame = app_playback_frame(&app);
+        assert_eq!(frame.size, ProxySize::for_preview_width(640.0));
+        assert_eq!(frame.seconds, 0.5);
+        app.stop_playback();
+    }
+
+    #[test]
+    fn paused_playback_resize_replaces_visible_frame_when_still_is_ready() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let context = egui::Context::default();
+        let mut app = fixture.paused_app();
+        app.update_preview(&context);
+        let item = app.items[0].clone();
+        app.toggle_playback(&item, &context);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.playback_texture.is_none() {
+            app.poll_playback(&context);
+            assert!(
+                Instant::now() < deadline,
+                "playback texture was not displayed"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.playback_texture.as_ref().unwrap().size(), [640, 360]);
+        app.toggle_playback(&item, &context);
+        assert!(!app.is_playing);
+
+        app.preview_available_width = 800.0;
+        app.update_preview(&context);
+        assert!(
+            app.playback_texture.is_some(),
+            "retain the old frame while loading"
+        );
+        wait_for_still(&mut app, &context);
+        assert!(!app.is_playing && app.playback.is_none());
+        assert!(app.playback_texture.is_none());
+        let visible = app
+            .playback_texture
+            .as_ref()
+            .or(app.preview_texture.as_ref());
+        assert_eq!(visible.unwrap().size(), [854, 480]);
+    }
+
     #[test]
     fn playback_crosses_proxy_chunk_boundary_in_source_time() {
         let Some(fixture) = Fixture::new() else {
             return;
         };
-        let mut playback = fixture.playback(3.9);
-        for index in 94..100 {
+        let mut playback = fixture.playback(1.9);
+        for index in 46..52 {
             let frame = playback.frame();
             assert!(
                 (frame.seconds - index as f64 / 24.0).abs() < 1e-8,
@@ -3509,11 +3774,14 @@ mod playback_tests {
     #[test]
     fn seek_frame_rounds_up_and_rejects_invalid_positions() {
         assert_eq!(seek_frame(0.0).unwrap(), (0, 0));
-        assert_eq!(seek_frame(3.9).unwrap(), (0, 94));
-        assert_eq!(seek_frame(3.99).unwrap(), (1, 0));
-        assert_eq!(seek_frame(4.0).unwrap(), (1, 0));
-        assert_eq!(seek_frame(5.14).unwrap(), (1, 28));
-        assert_eq!(seek_frame(124.0 / 24.0).unwrap(), (1, 28));
+        assert_eq!(seek_frame(1.9).unwrap(), (0, 46));
+        assert_eq!(seek_frame(1.99).unwrap(), (1, 0));
+        assert_eq!(seek_frame(2.0).unwrap(), (1, 0));
+        assert_eq!(seek_frame(3.9).unwrap(), (1, 46));
+        assert_eq!(seek_frame(3.99).unwrap(), (2, 0));
+        assert_eq!(seek_frame(4.0).unwrap(), (2, 0));
+        assert_eq!(seek_frame(5.14).unwrap(), (2, 28));
+        assert_eq!(seek_frame(124.0 / 24.0).unwrap(), (2, 28));
         for invalid in [
             -0.1,
             f64::NAN,
