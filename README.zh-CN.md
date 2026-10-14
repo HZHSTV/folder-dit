@@ -41,7 +41,7 @@ SQLite 通过 `libsqlite3-sys` 的 `bundled` 功能链接，无需单独安装 S
 
 GitHub Actions 运行成功后，可从产物中下载 `folder-dit-macos-arm64` 或 `folder-dit-windows-x86_64`。ZIP 包包含 macOS `.app` 或 Windows `.exe` 及运行说明，产物还附有独立的 SHA-256 校验文件。FFmpeg 仍需单独安装。普通推送/PR 构建，以及保持默认 `sign_macos=false` 的手动运行，均生成未签名测试包；其中 macOS 应用未经公证。
 
-所有者配置 [desktop.yml](.github/workflows/desktop.yml) 签名步骤列出的六个仓库 Secrets 后，可从 `main` 手动运行 **Desktop builds** 并设置 `sign_macos=true`，使用 Developer ID 签名和 Apple 公证。公证使用 `APPLE_ID`、`APPLE_TEAM_ID` 和 `APPLE_APP_SPECIFIC_PASSWORD`；启用双重认证后，在 [Apple Account → Sign-In and Security → App-Specific Passwords](https://support.apple.com/en-us/102654) 生成专用密码。必须使用 App 专用密码，不能填入日常登录 Apple 账户的密码。不需要 `.p8`、API Key ID 或 Issuer ID，但仍需仓库 Secrets 和 Actions 权限。签名仅允许在 `refs/heads/main` 上手动触发。签名运行成功后，`folder-dit-macos-arm64-signed-notarized` 产物包含 `folder-dit-macos-arm64-signed-notarized.zip` 及校验文件。Windows 仍不签名。所有路径均不会发布 GitHub release 或部署应用。真实签名及公证仍待验证；是否成功应以实际运行记录及下载后的应用验证为准。
+所有者配置 [desktop.yml](.github/workflows/desktop.yml) 签名步骤列出的六个仓库 Secrets 后，可从 `main` 手动运行 **Desktop builds** 并设置 `sign_macos=true`，使用 Developer ID 签名和 Apple 公证。公证使用 `APPLE_ID`、`APPLE_TEAM_ID` 和 `APPLE_APP_SPECIFIC_PASSWORD`；启用双重认证后，在 [Apple Account → Sign-In and Security → App-Specific Passwords](https://support.apple.com/en-us/102654) 生成专用密码。必须使用 App 专用密码，不能填入日常登录 Apple 账户的密码。不需要 `.p8`、API Key ID 或 Issuer ID，但仍需仓库 Secrets 和 Actions 权限。签名仅允许在 `refs/heads/main` 上手动触发。签名运行成功后，`folder-dit-macos-arm64-signed-notarized` 产物包含 `folder-dit-macos-arm64-signed-notarized.zip` 及校验文件。Windows 仍不签名。所有路径均不会发布 GitHub release 或部署应用。确认签名和公证成功前，应检查实际签名工作流的运行结果，并验证下载后的应用。
 
 ## 使用桌面应用
 
@@ -57,7 +57,7 @@ GitHub Actions 运行成功后，可从产物中下载 `folder-dit-macos-arm64` 
 
 ### 视频预览代理
 
-播放使用可复用的 H.264 `.ts` 代理分段，每段最长两秒，帧率为 24 fps。预览优先尝试可用的 H.264 硬件编码器（macOS 使用 VideoToolbox，Windows 尝试 NVENC、QSV 或 AMF），硬件编码失败时自动回退到软件编码。硬件编码目标为 500 kbps，软件回退使用 CRF 32；两者均设置 500 kbps 的 VBV 最大码率和 1 Mb 缓冲，以减小代理文件。短分段及容器开销可能使实际测得的平均码率高于该值。选中视频后立即在后台准备当前位置的分段，即使关闭自动播放也会提前准备。点击播放会复用正在进行的准备工作，不会重新开始编码。当前分段就绪后，会从播放头开始持续缓冲所选视频的剩余部分，暂停时也会继续，无需等到播放接近下一段时才开始。未缓存的位置仍可能需要等待 FFmpeg 处理，但准备工作会在点击播放之前开始，后续访问则复用已完成的分段。
+播放使用可复用的 H.264 `.ts` 代理分段，每段最长两秒，帧率为 24 fps。预览优先尝试可用的 H.264 硬件编码器（macOS 使用 VideoToolbox，Windows 尝试 NVENC、QSV 或 AMF），硬件繁忙、编码失败或进度停滞时自动回退到软件编码。编码设有超时限制，并始终支持取消。硬件编码目标为 500 kbps，软件回退使用 CRF 32；两者均设置 500 kbps 的 VBV 最大码率和 1 Mb 缓冲，以减小代理文件。短分段及容器开销可能使实际测得的平均码率高于该值。选中视频后立即在后台准备当前位置的分段，即使关闭自动播放也会提前准备。点击播放会复用正在进行的准备工作，不会重新开始编码。当前分段就绪后，会从播放头开始持续缓冲所选视频的剩余部分，暂停时也会继续，无需等到播放接近下一段时才开始。未缓存的位置仍可能需要等待 FFmpeg 处理，但准备工作会在点击播放之前开始，后续访问则复用已完成的分段。
 
 跳转后从新位置重新安排后台准备；切换素材或更改预览分辨率会取消已经不需要的任务。当前播放和预览请求优先于所选视频的后台准备。代理只包含视频，音频由 `ffplay` 从原文件播放。代理分辨率随预览尺寸调整。源路径、文件大小、修改时间或代理分辨率发生变化时，不会复用与之不匹配的缓存分段。
 
