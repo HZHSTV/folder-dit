@@ -2762,7 +2762,7 @@ fn buffered_seconds(ranges: &[(f64, f64)], duration: Option<f64>) -> f64 {
             let end = limit.map_or(*end, |duration| end.min(duration));
             (end - start.max(0.0)).max(0.0)
         })
-        .sum()
+        .fold(0.0, |total, seconds| total + seconds)
 }
 
 #[cfg(test)]
@@ -2803,6 +2803,7 @@ mod idle_proxy_ui_tests {
 
     #[test]
     fn completed_proxy_ranges_update_selected_video_and_clip_last_chunk() {
+        assert_eq!(format!("{:.1}", buffered_seconds(&[], Some(9.0))), "0.0");
         let mut app = app_with_range_request();
         queue_ranges(&app, vec![(0.0, 2.0), (4.0, 6.0), (8.0, 9.1)]);
         app.poll_workers(&egui::Context::default());
