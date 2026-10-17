@@ -3,6 +3,7 @@ mod label_tests;
 #[cfg(test)]
 mod project_tests;
 mod timeline;
+mod ui;
 
 use eframe::egui;
 use folder::idle_proxy::{IdleProxyStatus, IdleProxyWorker};
@@ -23,6 +24,7 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
+use ui::{CANVAS, PressButton, button, error_color, small_button};
 
 fn print_usage() {
     println!(
@@ -74,6 +76,7 @@ fn run_gui() -> Result<(), String> {
         viewport: egui::ViewportBuilder::default()
             .with_title("Folder DIT")
             .with_inner_size([1180.0, 760.0])
+            .with_icon(application_icon())
             .with_min_inner_size([860.0, 560.0]),
         ..Default::default()
     };
@@ -87,6 +90,7 @@ fn run_gui() -> Result<(), String> {
 }
 
 struct FolderApp {
+    ui_state: ui::UiState,
     project_input: String,
     project_root: Option<PathBuf>,
     items: Vec<folder::MediaItem>,
@@ -321,6 +325,7 @@ impl Default for FolderApp {
     fn default() -> Self {
         let (worker_sender, worker_receiver) = mpsc::channel();
         Self {
+            ui_state: ui::UiState::default(),
             project_input: String::new(),
             project_root: None,
             items: Vec::new(),
@@ -646,6 +651,7 @@ impl FolderApp {
 
     fn new(creation_context: &eframe::CreationContext<'_>) -> Self {
         configure_chinese_font(&creation_context.egui_ctx);
+        ui::configure(&creation_context.egui_ctx);
         Self::default()
     }
 
@@ -1346,14 +1352,15 @@ impl FolderApp {
         let mut open = self.show_rules;
         egui::Window::new("标签规则与快捷键")
             .open(&mut open)
-            .default_size([900.0, 640.0])
+            .default_size([800.0, 600.0])
+            .constrain_to(context.screen_rect().shrink(16.0))
+            .vscroll(true)
             .resizable(true)
             .show(context, |ui| {
                 ui.label("分类和镜头类别使用独立标签树。选择左侧标签可编辑；新增根标签或子标签后，在右侧填写并保存。");
                 ui.label("快捷键支持 A–Z、0–9 和 Ctrl / Alt / Shift / Cmd 组合。R 用于生成显示名称，D 用于删除，不能分配给标签。");
                 ui.add_space(8.0);
                 ui.columns(2, |columns| {
-                    columns[0].set_min_width(390.0);
                     columns[0].group(|ui| {
                         ui.heading("标签列表");
                         egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
@@ -1361,7 +1368,7 @@ impl FolderApp {
                                 ui.separator();
                                 ui.horizontal(|ui| {
                                     ui.heading(title);
-                                    if ui.small_button("＋ 根标签").clicked() {
+                                    if ui::small_button(ui, "＋ 根标签").clicked() {
                                         self.draft_rule = empty_rule(tree, None);
                                     }
                                 });
@@ -1374,7 +1381,7 @@ impl FolderApp {
                                         if ui.selectable_label(self.draft_rule.id == rule.id, format!("{}{}", rule.name, shortcut)).clicked() {
                                             self.draft_rule = rule.clone();
                                         }
-                                        if ui.small_button("＋ 子级").on_hover_text("在此标签下新增子标签").clicked() {
+                                        if ui::small_button(ui, "＋ 子级").on_hover_text("在此标签下新增子标签").clicked() {
                                             self.draft_rule = empty_rule(tree, Some(rule.id));
                                         }
                                     });
@@ -1434,7 +1441,7 @@ impl FolderApp {
                         }
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if ui.button("保存标签").clicked() {
+                            if ui::button(ui, "保存标签").clicked() {
                                 let mut next = self.tags.clone();
                                 let mut draft = self.draft_rule.clone();
                                 draft.name = draft.name.trim().to_string();
@@ -1450,7 +1457,7 @@ impl FolderApp {
                                     Err(error) => self.message = format!("规则未保存：{error}"),
                                 }
                             }
-                            if self.draft_rule.id != 0 && ui.button("删除此标签及子级").clicked() {
+                            if self.draft_rule.id != 0 && ui::button(ui, "删除此标签及子级").clicked() {
                                 let mut next = self.tags.clone();
                                 match next.delete(self.draft_rule.id) {
                                     Ok(()) => if self.commit_tags(next) { self.draft_rule = empty_rule(TagTree::Category, None); },
@@ -1512,13 +1519,13 @@ impl FolderApp {
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("重新生成计划").clicked() {
+                    if ui::button(ui, "重新生成计划").clicked() {
                         self.prepare_organization();
                     }
-                    if ui.add_enabled(ready > 0, egui::Button::new("执行可移动项")).clicked() {
+                    if ui.add_enabled(ready > 0, ui::PressButton::new("执行可移动项")).clicked() {
                         self.execute_organization(context);
                     }
-                    if ui.button("关闭").clicked() {
+                    if ui::button(ui, "关闭").clicked() {
                         close_requested = true;
                     }
                 });
@@ -1533,18 +1540,28 @@ impl eframe::App for FolderApp {
         self.handle_keyboard(context);
         self.poll_playback(context);
         self.update_preview(context);
+        self.show_workspace(context);
+        self.show_tag_rules(context);
+        self.show_organize_plan(context);
+        self.proxy_location_dialog(context);
+        self.update_selected_proxy(context);
+        self.update_idle_proxy(context);
+    }
+}
 
+impl FolderApp {
+    pub fn show_workspace(&mut self, context: &egui::Context) {
         egui::TopBottomPanel::top("toolbar").show(context, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.heading("Folder DIT");
                 ui.separator();
-                if ui.button("选择项目文件夹").clicked() {
+                if button(ui, "选择项目文件夹").clicked() {
                     self.choose_project_folder(context);
                 }
                 if ui
                     .add_enabled(
                         self.project_root.is_some() && !self.scanning,
-                        egui::Button::new("刷新扫描"),
+                        PressButton::new("刷新扫描"),
                     )
                     .clicked()
                 {
@@ -1553,7 +1570,7 @@ impl eframe::App for FolderApp {
                 let rules_button = ui
                     .add_enabled(
                         self.project_root.is_some() && self.tag_path.is_some(),
-                        egui::Button::new("标签规则"),
+                        PressButton::new("标签规则"),
                     )
                     .on_hover_text("请先打开项目文件夹");
                 if rules_button.clicked() {
@@ -1562,7 +1579,7 @@ impl eframe::App for FolderApp {
                 if ui
                     .add_enabled(
                         self.project_root.is_some() && self.tag_path.is_some(),
-                        egui::Button::new("导入 SQLite"),
+                        PressButton::new("导入 SQLite"),
                     )
                     .on_hover_text(
                         "用 SQLite 数据库中的标签规则、素材标记和显示名称映射替换当前项目数据",
@@ -1574,7 +1591,7 @@ impl eframe::App for FolderApp {
                 if ui
                     .add_enabled(
                         self.project_root.is_some() && self.tag_path.is_some(),
-                        egui::Button::new("导出 SQLite"),
+                        PressButton::new("导出 SQLite"),
                     )
                     .on_hover_text("导出标签、快捷键、素材标记和文件名与显示名称的映射")
                     .clicked()
@@ -1607,7 +1624,7 @@ impl eframe::App for FolderApp {
                     }
                 }
                 if ui
-                    .add_enabled(self.project_root.is_some(), egui::Button::new("代理位置"))
+                    .add_enabled(self.project_root.is_some(), PressButton::new("代理位置"))
                     .clicked()
                 {
                     self.stop_playback();
@@ -1624,6 +1641,12 @@ impl eframe::App for FolderApp {
                     .changed()
                 {
                     self.set_idle_proxy_enabled(idle_render);
+                }
+                if ui.checkbox(&mut self.ui_state.reduced_motion, "减少动态效果")
+                    .on_hover_text("关闭按压缩放和界面过渡，保留即时颜色反馈；仅影响本次窗口")
+                    .changed() {
+                    let time = if self.ui_state.reduced_motion { 0.0 } else { 0.12 };
+                    context.all_styles_mut(|style| style.animation_time = time);
                 }
                 ui.separator();
                 ui.label("项目：");
@@ -1645,7 +1668,7 @@ impl eframe::App for FolderApp {
                     if ui
                         .add_enabled(
                             !job.cancel.load(Ordering::Relaxed),
-                            egui::Button::new("取消导出"),
+                            PressButton::new("取消导出"),
                         )
                         .clicked()
                     {
@@ -1727,7 +1750,7 @@ impl eframe::App for FolderApp {
                     if ui
                         .add_enabled(
                             self.project_root.is_some() && self.selected.is_some(),
-                            egui::Button::new("生成名称 (R)"),
+                            PressButton::new("生成名称 (R)"),
                         )
                         .on_hover_text("生成显示名称并保存到 SQLite，原文件名不变")
                         .clicked()
@@ -1750,7 +1773,7 @@ impl eframe::App for FolderApp {
                                 && self.tag_path.is_some()
                                 && !self.scanning
                                 && !probe_in_progress,
-                            egui::Button::new("批量生成名称"),
+                            PressButton::new("批量生成名称"),
                         )
                         .on_hover_text(
                             "按当前标记生成所有已分类素材的显示名称，仅保存到 SQLite，原文件名不变",
@@ -1764,7 +1787,7 @@ impl eframe::App for FolderApp {
                     if ui
                         .add_enabled(
                             self.selected_video_range().is_some() && self.export_job.is_none(),
-                            egui::Button::new("分割视频"),
+                            PressButton::new("分割视频"),
                         )
                         .on_hover_text("用 I / O 标记入点和出点，再导出选中范围为新 MP4")
                         .clicked()
@@ -1774,7 +1797,7 @@ impl eframe::App for FolderApp {
                     if ui
                         .add_enabled(
                             self.project_root.is_some() && self.selected.is_some(),
-                            egui::Button::new("移入回收站 (D)"),
+                            PressButton::new("移入回收站 (D)"),
                         )
                         .clicked()
                     {
@@ -1798,7 +1821,7 @@ impl eframe::App for FolderApp {
                     ui.label("日期");
                     self.text_input_focused |= ui
                         .add_sized(
-                            [94.0, 24.0],
+                            [106.0, 28.0],
                             egui::TextEdit::singleline(&mut self.date_from_query)
                                 .hint_text("起始 YYYYMMDD"),
                         )
@@ -1806,12 +1829,12 @@ impl eframe::App for FolderApp {
                     ui.label("至");
                     self.text_input_focused |= ui
                         .add_sized(
-                            [94.0, 24.0],
+                            [106.0, 28.0],
                             egui::TextEdit::singleline(&mut self.date_to_query)
                                 .hint_text("结束 YYYYMMDD"),
                         )
                         .has_focus();
-                    if ui.small_button("清除").clicked() {
+                    if small_button(ui, "清除").clicked() {
                         self.query.clear();
                         self.tag_query.clear();
                         self.date_from_query.clear();
@@ -1823,12 +1846,12 @@ impl eframe::App for FolderApp {
                 let invalid_to = !self.date_to_query.trim().is_empty()
                     && !folder::file_ops::is_valid_manual_date(self.date_to_query.trim());
                 if invalid_from || invalid_to {
-                    ui.colored_label(egui::Color32::LIGHT_RED, "日期请使用有效的 YYYYMMDD 格式");
+                    ui.colored_label(error_color(ui), "日期请使用有效的 YYYYMMDD 格式");
                 } else if !self.date_from_query.trim().is_empty()
                     && !self.date_to_query.trim().is_empty()
                     && self.date_from_query > self.date_to_query
                 {
-                    ui.colored_label(egui::Color32::LIGHT_RED, "起始日期不能晚于结束日期");
+                    ui.colored_label(error_color(ui), "起始日期不能晚于结束日期");
                 }
                 ui.add_space(6.0);
 
@@ -1842,7 +1865,13 @@ impl eframe::App for FolderApp {
 
                 if visible_items.is_empty() {
                     ui.centered_and_justified(|ui| {
-                        ui.label("暂无素材");
+                        ui.label(if self.scanning {
+                            "正在扫描素材…"
+                        } else if !self.items.is_empty() {
+                            "没有匹配的素材，请调整搜索或点击“清除”"
+                        } else {
+                            "暂无素材"
+                        });
                     });
                 } else {
                     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1925,7 +1954,7 @@ impl eframe::App for FolderApp {
                                     detail,
                                     egui::FontId::proportional(18.0),
                                     if self.preview_error.is_some() {
-                                        egui::Color32::LIGHT_RED
+                                        error_color(ui)
                                     } else {
                                         egui::Color32::GRAY
                                     },
@@ -1953,14 +1982,24 @@ impl eframe::App for FolderApp {
                                     } else {
                                         (None, None)
                                     };
-                                    let response = timeline::video_timeline(
-                                        ui,
-                                        &mut self.preview_seconds,
-                                        max_time,
-                                        in_point,
-                                        out_point,
-                                        &self.buffered_ranges,
-                                    );
+                                    let response = egui::Frame::none()
+                                        .fill(CANVAS)
+                                        .rounding(8.0)
+                                        .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                                        .show(ui, |ui| {
+                                            *ui.visuals_mut() =
+                                                context.style_of(egui::Theme::Dark).visuals.clone();
+                                            ui.visuals_mut().panel_fill = CANVAS;
+                                            timeline::video_timeline(
+                                                ui,
+                                                &mut self.preview_seconds,
+                                                max_time,
+                                                in_point,
+                                                out_point,
+                                                &self.buffered_ranges,
+                                            )
+                                        })
+                                        .inner;
                                     self.timeline_slider_id = Some(response.id);
                                     let mut seek_changed = response.changed();
                                     ui.horizontal(|ui| {
@@ -2011,7 +2050,7 @@ impl eframe::App for FolderApp {
                                     } else {
                                         "播放 (空格)"
                                     };
-                                    if ui.button(label).clicked() {
+                                    if button(ui, label).clicked() {
                                         self.toggle_playback(&item, context);
                                     }
                                     ui.label(format!(
@@ -2023,13 +2062,13 @@ impl eframe::App for FolderApp {
                                 ui.horizontal_wrapped(|ui| {
                                     let ready = self.selected_video_duration().is_some();
                                     if ui
-                                        .add_enabled(ready, egui::Button::new("标记入点 (I)"))
+                                        .add_enabled(ready, PressButton::new("标记入点 (I)"))
                                         .clicked()
                                     {
                                         self.mark_video_range(true);
                                     }
                                     if ui
-                                        .add_enabled(ready, egui::Button::new("标记出点 (O)"))
+                                        .add_enabled(ready, PressButton::new("标记出点 (O)"))
                                         .clicked()
                                     {
                                         self.mark_video_range(false);
@@ -2051,7 +2090,7 @@ impl eframe::App for FolderApp {
                                     if ui
                                         .add_enabled(
                                             self.split_in.is_some(),
-                                            egui::Button::new("清除入点"),
+                                            PressButton::new("清除入点"),
                                         )
                                         .clicked()
                                     {
@@ -2060,7 +2099,7 @@ impl eframe::App for FolderApp {
                                     if ui
                                         .add_enabled(
                                             self.split_out.is_some(),
-                                            egui::Button::new("清除出点"),
+                                            PressButton::new("清除出点"),
                                         )
                                         .clicked()
                                     {
@@ -2069,7 +2108,7 @@ impl eframe::App for FolderApp {
                                     if ui
                                         .add_enabled(
                                             self.split_in.is_some() || self.split_out.is_some(),
-                                            egui::Button::new("清除范围"),
+                                            PressButton::new("清除范围"),
                                         )
                                         .clicked()
                                     {
@@ -2083,13 +2122,13 @@ impl eframe::App for FolderApp {
                                     .zip(self.split_out)
                                     .is_some_and(|(start, end)| start >= end)
                                 {
-                                    ui.colored_label(egui::Color32::LIGHT_RED, "出点必须晚于入点");
+                                    ui.colored_label(error_color(ui), "出点必须晚于入点");
                                 }
                                 if ui
                                     .add_enabled(
                                         self.selected_video_range().is_some()
                                             && self.export_job.is_none(),
-                                        egui::Button::new("导出选中范围…"),
+                                        PressButton::new("导出选中范围…"),
                                     )
                                     .clicked()
                                 {
@@ -2165,7 +2204,7 @@ impl eframe::App for FolderApp {
                                     }
                                     if let Some(error) = &item.probe_error {
                                         ui.label("媒体分析");
-                                        ui.colored_label(egui::Color32::LIGHT_RED, error);
+                                        ui.colored_label(error_color(ui), error);
                                         ui.end_row();
                                     }
                                 });
@@ -2215,10 +2254,7 @@ impl eframe::App for FolderApp {
                                         self.manual_date_input.trim(),
                                     )
                                 {
-                                    ui.colored_label(
-                                        egui::Color32::LIGHT_RED,
-                                        "请输入有效的 YYYYMMDD 日期",
-                                    );
+                                    ui.colored_label(error_color(ui), "请输入有效的 YYYYMMDD 日期");
                                 }
                             }
                             ui.add_space(12.0);
@@ -2231,7 +2267,7 @@ impl eframe::App for FolderApp {
                                         "{title}：{}",
                                         self.tags.path_label(&item.relative_path, tree)
                                     ));
-                                    if ui.button("清除").clicked() {
+                                    if button(ui, "清除").clicked() {
                                         let mut next = self.tags.clone();
                                         next.clear(&item.relative_path, tree);
                                         self.commit_tags(next);
@@ -2258,7 +2294,7 @@ impl eframe::App for FolderApp {
                                                 .map(|key| format!(" [{key}]"))
                                                 .unwrap_or_default()
                                         );
-                                        if ui.button(label).clicked() {
+                                        if button(ui, label).clicked() {
                                             self.apply_tag(&item.relative_path, rule.id);
                                         }
                                     }
@@ -2274,11 +2310,6 @@ impl eframe::App for FolderApp {
                     }
                 });
         });
-        self.show_tag_rules(context);
-        self.show_organize_plan(context);
-        self.proxy_location_dialog(context);
-        self.update_selected_proxy(context);
-        self.update_idle_proxy(context);
     }
 }
 
@@ -2291,153 +2322,155 @@ impl FolderApp {
         name: String,
     ) {
         let item = &self.items[index];
-        let full_path = item.relative_path.display().to_string();
-        let display_label = self
+        let path = item.absolute_path.clone();
+        let media_type = item.media_type;
+        let display_name = self
             .tags
             .display_label(&item.relative_path)
-            .map(str::to_owned);
-        let display_name = display_label.as_deref().unwrap_or(&name);
-        let hover_text = display_label.as_ref().map_or_else(
-            || full_path.clone(),
-            |label| format!("显示名称：{label}\n磁盘文件：{full_path}"),
-        );
-        let thumbnail_path = item.absolute_path.clone();
-        let thumbnail_type = item.media_type;
-        let duration_pending = self.pending_probes.contains(&thumbnail_path);
-        let duration_label = (thumbnail_type == folder::MediaType::Video).then(|| {
-            format_thumbnail_duration(
-                item.metadata
-                    .as_ref()
-                    .and_then(|data| data.duration_seconds),
-            )
-            .unwrap_or_else(|| if duration_pending { "…" } else { "--:--" }.to_string())
-        });
-        let fully_marked = self
+            .unwrap_or(&name);
+        let marked = self
             .tags
             .marks
             .get(&item.relative_path)
             .is_some_and(|mark| !mark.category.is_empty());
-        let media_label = format!(
-            "{}  {}{}",
-            status_icon(item.status),
-            media_type_label(item.media_type),
-            if fully_marked { "  • 已标记" } else { "" }
-        );
-        let selected = self.selected == Some(index);
         let abnormal = item.status != folder::MediaStatus::Ready
             || item.probe_error.is_some()
-            || (selected && self.preview_error.is_some());
-        let marked_video = item.media_type == folder::MediaType::Video && fully_marked;
-        let color_frame = egui::Frame::none()
-            .inner_margin(egui::Margin::same(0.0))
-            .fill(if abnormal {
-                egui::Color32::from_rgb(255, 224, 224)
+            || (self.selected == Some(index) && self.preview_error.is_some());
+        let selected = self.selected == Some(index);
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 78.0), egui::Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::SelectableLabel,
+                ui.is_enabled(),
+                selected,
+                display_name,
+            )
+        });
+        let fill = if selected || response.is_pointer_button_down_on() {
+            ui.visuals().selection.bg_fill
+        } else if response.hovered() {
+            ui.visuals().widgets.hovered.weak_bg_fill
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        ui.painter().rect_filled(rect, 7.0, fill);
+        if response.has_focus() {
+            ui.painter()
+                .rect_stroke(rect, 7.0, ui.visuals().selection.stroke);
+        }
+        let thumb =
+            egui::Rect::from_min_size(rect.min + egui::vec2(8.0, 14.0), egui::vec2(88.0, 50.0));
+        ui.painter()
+            .rect_filled(thumb, 4.0, egui::Color32::from_rgb(37, 40, 46));
+        if let Some(texture) = self.thumbnails.get(&path) {
+            let size = texture.size_vec2();
+            let scale = (thumb.width() / size.x).min(thumb.height() / size.y);
+            let image_rect = egui::Rect::from_center_size(thumb.center(), size * scale);
+            ui.painter().image(
+                texture.id(),
+                image_rect,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        } else {
+            ui.painter().text(
+                thumb.center(),
+                egui::Align2::CENTER_CENTER,
+                if self.failed_thumbnails.contains(&path) {
+                    "无预览"
+                } else {
+                    "生成中"
+                },
+                egui::FontId::proportional(11.0),
+                egui::Color32::from_gray(190),
+            );
+        }
+        if media_type == folder::MediaType::Video {
+            let pending = self.pending_probes.contains(&path);
+            let duration = format_thumbnail_duration(
+                item.metadata
+                    .as_ref()
+                    .and_then(|data| data.duration_seconds),
+            )
+            .unwrap_or_else(|| if pending { "…" } else { "--:--" }.into());
+            draw_thumbnail_duration(ui, thumb, &duration);
+        }
+        let text_rect = egui::Rect::from_min_max(
+            rect.min + egui::vec2(106.0, 8.0),
+            rect.max - egui::vec2(8.0, 6.0),
+        );
+        let mut text_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(text_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        text_ui.spacing_mut().item_spacing.y = 3.0;
+        text_ui.add(
+            egui::Label::new(egui::RichText::new(display_name).strong().size(13.0)).truncate(),
+        );
+        text_ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("源文件：{name}"))
+                    .small()
+                    .color(ui::secondary_color(ui)),
+            )
+            .truncate(),
+        );
+        let status = format!(
+            "{}{}",
+            media_type_label(media_type),
+            if abnormal {
+                " · 异常"
+            } else if marked {
+                " · 已标记"
             } else {
-                egui::Color32::TRANSPARENT
-            })
-            .stroke(if abnormal {
-                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(238, 150, 150))
-            } else if marked_video {
-                egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(55, 175, 90))
+                " · 未标记"
+            }
+        );
+        let color = if abnormal {
+            ui::error_color(ui)
+        } else if marked {
+            if ui.visuals().dark_mode {
+                egui::Color32::from_rgb(131, 205, 157)
             } else {
-                egui::Stroke::NONE
-            });
-        let mut thumbnail_clicked = false;
-        let response = color_frame
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let thumb_size = egui::vec2(112.0, 63.0);
-                    let thumbnail_response =
-                        if let Some(texture) = self.thumbnails.get(&thumbnail_path) {
-                            ui.add(
-                                egui::Image::new(texture)
-                                    .fit_to_exact_size(thumb_size)
-                                    .sense(egui::Sense::click()),
-                            )
-                        } else {
-                            let (rect, response) =
-                                ui.allocate_exact_size(thumb_size, egui::Sense::click());
-                            let fill = if self.failed_thumbnails.contains(&thumbnail_path) {
-                                egui::Color32::from_gray(52)
-                            } else {
-                                egui::Color32::from_gray(38)
-                            };
-                            ui.painter().rect_filled(rect, 2.0, fill);
-                            ui.painter().text(
-                                rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                if self.failed_thumbnails.contains(&thumbnail_path) {
-                                    "无预览"
-                                } else {
-                                    "生成中"
-                                },
-                                egui::FontId::proportional(11.0),
-                                egui::Color32::LIGHT_GRAY,
-                            );
-                            response
-                        };
-                    thumbnail_clicked = thumbnail_response.clicked();
-                    if let Some(duration) = &duration_label {
-                        draw_thumbnail_duration(ui, thumbnail_response.rect, duration);
-                        thumbnail_response.on_hover_text(if duration_pending {
-                            "正在读取视频时长".to_string()
-                        } else if duration == "--:--" {
-                            "无法读取视频时长".to_string()
-                        } else {
-                            format!("视频时长：{duration}")
-                        });
-                    }
-                    ui.add_space(6.0);
-                    ui.vertical(|ui| {
-                        ui.label(media_label);
-                        let response = ui
-                            .add_sized(
-                                [
-                                    ui.available_width(),
-                                    if display_label.is_some() { 24.0 } else { 40.0 },
-                                ],
-                                egui::Button::new(display_name)
-                                    .selected(selected)
-                                    .truncate()
-                                    .frame(false),
-                            )
-                            .on_hover_text(hover_text);
-                        if display_label.is_some() {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(format!("源文件：{name}"))
-                                        .small()
-                                        .weak(),
-                                )
-                                .truncate(),
-                            );
-                        }
-                        response
-                    })
-                    .inner
-                })
-                .inner
-            })
-            .inner;
-        if response.rect.intersects(ui.clip_rect())
-            && !self.thumbnails.contains_key(&thumbnail_path)
-            && !self.pending_thumbnails.contains(&thumbnail_path)
-            && !self.failed_thumbnails.contains(&thumbnail_path)
-            && self.pending_thumbnails.insert(thumbnail_path.clone())
+                egui::Color32::from_rgb(43, 120, 72)
+            }
+        } else {
+            ui::secondary_color(ui)
+        };
+        text_ui.add(egui::Label::new(egui::RichText::new(status).small().color(color)).truncate());
+        let response = response.on_hover_text(format!(
+            "显示名称：{}\n磁盘文件：{}\n{}{}",
+            self.tags
+                .display_label(&item.relative_path)
+                .unwrap_or("未设置"),
+            item.relative_path.display(),
+            item.status.label(),
+            item.probe_error
+                .as_ref()
+                .map(|error| format!("\n{error}"))
+                .unwrap_or_default()
+        ));
+        if rect.intersects(ui.clip_rect())
+            && !self.thumbnails.contains_key(&path)
+            && !self.pending_thumbnails.contains(&path)
+            && !self.failed_thumbnails.contains(&path)
+            && self.pending_thumbnails.insert(path.clone())
         {
             let sender = self.worker_sender.clone();
             let context = context.clone();
             thread::spawn(move || {
-                let result = load_thumbnail(&thumbnail_path, thumbnail_type);
-                let _ = sender.send(WorkerResult::Thumbnail(thumbnail_path, result));
+                let result = load_thumbnail(&path, media_type);
+                let _ = sender.send(WorkerResult::Thumbnail(path, result));
                 context.request_repaint();
             });
         }
         if selected && self.scroll_to_selected {
-            ui.scroll_to_rect(response.rect, Some(egui::Align::Center));
+            ui.scroll_to_rect(rect, Some(egui::Align::Center));
             self.scroll_to_selected = false;
         }
-        if response.clicked() || thumbnail_clicked {
+        if response.clicked() {
             self.selected = Some(index);
             context.request_repaint();
         }
@@ -2454,17 +2487,32 @@ impl FolderApp {
                     .selected
                     .and_then(|index| self.items.get(index))
                     .is_some_and(|item| item.relative_path.starts_with(&directory.path));
-            egui::CollapsingHeader::new(format!(
-                "{} ({})",
-                directory.name,
-                directory.children.file_count()
-            ))
-            .id_salt(("media-directory", &self.project_root, &directory.path))
-            .default_open(true)
-            .open((searching || reveal).then_some(true))
-            .show(ui, |ui| {
-                self.show_media_tree(ui, context, &directory.children)
+            let id =
+                ui.make_persistent_id(("media-directory", &self.project_root, &directory.path));
+            let mut state =
+                egui::collapsing_header::CollapsingState::load_with_default_open(context, id, true);
+            if searching || reveal {
+                state.set_open(true);
+            }
+            let mut toggle = false;
+            let mut header = state.show_header(ui, |ui| {
+                toggle = ui
+                    .add(
+                        ui::PressButton::new(format!(
+                            "{} ({})",
+                            directory.name,
+                            directory.children.file_count()
+                        ))
+                        .frame(false)
+                        .truncate(),
+                    )
+                    .on_hover_text(directory.path.display().to_string())
+                    .clicked();
             });
+            if toggle {
+                header.toggle();
+            }
+            header.body(|ui| self.show_media_tree(ui, context, &directory.children));
         }
         for &index in &tree.files {
             let name = self.items[index]
@@ -2568,7 +2616,7 @@ impl FolderApp {
                         format!("项目 config.json 无法读取：{error}"),
                     );
                     ui.label("请修复配置文件后重新读取，原文件不会被覆盖。");
-                    reload = ui.button("重新读取配置").clicked();
+                    reload = ui::button(ui, "重新读取配置").clicked();
                     return;
                 }
                 ui.label("此项目的预览代理保存在什么位置？");
@@ -2584,7 +2632,7 @@ impl FolderApp {
                 {
                     choice = Some(root.clone());
                 }
-                if ui.button("选择其他位置…").clicked() {
+                if ui::button(ui, "选择其他位置…").clicked() {
                     choice = rfd::FileDialog::new()
                         .set_title("选择代理缓存的存储位置")
                         .pick_folder();
@@ -2717,6 +2765,10 @@ impl FolderApp {
             || self.show_rules
             || self.show_proxy_location
             || self.show_organize_plan
+            || context.memory(|memory| memory.any_popup_open())
+            // A pointer press may open a menu or focus text later in this frame.
+            // Let that action own the input before handling media shortcuts.
+            || context.input(|input| input.pointer.any_pressed())
         {
             return;
         }
@@ -4003,6 +4055,17 @@ fn extract_video_frame(
     result
 }
 
+fn application_icon() -> egui::IconData {
+    let image = image::load_from_memory(include_bytes!("../assets/app-icon.png"))
+        .expect("bundled application icon must be a valid PNG")
+        .into_rgba8();
+    egui::IconData {
+        width: image.width(),
+        height: image.height(),
+        rgba: image.into_raw(),
+    }
+}
+
 fn configure_chinese_font(context: &egui::Context) {
     let candidates = [
         // macOS
@@ -4052,15 +4115,6 @@ fn configure_chinese_font(context: &egui::Context) {
 
 fn media_type_label(media_type: folder::MediaType) -> &'static str {
     media_type.label()
-}
-
-fn status_icon(status: folder::MediaStatus) -> &'static str {
-    match status {
-        folder::MediaStatus::Ready => "●",
-        folder::MediaStatus::ZeroSize => "!",
-        folder::MediaStatus::Unsupported => "?",
-        folder::MediaStatus::MissingDate => "!",
-    }
 }
 
 fn status_color(status: folder::MediaStatus) -> egui::Color32 {

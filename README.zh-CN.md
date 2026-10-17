@@ -33,7 +33,32 @@ cargo build --release --locked
 ./target/release/folder
 ```
 
-SQLite 通过 `libsqlite3-sys` 的 `bundled` 功能链接，无需单独安装 SQLite 服务或命令行程序。源代码也包含 Windows 和 Linux 集成，但上述 macOS 命令不构成这两个平台的安装说明。
+SQLite 通过 `libsqlite3-sys` 的 `bundled` 功能链接，无需单独安装 SQLite 服务或命令行程序。源代码也包含 Linux 集成；这里不提供 Linux 环境配置说明。
+
+### 在 Windows 上构建
+
+在 Windows x64 桌面环境中安装 Rust stable（MSVC 工具链）、Visual Studio Build Tools 的“使用 C++ 的桌面开发”（包含 Windows SDK），并将 FFmpeg、ffprobe、ffplay 加入 `PATH`。在仓库根目录的 PowerShell 中运行：
+
+```powershell
+cargo test --locked
+cargo build --release --locked
+.\target\release\folder.exe
+```
+
+Windows 构建通过 `winresource` 将 ICO 嵌入 `.exe`。本次界面改版仅在 macOS 本机验证，Windows 构建和运行仍待实际验证。
+
+### 图标资源与重新生成
+
+`assets/app-icon.svg` 是可编辑主稿；同源的 `app-icon.png` 用于运行窗口，`app-icon.icns` 用于 macOS 应用包，`app-icon.ico` 用于 Windows 可执行文件。普通 Cargo 构建直接使用这些已提交资源，无需 Node.js 或图像处理工具。macOS 打包脚本会把 ICNS 复制到 `Contents/Resources` 并设置 `CFBundleIconFile`；直接运行裸二进制不能代替 Finder/Dock 的应用包图标验证。
+
+仅在修改 SVG 后，安装 Node.js 和设计工具 Sharp 并重新生成资源：
+
+```sh
+npm install --prefix /tmp/folder-dit-icon-tools --no-package-lock --no-save sharp
+NODE_PATH=/tmp/folder-dit-icon-tools/node_modules node scripts/generate-icons.cjs
+```
+
+此命令更新 PNG、ICNS 和包含 16–256 像素尺寸的 ICO，不生成安装包。Windows 可先在临时工具目录安装 Sharp，再通过 PowerShell 的 `$env:NODE_PATH` 指向该目录的 `node_modules` 后运行相同脚本。
 
 ### 自动测试构建
 
@@ -44,6 +69,10 @@ GitHub Actions 运行成功后，可从产物中下载 `folder-dit-macos-arm64` 
 所有者配置 [desktop.yml](.github/workflows/desktop.yml) 签名步骤列出的六个仓库 Secrets 后，可从 `main` 手动运行 **Desktop builds** 并设置 `sign_macos=true`，使用 Developer ID 签名和 Apple 公证。公证使用 `APPLE_ID`、`APPLE_TEAM_ID` 和 `APPLE_APP_SPECIFIC_PASSWORD`；启用双重认证后，在 [Apple Account → Sign-In and Security → App-Specific Passwords](https://support.apple.com/en-us/102654) 生成专用密码。必须使用 App 专用密码，不能填入日常登录 Apple 账户的密码。不需要 `.p8`、API Key ID 或 Issuer ID，但仍需仓库 Secrets 和 Actions 权限。签名仅允许在 `refs/heads/main` 上手动触发。签名运行成功后，`folder-dit-macos-arm64-signed-notarized` 产物包含 `folder-dit-macos-arm64-signed-notarized.zip` 及校验文件。Windows 仍不签名。所有路径均不会发布 GitHub release 或部署应用。确认签名和公证成功前，应检查实际签名工作流的运行结果，并验证下载后的应用。
 
 ## 使用桌面应用
+
+界面保留原版左右布局：顶部工具栏、左侧素材列表与筛选、右侧依次排列预览、素材信息和分类／镜头标记。默认窗口 1180×760，最小 860×560；右侧内容可滚动。外观跟随系统，采用 `#f5f5f7` 浅色表面、深色中性灰和 Apple Blue 交互强调色。
+
+按钮在按下时立即反馈，并以无回弹弹簧缩放至约 97%；释放后从当前位置平滑恢复，不改变点击区域或锁定输入。工具栏的 **减少动态效果** 关闭缩放与过渡，保留即时颜色反馈；该选项仅影响本次窗口。图标使用半透明磨砂文件夹、漫射模糊和玻璃镜头边缘。
 
 1. 点击 **选择项目文件夹**。应用会注册该文件夹，并递归列出支持识别的图片和视频。如果项目尚未保存代理位置，请选择将代理保存在项目内或其他文件夹。以后可点击工具栏中的 **代理位置** 修改选择。
 2. 选择素材查看预览和可用元数据。视频默认自动播放。关闭 **自动播放视频** 后，选择视频只显示静态预览；该设置按项目保存，并在下次启动时继续使用。点击预览或 **播放** 开始播放，拖动时间滑块跳转。元数据和预览由后台工作线程加载。

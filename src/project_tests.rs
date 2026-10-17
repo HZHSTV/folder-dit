@@ -305,6 +305,73 @@ fn arrow_input(key: egui::Key, repeat: bool, modifiers: egui::Modifiers) -> egui
 }
 
 #[test]
+fn popup_blocks_media_shortcuts() {
+    for key in [
+        egui::Key::Space,
+        egui::Key::ArrowRight,
+        egui::Key::I,
+        egui::Key::O,
+        egui::Key::R,
+        egui::Key::D,
+    ] {
+        let mut app = video_app();
+        app.preview_seconds = 5.0;
+        app.is_playing = key == egui::Key::Space;
+        let context = egui::Context::default();
+        let _ = context.run(arrow_input(key, false, egui::Modifiers::NONE), |ctx| {
+            ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("test-popup")));
+            app.handle_keyboard(ctx);
+        });
+        assert_eq!(app.preview_seconds, 5.0);
+        assert_eq!(app.is_playing, key == egui::Key::Space);
+        assert!(app.split_in.is_none() && app.split_out.is_none());
+        assert_eq!(app.items.len(), 1);
+    }
+}
+
+#[test]
+fn restored_workspace_has_left_browser_and_right_preview_without_inspector() {
+    let context = egui::Context::default();
+    ui::configure(&context);
+    for (theme, height) in [(egui::Theme::Light, 760.0), (egui::Theme::Dark, 1800.0)] {
+        let mut app = video_app();
+        app.failed_thumbnails
+            .insert(app.items[0].absolute_path.clone());
+        let output = context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1180.0, height),
+                )),
+                system_theme: Some(theme),
+                ..Default::default()
+            },
+            |ctx| app.show_workspace(ctx),
+        );
+        assert_eq!(
+            context.style().visuals.dark_mode,
+            theme == egui::Theme::Dark
+        );
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((text.galley.job.text.as_str(), text.pos.x)),
+                _ => None,
+            })
+            .collect();
+        let browser = texts.iter().find(|(text, _)| *text == "素材区").unwrap().1;
+        let preview = texts.iter().find(|(text, _)| *text == "预览区").unwrap().1;
+        assert!(browser < preview);
+        assert!(!texts.iter().any(|(text, _)| *text == "检查器"));
+        assert!(texts.iter().any(|(text, _)| *text == "批量生成名称"));
+        if height > 1000.0 {
+            assert!(texts.iter().any(|(text, _)| *text == "分类与镜头标记"));
+        }
+    }
+}
+
+#[test]
 fn paused_arrows_step_exact_frames_cancel_old_decoder_and_set_precise_io() {
     let mut app = video_app();
     let control = Arc::new(PlaybackControl::default());

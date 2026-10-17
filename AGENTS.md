@@ -6,6 +6,7 @@
 
 - This is a single Cargo package named `folder`, using Rust edition 2024. There is no web frontend or application server.
 - `src/main.rs` owns the eframe/egui desktop UI, CLI dispatch, worker channels, FFmpeg playback, display-name actions, and coordination of explicit file mutations such as Trash.
+- `src/ui.rs` defines system appearance styles, button press feedback with stable hit targets, and window-local reduce-motion state; `src/main.rs` still renders the original two-pane layout.
 - `src/lib.rs` owns project registration, scanning, and media metadata probing.
 - `src/system_idle.rs` reads desktop-session input idle time on macOS/Windows; unsupported or invalid readings suspend background work.
 - `src/idle_proxy.rs` schedules one background chunk at a time: selected-video preparation runs immediately, and other project videos require 60 seconds of input inactivity.

@@ -5,6 +5,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import plistlib
 import sys
 import tempfile
 import unittest
@@ -66,6 +67,11 @@ class PackageTests(unittest.TestCase):
                 archive = output / (name + ".zip")
                 with zipfile.ZipFile(archive) as zipped:
                     self.assertEqual(zipped.read(name + "/Folder DIT.app/mock-stapled-ticket"), b"test ticket")
+                    contents = name + "/Folder DIT.app/Contents/"
+                    info = plistlib.loads(zipped.read(contents + "Info.plist"))
+                    self.assertEqual(info["CFBundleIconFile"], "app-icon.icns")
+                    icon = zipped.read(contents + "Resources/app-icon.icns")
+                    self.assertEqual(icon, (Path(__file__).resolve().parents[2] / "assets/app-icon.icns").read_bytes())
                 checksum = archive.with_suffix(".zip.sha256").read_text(encoding="utf-8").split()[0]
                 self.assertEqual(checksum, hashlib.sha256(archive.read_bytes()).hexdigest())
 

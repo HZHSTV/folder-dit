@@ -33,7 +33,32 @@ cargo build --release --locked
 ./target/release/folder
 ```
 
-SQLite is linked through `libsqlite3-sys` with its `bundled` feature, so a separate SQLite server or command-line installation is unnecessary. The source also contains Windows and Linux integration, but macOS commands above are not setup instructions for those platforms.
+SQLite is linked through `libsqlite3-sys` with its `bundled` feature, so a separate SQLite server or command-line installation is unnecessary. The source also contains Linux integration; Linux environment setup is not covered here.
+
+### Build on Windows
+
+On a Windows x64 desktop, install Rust stable with the MSVC toolchain and Visual Studio Build Tools with “Desktop development with C++” and the Windows SDK. Add FFmpeg, ffprobe, and ffplay to `PATH`. From the repository root in PowerShell:
+
+```powershell
+cargo test --locked
+cargo build --release --locked
+.\target\release\folder.exe
+```
+
+Windows builds use `winresource` to embed the ICO in the executable. This UI revision has only been verified locally on macOS; Windows builds and runtime verification are pending.
+
+### Icon assets and regeneration
+
+`assets/app-icon.svg` is the editable master. Matching `app-icon.png`, `app-icon.icns`, and `app-icon.ico` assets supply the running window, macOS application bundle, and Windows executable respectively. Normal Cargo builds use the committed assets without Node.js or image tools. The macOS packager copies ICNS into `Contents/Resources` and sets `CFBundleIconFile`; running a bare executable does not verify the Finder/Dock bundle icon.
+
+Only after editing the SVG, install Node.js and the design-time Sharp tool and regenerate the assets:
+
+```sh
+npm install --prefix /tmp/folder-dit-icon-tools --no-package-lock --no-save sharp
+NODE_PATH=/tmp/folder-dit-icon-tools/node_modules node scripts/generate-icons.cjs
+```
+
+This updates PNG, ICNS, and the ICO containing 16–256 pixel sizes, without producing an installer. On Windows, install Sharp in a temporary tools directory and set PowerShell's `$env:NODE_PATH` to its `node_modules` before running the same script.
 
 ### Automated test builds
 
@@ -44,6 +69,10 @@ After a successful GitHub Actions run, download `folder-dit-macos-arm64` or `fol
 An owner can request Developer ID signing and Apple notarization by manually running **Desktop builds** from `main` with `sign_macos=true`, after configuring the six repository secrets listed in the signing step of [desktop.yml](.github/workflows/desktop.yml). Notarization uses `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_SPECIFIC_PASSWORD`; generate the app-specific password at [Apple Account → Sign-In and Security → App-Specific Passwords](https://support.apple.com/en-us/102654) with two-factor authentication enabled. Use an app-specific password, never the normal Apple Account password. No `.p8`, API key ID, or Issuer ID is required; repository Secrets and Actions permissions are still needed. Signing is restricted to manual runs on `refs/heads/main`. A successful signed run provides the `folder-dit-macos-arm64-signed-notarized` artifact containing `folder-dit-macos-arm64-signed-notarized.zip` and its checksum. Windows stays unsigned. No path publishes a GitHub release or deploys the app. Verify the actual signed workflow results and the downloaded app before treating a build as successfully signed and notarized.
 
 ## Use the desktop app
+
+The original two-pane layout is retained: a top toolbar, a left media browser and filters, and a scrollable right pane containing preview, media information, and category/shot tags in that order. The initial window is 1180×760, with a minimum of 860×560. Appearance follows the system, using `#f5f5f7` light surfaces, neutral dark surfaces, and Apple Blue for interactive emphasis.
+
+Buttons respond immediately on press and use a critically damped spring to scale to about 97%. Release restores their current presentation smoothly, without moving the hit target or locking input. **减少动态效果** (Reduce motion) in the toolbar disables scaling and transitions while preserving immediate color feedback; this option applies only to the current window. The icon uses a translucent frosted folder, diffused blur, and glass lens edges.
 
 1. Click **选择项目文件夹** (Choose project folder). The app registers the folder and recursively lists recognized images and videos. If the project has no saved proxy location, choose whether to store proxies inside the project or in another folder. Click **代理位置** (Proxy location) in the toolbar to change this choice later.
 2. Select a file to view its preview and available metadata. Videos play automatically by default. Turn off **自动播放视频** (Autoplay videos) to show a still preview on selection; the setting is saved for this project across launches. Click the preview or **播放** (Play) to start playback, and use the time slider to seek. Metadata and previews load in background workers.

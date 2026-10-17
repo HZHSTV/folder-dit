@@ -46,6 +46,12 @@ def main():
             contents = package / "Folder DIT.app" / "Contents"
             executables = contents / "MacOS"
             executables.mkdir(parents=True)
+            resources = contents / "Resources"
+            resources.mkdir()
+            shutil.copy2(
+                Path(__file__).resolve().parents[2] / "assets" / "app-icon.icns",
+                resources / "app-icon.icns",
+            )
             shutil.copy2(binary, executables / "folder")
             (executables / "folder").chmod(0o755)
             launcher = executables / "launch"
@@ -62,6 +68,7 @@ def main():
                     "CFBundleIdentifier": "local.folder-dit.desktop",
                     "CFBundleExecutable": "launch",
                     "CFBundlePackageType": "APPL",
+                    "CFBundleIconFile": "app-icon.icns",
                     "CFBundleShortVersionString": version,
                     "CFBundleVersion": version,
                     "NSHighResolutionCapable": True,
