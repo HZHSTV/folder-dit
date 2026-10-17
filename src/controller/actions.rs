@@ -1,0 +1,165 @@
+use super::*;
+use std::path::Path;
+
+impl Controller {
+    pub(crate) fn set_autoplay(&mut self, enabled: bool) {
+        self.model.preferences.autoplay = enabled;
+        self.model.autoplay_pending = false;
+        if !enabled && self.model.is_playing {
+            if let Some(playback) = &self.playback {
+                playback.control.pause();
+                while playback.receiver.try_recv().is_ok() {}
+            }
+            self.model.is_playing = false;
+        }
+        if let Some(root) = &self.model.project_root {
+            if let Err(error) = self.model.preferences.save(root) {
+                self.model.message = format!("播放设置保存失败：{error}");
+            }
+        }
+    }
+
+    pub(crate) fn set_file_view(&mut self, file_view: FileView) {
+        self.model.preferences.file_view = file_view;
+        self.model.scroll_to_selected = true;
+        if self.model.config_error.is_none() {
+            if let Some(root) = &self.model.project_root {
+                if let Err(error) = self.model.preferences.save(root) {
+                    self.model.message = format!("视图设置保存失败：{error}");
+                }
+            }
+        }
+    }
+
+    pub(crate) fn open_proxy_location(&mut self) {
+        self.stop_playback();
+        self.stop_idle_proxy();
+        self.model.show_proxy_location = true;
+    }
+
+    pub(crate) fn close_proxy_location(&mut self) {
+        self.model.show_proxy_location = false;
+        self.model.loaded_preview_seconds = None;
+    }
+
+    pub(crate) fn cancel_video_export(&mut self) {
+        if let Some(job) = &self.export_job {
+            job.cancel.store(true, Ordering::Relaxed);
+            self.model.message = "正在取消导出…".into();
+        }
+    }
+
+    pub(crate) fn prepare_video_export(&mut self) -> Option<(PathBuf, f64, f64)> {
+        self.pause_idle_proxy();
+        if let Some(worker) = &self.selected_proxy {
+            worker.set_foreground_busy(true);
+        }
+        if self.export_job.is_some() {
+            return None;
+        }
+        let Some((start, end)) = self.selected_video_range() else {
+            self.model.message = "请用 I / O 或标记按钮设置有效范围，出点必须晚于入点".into();
+            return None;
+        };
+        let source = self.model.items[self.model.selected?].absolute_path.clone();
+        Some((source, start, end))
+    }
+
+    pub(crate) fn seek_preview(&mut self, seconds: f64, repaint: &Repaint) {
+        self.model.preview_seconds = seconds;
+        self.model.loaded_preview_seconds = None;
+        self.preview_change_at = Some(Instant::now());
+        self.stop_playback();
+        self.model.autoplay_pending = false;
+        self.model.playback_image = None;
+        repaint.request_repaint_after(Duration::from_millis(150));
+    }
+
+    pub(crate) fn clear_video_range_mark(&mut self, mark_in: bool) {
+        if mark_in {
+            self.model.split_in = None;
+        } else {
+            self.model.split_out = None;
+        }
+    }
+
+    pub(crate) fn clear_video_range(&mut self) {
+        self.model.split_in = None;
+        self.model.split_out = None;
+        self.model.split_source = None;
+    }
+
+    pub(crate) fn clear_display_label(&mut self, media: &Path) {
+        let mut next = self.model.tags.clone();
+        next.display_labels.remove(media);
+        self.commit_tags(next);
+    }
+
+    pub(crate) fn save_manual_date(&mut self, media: &Path) {
+        let value = self.model.manual_date_input.trim().to_string();
+        let mut next = self.model.tags.clone();
+        if value.is_empty() {
+            next.manual_dates.remove(media);
+        } else if folder::file_ops::is_valid_manual_date(&value) {
+            next.manual_dates.insert(media.to_path_buf(), value);
+        } else {
+            return;
+        }
+        self.commit_tags(next);
+    }
+
+    pub(crate) fn clear_tag(&mut self, media: &Path, tree: TagTree) {
+        let mut next = self.model.tags.clone();
+        next.clear(media, tree);
+        self.commit_tags(next);
+    }
+
+    pub(crate) fn save_draft_rule(&mut self) {
+        let mut next = self.model.tags.clone();
+        let mut draft = self.model.draft_rule.clone();
+        draft.name = draft.name.trim().to_string();
+        draft.shortcut = draft
+            .shortcut
+            .map(|key| key.trim().to_string())
+            .filter(|key| !key.is_empty());
+        let result = if matches!(draft.shortcut.as_deref(), Some("I" | "O"))
+            && !self
+                .model
+                .tags
+                .rules
+                .iter()
+                .any(|old| old.id == draft.id && old.shortcut == draft.shortcut)
+        {
+            Err("I / O 已用于视频范围标记，请选择其他快捷键".into())
+        } else {
+            next.upsert(draft)
+        };
+        match result {
+            Ok(id) => {
+                if self.commit_tags(next) {
+                    self.model.draft_rule = self
+                        .model
+                        .tags
+                        .rules
+                        .iter()
+                        .find(|rule| rule.id == id)
+                        .unwrap()
+                        .clone();
+                }
+            }
+            Err(error) => self.model.message = format!("规则未保存：{error}"),
+        }
+    }
+
+    pub(crate) fn delete_draft_rule(&mut self) {
+        let mut next = self.model.tags.clone();
+        match next.delete(self.model.draft_rule.id) {
+            Ok(()) => {
+                if self.commit_tags(next) {
+                    self.model.draft_rule = empty_rule(TagTree::Category, None);
+                }
+            }
+            Err(error) => self.model.message = error,
+        }
+    }
+}

@@ -231,6 +231,17 @@ Image previews use the Rust `image` crate. Recognized file extensions do not gua
 
 See [AGENTS.md](AGENTS.md) for the source map and development guidance.
 
+The desktop application uses MVC to separate UI from application logic:
+
+| Layer | Source | Responsibility |
+| --- | --- | --- |
+| Model | `src/model.rs` | Application state and domain selectors, with no egui dependency |
+| Controller | `src/controller/` | Application actions, worker lifecycle, playback coordination, persistence, and explicit file mutations |
+| View | `src/view/` | egui panels, dialogs, textures, timeline rendering, and input adaptation |
+| Media services | `src/services/` | GUI-independent RGBA decoding and playback subprocesses |
+
+The view invokes controller actions when the user changes application state or saved data. The controller coordinates the model and existing library modules and owns cancellation and shutdown cleanup. Its `navigation.rs` handles selection, navigation, and shortcut actions. The view renders its panels in `toolbar.rs`, `sidebar.rs`, and `preview.rs`; `textures.rs` transfers decoded images from the model into GPU textures. `src/presentation.rs` supplies a GUI-independent repaint callback; `src/main.rs` wires startup, while `src/cli.rs` handles CLI dispatch. The existing domain and storage modules retain their public library APIs.
+
 Useful checks:
 
 ```sh
@@ -238,6 +249,6 @@ cargo test --locked
 cargo fmt --all -- --check
 ```
 
-Unit tests use inline modules and dedicated files such as `src/label_tests.rs` and `src/tagging_schema_tests.rs`. Media tests generate temporary videos with FFmpeg to exercise proxy generation, playback, and range export. Tests that return early when FFmpeg cannot start do not verify those media features in that environment. Use the running desktop application to check selection, duration badges, seeking, playback controls, range export, display names, and saved settings. Keep the English and Simplified Chinese README and repository guide synchronized when behavior changes.
+Application regression tests live under `src/tests/`; library tests use inline modules and dedicated files such as `src/tagging_schema_tests.rs`. Media tests generate temporary videos with FFmpeg to exercise proxy generation, playback, and range export. Tests that return early when FFmpeg cannot start do not verify those media features in that environment. Use the running desktop application to check selection, duration badges, seeking, playback controls, range export, display names, and saved settings. Keep the English and Simplified Chinese README and repository guide synchronized when behavior changes.
 
 Current incomplete features: directory-organization planning and execution exist in the source but have no entry point in the main interface; short-media warning settings are stored but not currently used to display warnings.

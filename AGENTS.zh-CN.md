@@ -5,7 +5,11 @@
 ## 项目结构
 
 - 项目是名为 `folder` 的单一 Cargo 包，采用 Rust 2024 edition，没有网页前端或应用服务器。
-- `src/main.rs` 负责 eframe/egui 桌面界面、命令行分发、工作线程消息通道、FFmpeg 播放、显示名称操作，以及回收站等明确修改文件的操作协调。
+- 桌面应用采用 MVC 设计。`src/main.rs` 负责启动组装，`src/cli.rs` 分发命令行命令。
+- `src/model.rs` 负责应用状态及领域查询，不依赖 egui。
+- `src/controller/` 协调状态转换、工作线程消息通道、持久化，以及回收站等明确修改文件的操作。`mod.rs` 负责运行时状态和生命周期；`project.rs`、`tagging.rs`、`preview.rs`、`proxy.rs`、`navigation.rs` 和 `actions.rs` 分组实现对应操作。控制器负责取消任务及退出清理。
+- `src/view/` 负责 eframe/egui 界面、纹理、控件状态、对话框和键盘输入。`mod.rs` 协调每帧更新；`toolbar.rs`、`sidebar.rs` 和 `preview.rs` 渲染面板；`media.rs`、`dialogs.rs`、`keyboard.rs`、`timeline.rs` 和 `formatting.rs` 提供相应渲染及输入辅助逻辑。`textures.rs` 将解码后的图像传入由视图持有的 GPU 纹理。视图通过调用控制器操作完成应用状态转换和持久化修改。
+- `src/services/media.rs` 将缩略图和预览解码为 RGBA 数据，`src/services/playback.rs` 负责播放子进程和帧传递。这些服务不依赖 egui；解码后的图像数据通过模型传递，`src/presentation.rs` 提供独立于 GUI 的重绘回调。
 - `src/lib.rs` 负责项目注册、扫描和媒体元数据分析。
 - `src/system_idle.rs` 读取 macOS/Windows 桌面会话的输入空闲时间；不支持或无效的读数应暂停后台工作。
 - `src/idle_proxy.rs` 逐段调度后台编码：立即准备所选视频，其他项目视频需等待输入空闲 60 秒。
@@ -19,7 +23,7 @@
 - `src/media_tree.rs` 根据已导入的素材路径构建带索引的纯目录树模型，不进行文件系统 I/O。
 - `src/tagging.rs` 负责标签模型、应用中的路径映射和旧版 TSV 读取。`src/tagging_sqlite.rs` 实现内置 SQLite 持久化；`src/tagging_schema.sql` 是版本 2 的权威结构定义。显示名称使用 `media_labels(media_id, display_label)`，关联到 `media(id, relative_path)`。
 - `src/file_ops.rs` 负责日期转换、不覆盖目标的文件移动，以及各操作系统的回收站实现。
-- 测试使用 `#[cfg(test)]` 模块，大多与代码内联；`src/label_tests.rs` 测试显示名称操作及源文件、播放状态保持不变，`src/tagging_schema_tests.rs` 测试迁移、规范化和约束。`examples/probe_check.rs` 是诊断示例，运行时应明确传入媒体路径。
+- 测试使用 `#[cfg(test)]` 模块。应用测试位于 `src/tests/`，涵盖显示名称操作、源文件及播放状态保持不变、项目状态转换和播放行为；库测试保留在对应模块旁，`src/tagging_schema_tests.rs` 测试迁移、规范化和约束。`examples/probe_check.rs` 是诊断示例，运行时应明确传入媒体路径。
 
 ## 命令与验证
 
@@ -37,6 +41,7 @@
 ## 工作约定
 
 - 保持修改范围集中，保留工作区中无关的现有修改。遵守 `.editorconfig`：使用 UTF-8、LF 换行，并保留文件末尾换行。
+- 保持 MVC 边界：模型及媒体服务不依赖 egui；持久化、文件修改、工作线程协调和应用状态转换放在控制器中；渲染、纹理、控件状态及输入适配放在视图中。持久化修改应通过控制器操作完成，不要在渲染闭包中写数据库或设置。
 - 除非任务要求本地化变更，否则保留现有中文界面文字。README 中的使用说明和行为描述应与实际控件一致。
 - 保持 `README.md` 与 `README.zh-CN.md`、`AGENTS.md` 与 `AGENTS.zh-CN.md` 内容等价，并提供双向语言链接。文档描述的行为或约定发生变化时，同步更新两种语言。
 - 扫描、元数据分析和解码必须在 GUI 更新路径之外进行。修改异步选择或预览行为时，保留现有工作线程结果有效性检查。

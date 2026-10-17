@@ -5,7 +5,11 @@
 ## Project shape
 
 - This is a single Cargo package named `folder`, using Rust edition 2024. There is no web frontend or application server.
-- `src/main.rs` owns the eframe/egui desktop UI, CLI dispatch, worker channels, FFmpeg playback, display-name actions, and coordination of explicit file mutations such as Trash.
+- The desktop application follows MVC. `src/main.rs` wires startup, and `src/cli.rs` dispatches CLI commands.
+- `src/model.rs` owns application state and domain selectors without egui dependencies.
+- `src/controller/` coordinates state transitions, worker channels, persistence, and explicit file mutations such as Trash. `mod.rs` owns runtime state and lifecycle; `project.rs`, `tagging.rs`, `preview.rs`, `proxy.rs`, `navigation.rs`, and `actions.rs` group the corresponding operations. The controller owns cancellation and shutdown cleanup.
+- `src/view/` owns the eframe/egui interface, textures, widget state, dialogs, and keyboard input. `mod.rs` coordinates the frame; `toolbar.rs`, `sidebar.rs`, and `preview.rs` render the panels; `media.rs`, `dialogs.rs`, `keyboard.rs`, `timeline.rs`, and `formatting.rs` provide their rendering and input helpers. `textures.rs` transfers decoded images to view-owned GPU textures. Views invoke controller actions for application transitions and durable changes.
+- `src/services/media.rs` decodes thumbnails and previews into RGBA data, and `src/services/playback.rs` owns playback subprocesses and frame delivery. These services do not depend on egui; decoded image data passes through the model, and `src/presentation.rs` provides the GUI-independent repaint callback.
 - `src/lib.rs` owns project registration, scanning, and media metadata probing.
 - `src/system_idle.rs` reads desktop-session input idle time on macOS/Windows; unsupported or invalid readings suspend background work.
 - `src/idle_proxy.rs` schedules one background chunk at a time: selected-video preparation runs immediately, and other project videos require 60 seconds of input inactivity.
@@ -19,7 +23,7 @@
 - `src/media_tree.rs` owns the pure indexed directory-tree model built from imported media paths, without filesystem I/O.
 - `src/tagging.rs` owns the tag model, path-based application maps, and legacy TSV loading. `src/tagging_sqlite.rs` implements bundled SQLite persistence; `src/tagging_schema.sql` is the canonical version-2 schema. Display labels use `media_labels(media_id, display_label)`, linked to `media(id, relative_path)`.
 - `src/file_ops.rs` owns date conversion, no-overwrite moves, and OS-specific Trash implementations.
-- Tests use `#[cfg(test)]` modules, mostly inline; `src/label_tests.rs` tests display-name actions and source/playback preservation, and `src/tagging_schema_tests.rs` tests migration, normalization, and constraints. `examples/probe_check.rs` is a diagnostic example that should receive an explicit media path.
+- Tests use `#[cfg(test)]` modules. Application tests live under `src/tests/`, including display-name actions, source/playback preservation, project transitions, and playback behavior; library tests remain alongside their modules, and `src/tagging_schema_tests.rs` tests migration, normalization, and constraints. `examples/probe_check.rs` is a diagnostic example that should receive an explicit media path.
 
 ## Commands and verification
 
@@ -37,6 +41,7 @@
 ## Working conventions
 
 - Keep changes focused and preserve unrelated working-tree edits. Follow `.editorconfig` for UTF-8, LF endings, and final newlines.
+- Preserve MVC boundaries: keep model and media services independent of egui; put persistence, file mutations, worker coordination, and application transitions in the controller; keep rendering, textures, widget state, and input adaptation in the view. Route durable changes through controller actions instead of writing databases or settings from rendering closures.
 - Preserve the current Chinese UI text unless the task calls for localization changes. Keep README usage and behavior descriptions consistent with implemented controls.
 - Keep `README.md` and `README.zh-CN.md`, and `AGENTS.md` and `AGENTS.zh-CN.md`, equivalent and linked in both directions. Update both languages when their documented behavior or instructions change.
 - Keep scanning, metadata probing, and decoding off the GUI update path. Preserve the existing worker-result checks when changing asynchronous selection or preview behavior.

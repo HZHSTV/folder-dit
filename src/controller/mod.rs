@@ -1,0 +1,143 @@
+//! Application orchestration. No egui widgets, textures, or native file dialogs.
+mod actions;
+mod navigation;
+mod preview;
+mod project;
+mod proxy;
+mod tagging;
+
+use crate::model::*;
+use crate::presentation::Repaint;
+use crate::services::media::{DecodedImage, load_preview_image, load_thumbnail};
+use crate::services::playback::*;
+use folder::idle_proxy::{IdleProxyStatus, IdleProxyWorker};
+use folder::media_identity::{
+    ScannedMediaIdentity, reconcile_media_identities, scan_media_identities,
+};
+use folder::media_tree::MediaTree;
+use folder::preferences::{FileView, ProjectConfig};
+use folder::proxy::{ProxyCache, ProxySize};
+use folder::tagging::{TagStore, TagTree};
+use folder::{AppConfig, MediaScanner, ProjectRegistry, ScanOptions};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub(crate) struct Controller {
+    pub(crate) model: AppModel,
+    pub(crate) export_job: Option<VideoExportJob>,
+    pub(crate) playback: Option<PlaybackState>,
+    pub(crate) preview_control: Option<Arc<PlaybackControl>>,
+    pub(crate) proxy_cache: Option<Arc<ProxyCache>>,
+    pub(crate) idle_proxy: Option<IdleProxyWorker>,
+    pub(crate) idle_proxy_scope: Option<IdleProxyScope>,
+    pub(crate) selected_proxy: Option<IdleProxyWorker>,
+    pub(crate) selected_proxy_scope: Option<SelectedProxyScope>,
+    pub(crate) buffered_cache: Option<Arc<ProxyCache>>,
+    pub(crate) buffered_generation: u64,
+    pub(crate) buffered_revision: Option<u64>,
+    pub(crate) buffered_request: Option<(u64, u64)>,
+    pub(crate) worker_sender: Sender<WorkerResult>,
+    pub(crate) worker_receiver: Receiver<WorkerResult>,
+    pub(crate) pending_probes: HashSet<PathBuf>,
+    pub(crate) pending_thumbnails: HashSet<PathBuf>,
+    pub(crate) failed_thumbnails: HashSet<PathBuf>,
+    pub(crate) preview_request: Option<(PathBuf, u64)>,
+    pub(crate) preview_generation: u64,
+    pub(crate) preview_change_at: Option<Instant>,
+    pub(crate) selected_at: Option<Instant>,
+}
+impl Default for Controller {
+    fn default() -> Self {
+        let (worker_sender, worker_receiver) = mpsc::channel();
+        Self {
+            model: AppModel::default(),
+            export_job: None,
+            playback: None,
+            preview_control: None,
+            proxy_cache: None,
+            idle_proxy: None,
+            idle_proxy_scope: None,
+            selected_proxy: None,
+            selected_proxy_scope: None,
+            buffered_cache: None,
+            buffered_generation: 0,
+            buffered_revision: None,
+            buffered_request: None,
+            worker_sender,
+            worker_receiver,
+            pending_probes: HashSet::new(),
+            pending_thumbnails: HashSet::new(),
+            failed_thumbnails: HashSet::new(),
+            preview_request: None,
+            preview_generation: 0,
+            preview_change_at: None,
+            selected_at: None,
+        }
+    }
+}
+
+pub(crate) struct IdleProxyScope {
+    pub(crate) root: PathBuf,
+    pub(crate) scan_generation: u64,
+    pub(crate) cache: Arc<ProxyCache>,
+    pub(crate) size: ProxySize,
+    pub(crate) sources: Vec<ProxySource>,
+}
+
+pub(crate) struct SelectedProxyScope {
+    pub(crate) root: Option<PathBuf>,
+    pub(crate) scan_generation: u64,
+    pub(crate) source: BufferedProxySource,
+    pub(crate) cache: Arc<ProxyCache>,
+    pub(crate) start_chunk: u64,
+}
+
+pub(crate) enum WorkerResult {
+    Scan(
+        u64,
+        PathBuf,
+        Result<(folder::ScanReport, Vec<ScannedMediaIdentity>), String>,
+    ),
+    Probe(PathBuf, Result<folder::MediaMetadata, folder::ProbeError>),
+    ImageValidation(PathBuf, Result<(), String>),
+    Preview(
+        u64,
+        PathBuf,
+        u64,
+        Result<(DecodedImage, Option<f64>), String>,
+    ),
+    ProxyRanges(
+        u64,
+        BufferedProxySource,
+        u64,
+        Result<Vec<(f64, f64)>, String>,
+    ),
+    Thumbnail(PathBuf, Result<DecodedImage, String>),
+    VideoExport(PathBuf, Result<(), String>),
+}
+
+pub(crate) struct VideoExportJob {
+    pub(crate) cancel: Arc<AtomicBool>,
+    pub(crate) worker: thread::JoinHandle<()>,
+}
+
+impl Drop for Controller {
+    fn drop(&mut self) {
+        self.stop_idle_proxy();
+        self.stop_playback();
+        if let Some(job) = self.export_job.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+            let _ = job.worker.join();
+        }
+        if let Some(path) = &self.model.tag_path {
+            if let Err(error) = self.model.tags.save_sqlite(path) {
+                eprintln!("退出前保存项目数据库失败：{error}");
+            }
+        }
+    }
+}
