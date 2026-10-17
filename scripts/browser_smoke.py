@@ -2,7 +2,7 @@
 """Exercise the compiled local browser host without opening a media project.
 
 Uses only Python's standard library. The child runs from a temporary directory
-with a separate recent-project registry, so asset checks also verify that the
+with separate recent-project and appearance settings, so asset checks verify that the
 executable does not depend on its source checkout at runtime.
 """
 
@@ -54,6 +54,7 @@ class BrowserHost:
     def __init__(self, binary: Path, directory: Path) -> None:
         environment = os.environ.copy()
         environment["FOLDER_PROJECT_REGISTRY"] = str(directory / "recent-projects.tsv")
+        environment["FOLDER_APPEARANCE_CONFIG"] = str(directory / "appearance.json")
         self.directory = directory
         self.origin = ""
         self.address: tuple[str, int] | None = None
@@ -304,6 +305,27 @@ def verify_malformed_requests(host: BrowserHost) -> None:
     print("PASS malformed requests, size limits, and incomplete-body deadline", flush=True)
 
 
+def verify_appearance(host: BrowserHost) -> None:
+    path = host.directory / "appearance.json"
+    require(not path.exists(), "Startup wrote appearance settings without a user action")
+    state = host.initial_state()
+    require(state.get("appearance") == {"mode": "auto", "error": None}, "Missing preference did not default to Auto")
+    status, _, body = host.request(
+        "/api/command", method="POST",
+        # This personal setting is independent of stale project generations.
+        value={"projectGeneration": 9999, "command": {"type": "appearance", "mode": "dark"}},
+    )
+    require(status == 200 and json.loads(body).get("ok") is True, "Unable to save appearance without an open project")
+    require(json.loads(path.read_text()) == {"version": 1, "mode": "dark"}, "Appearance was not persisted")
+    original = path.read_bytes()
+    status, _, _ = host.request(
+        "/api/command", method="POST",
+        value={"command": {"type": "appearance", "mode": "unknown"}},
+    )
+    require(status == 400 and path.read_bytes() == original, "Invalid appearance mutated settings")
+    print("PASS global appearance default, validation, and persistence", flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target" / "debug" / ("folder.exe" if os.name == "nt" else "folder"))
@@ -318,6 +340,7 @@ def main() -> int:
             state = host.initial_state()
             verify_boundaries(host, state)
             verify_malformed_requests(host)
+            verify_appearance(host)
             require(not list(host.directory.rglob(".dit-folder")), "Smoke test unexpectedly created project metadata")
             host.shutdown()
             print("PASS bounded shutdown and listening-port cleanup", flush=True)
@@ -328,6 +351,15 @@ def main() -> int:
             raise
         finally:
             host.cleanup()
+        # A fresh ephemeral port must still pick up the saved explicit choice.
+        restored = BrowserHost(binary, Path(temporary))
+        try:
+            restored.start()
+            require(restored.initial_state().get("appearance") == {"mode": "dark", "error": None}, "Appearance was lost across host/browser-origin restart")
+            restored.shutdown()
+            print("PASS appearance restored in a new host session", flush=True)
+        finally:
+            restored.cleanup()
     return 0
 
 

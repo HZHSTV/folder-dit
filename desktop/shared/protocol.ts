@@ -2,6 +2,7 @@
  * Rust validates every command again; only native dialogs supply filesystem destinations.
  */
 export type TagTree = 'category' | 'shot';
+export type AppearanceMode = 'auto' | 'light' | 'dark';
 export interface TagRule {
   id: number;
   tree: TagTree;
@@ -35,6 +36,7 @@ export interface MediaItem {
   error: string | null;
 }
 export interface AppState {
+  appearance: { mode: AppearanceMode; error: string | null };
   projectRoot: string | null;
   projectGeneration: number;
   items: MediaItem[];
@@ -62,6 +64,7 @@ export interface AppState {
   rules: TagRule[];
 }
 export type Command =
+  | { type: 'appearance'; mode: AppearanceMode }
   | { type: 'refresh' }
   | { type: 'select'; index: number }
   | { type: 'navigate'; forward: boolean }

@@ -115,6 +115,7 @@ fn ipc_transport_caps_input_and_handles_unterminated_last_line() {
 }
 #[test]
 fn ipc_shutdown_and_eof_deliver_json_only_and_return() {
+    let fixture = Fixture::new();
     for shutdown in [false, true] {
         let (sender, receiver) = mpsc::sync_channel(2);
         if shutdown {
@@ -127,7 +128,13 @@ fn ipc_shutdown_and_eof_deliver_json_only_and_return() {
         sender.send(transport::Input::Eof).unwrap();
         let (writer, output) = mpsc::sync_channel(16);
         let started = Instant::now();
-        run_session(receiver, &writer, &AtomicBool::new(false)).unwrap();
+        run_session(
+            receiver,
+            &writer,
+            &AtomicBool::new(false),
+            Ok(fixture.0.join("appearance.json")),
+        )
+        .unwrap();
         assert!(started.elapsed() < Duration::from_secs(1));
         drop(writer);
         let mut bytes = Vec::new();
@@ -145,14 +152,20 @@ fn ipc_shutdown_and_eof_deliver_json_only_and_return() {
 }
 #[test]
 fn ipc_full_output_does_not_block_shutdown_or_accumulate_replies() {
+    let fixture = Fixture::new();
     let (writer, _output) = mpsc::sync_channel(1);
     writer.send(vec![1]).unwrap();
     let (_sender, receiver) = mpsc::sync_channel(1);
     let started = Instant::now();
     assert!(
-        run_session(receiver, &writer, &AtomicBool::new(false))
-            .unwrap_err()
-            .contains("not consuming")
+        run_session(
+            receiver,
+            &writer,
+            &AtomicBool::new(false),
+            Ok(fixture.0.join("appearance.json"))
+        )
+        .unwrap_err()
+        .contains("not consuming")
     );
     assert!(started.elapsed() < Duration::from_millis(250));
     assert!(!enqueue_optional(&writer, vec![2]).unwrap());
@@ -390,13 +403,127 @@ fn ipc_export_refuses_existing_source_and_invalid_project_path() {
 }
 #[test]
 fn ipc_output_disconnect_stops_even_when_model_has_not_changed() {
+    let fixture = Fixture::new();
     let (_sender, receiver) = mpsc::sync_channel(1);
     let (writer, _output) = mpsc::sync_channel(2);
     assert!(
-        run_session(receiver, &writer, &AtomicBool::new(true))
-            .unwrap_err()
-            .contains("disconnected")
+        run_session(
+            receiver,
+            &writer,
+            &AtomicBool::new(true),
+            Ok(fixture.0.join("appearance.json"))
+        )
+        .unwrap_err()
+        .contains("disconnected")
     );
+}
+
+#[test]
+fn ipc_first_snapshot_contains_persisted_appearance() {
+    use folder::appearance::{self, AppearanceMode};
+    let fixture = Fixture::new();
+    let path = fixture.0.join("appearance.json");
+    appearance::save(&path, AppearanceMode::Dark).unwrap();
+    let (sender, receiver) = mpsc::sync_channel(1);
+    sender.send(transport::Input::Eof).unwrap();
+    let (writer, output) = mpsc::sync_channel(2);
+    run_session(receiver, &writer, &AtomicBool::new(false), Ok(path)).unwrap();
+    let first: Value = serde_json::from_slice(&output.recv().unwrap()).unwrap();
+    assert_eq!(
+        first["state"]["appearance"],
+        json!({"mode":"dark","error":null})
+    );
+    assert!(first["state"]["projectRoot"].is_null());
+}
+
+#[test]
+fn ipc_appearance_is_global_and_survives_project_settings_and_restart() {
+    use folder::appearance::AppearanceMode;
+    let fixture = Fixture::new();
+    let path = fixture.0.join("global/appearance.json");
+    let mut session = Session::default();
+    session.controller.load_appearance(Ok(path.clone()));
+    assert!(session.controller.model.project_root.is_none());
+    assert!(!path.exists());
+    // A stale project generation cannot block a global preference change.
+    session
+        .execute_scoped(
+            Command::Appearance {
+                mode: AppearanceMode::Dark,
+            },
+            Some(123),
+            &Repaint::default(),
+        )
+        .unwrap();
+    for project in ["first-project", "second-project"] {
+        let root = fixture.0.join(project);
+        std::fs::create_dir_all(&root).unwrap();
+        session.controller.model.project_root = Some(root.clone());
+        session.controller.load_project_config();
+        assert_eq!(
+            session.snapshot()["appearance"],
+            json!({"mode":"dark","error":null})
+        );
+        assert!(!root.join("appearance.json").exists());
+    }
+    let mut reopened = Session::default();
+    reopened.controller.load_appearance(Ok(path));
+    assert_eq!(
+        reopened.snapshot()["appearance"],
+        json!({"mode":"dark","error":null})
+    );
+    assert!(reopened.controller.model.project_root.is_none());
+}
+
+#[test]
+fn ipc_appearance_preserves_invalid_settings_and_keeps_mode_on_save_failure() {
+    use folder::appearance::{self, AppearanceMode};
+    let fixture = Fixture::new();
+    let path = fixture.0.join("appearance.json");
+    appearance::save(&path, AppearanceMode::Dark).unwrap();
+    let mut session = Session::default();
+    session.controller.load_appearance(Ok(path.clone()));
+    let future = r#"{"version":2,"mode":"light"}"#;
+    std::fs::write(&path, future).unwrap();
+    assert!(execute(&mut session, json!({"type":"appearance","mode":"light"})).is_err());
+    assert_eq!(
+        session.controller.model.appearance_mode,
+        AppearanceMode::Dark
+    );
+    assert!(session.controller.model.appearance_error.is_some());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), future);
+    let mut reopened = Session::default();
+    reopened.controller.load_appearance(Ok(path.clone()));
+    assert_eq!(
+        reopened.controller.model.appearance_mode,
+        AppearanceMode::Auto
+    );
+    assert!(reopened.controller.model.appearance_error.is_some());
+    assert!(execute(&mut reopened, json!({"type":"appearance","mode":"auto"})).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), future);
+    // A non-file destination fails without changing the last applied mode.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(execute(&mut session, json!({"type":"appearance","mode":"light"})).is_err());
+    assert_eq!(
+        session.controller.model.appearance_mode,
+        AppearanceMode::Dark
+    );
+    std::fs::remove_dir(&path).unwrap();
+    execute(&mut session, json!({"type":"appearance","mode":"light"})).unwrap();
+    assert_eq!(
+        session.controller.model.appearance_mode,
+        AppearanceMode::Light
+    );
+    assert!(session.controller.model.appearance_error.is_none());
+}
+
+#[test]
+fn ipc_appearance_protocol_rejects_unknown_modes() {
+    for mode in ["system", "Dark", "", "unknown"] {
+        let request = json!({"id":1,"command":{"type":"appearance","mode":mode}});
+        assert!(parse_request(&serde_json::to_vec(&request).unwrap()).is_err());
+    }
 }
 
 #[test]

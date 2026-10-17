@@ -1,0 +1,210 @@
+//! Global browser appearance, independent of media projects and loopback ports.
+use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppearanceMode {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AppearanceConfig {
+    version: u32,
+    mode: AppearanceMode,
+}
+
+pub fn default_path() -> Result<PathBuf, String> {
+    if let Some(value) = std::env::var_os("FOLDER_APPEARANCE_CONFIG") {
+        return override_path(&value);
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .ok_or_else(|| "无法确定用户主目录".to_string())?;
+    Ok(PathBuf::from(home).join(".folder/appearance.json"))
+}
+
+fn override_path(value: &OsStr) -> Result<PathBuf, String> {
+    let path = PathBuf::from(value);
+    if !path.is_absolute() || path.file_name().is_none() {
+        return Err("FOLDER_APPEARANCE_CONFIG 必须是外观配置文件的绝对路径".into());
+    }
+    Ok(path)
+}
+
+/// Missing settings use Auto without creating a file or directory.
+pub fn load(path: &Path) -> Result<AppearanceMode, String> {
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // A dangling link is an existing authoritative entry, not missing
+            // settings that a save may silently replace.
+            if path.symlink_metadata().is_ok() {
+                return Err("外观配置文件无法读取，原文件已保留".into());
+            }
+            return Ok(AppearanceMode::Auto);
+        }
+        Err(error) => return Err(format!("无法读取外观配置：{error}")),
+    };
+    let config: AppearanceConfig =
+        serde_json::from_str(&contents).map_err(|error| format!("外观配置格式无效：{error}"))?;
+    if config.version != 1 {
+        return Err(format!(
+            "不支持外观配置版本 {}，原文件已保留",
+            config.version
+        ));
+    }
+    Ok(config.mode)
+}
+
+/// Publish a complete replacement only after validating the existing file.
+/// Errors leave the requested mode unapplied and preserve existing settings.
+pub fn save(path: &Path, mode: AppearanceMode) -> Result<(), String> {
+    load(path)?;
+    let filename = path.file_name().ok_or("外观配置路径缺少文件名")?;
+    let parent = path.parent().ok_or("外观配置路径缺少目录")?;
+    fs::create_dir_all(parent).map_err(|error| format!("无法创建外观配置目录：{error}"))?;
+    let mut temporary_name = filename.to_os_string();
+    temporary_name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        TEMPORARY_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let temporary = path.with_file_name(temporary_name);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| format!("无法创建临时外观配置：{error}"))?;
+    let result = (|| {
+        serde_json::to_writer_pretty(&mut file, &AppearanceConfig { version: 1, mode })
+            .map_err(|error| format!("无法写入外观配置：{error}"))?;
+        file.write_all(b"\n")
+            .and_then(|()| file.sync_all())
+            .map_err(|error| format!("无法同步外观配置：{error}"))?;
+        drop(file);
+        // A different launch or external editor may have changed the file while
+        // the replacement was written. Revalidate immediately before publishing.
+        load(path)?;
+        if path.symlink_metadata().is_ok() {
+            fs::rename(&temporary, path).map_err(|error| format!("无法替换外观配置：{error}"))?;
+        } else {
+            crate::file_ops::publish_file_without_overwrite(&temporary, path)
+                .map_err(|error| format!("无法保存外观配置：{error}"))?;
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_file(&temporary);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            Self(std::env::temp_dir().join(format!(
+                "folder-appearance-{}-{unique}-{}",
+                std::process::id(),
+                FIXTURE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            )))
+        }
+        fn path(&self) -> PathBuf {
+            self.0.join("settings/appearance.json")
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn missing_appearance_defaults_to_auto_without_writes() {
+        let fixture = Fixture::new();
+        assert_eq!(load(&fixture.path()).unwrap(), AppearanceMode::Auto);
+        assert!(!fixture.0.exists());
+    }
+
+    #[test]
+    fn all_modes_roundtrip_in_one_versioned_global_file() {
+        let fixture = Fixture::new();
+        for (mode, wire) in [
+            (AppearanceMode::Dark, "dark"),
+            (AppearanceMode::Light, "light"),
+            (AppearanceMode::Auto, "auto"),
+        ] {
+            save(&fixture.path(), mode).unwrap();
+            assert_eq!(load(&fixture.path()).unwrap(), mode);
+            let json: serde_json::Value =
+                serde_json::from_slice(&fs::read(fixture.path()).unwrap()).unwrap();
+            assert_eq!(json, serde_json::json!({"version":1,"mode":wire}));
+            assert_eq!(
+                fs::read_dir(fixture.path().parent().unwrap())
+                    .unwrap()
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_or_future_config_cannot_be_overwritten() {
+        let fixture = Fixture::new();
+        fs::create_dir_all(fixture.path().parent().unwrap()).unwrap();
+        for original in [
+            "not json",
+            r#"{"version":2,"mode":"dark"}"#,
+            r#"{"version":0,"mode":"dark"}"#,
+            r#"{"version":1,"mode":"unknown"}"#,
+            r#"{"mode":"dark"}"#,
+            r#"{"version":1,"mode":"auto","extra":true}"#,
+        ] {
+            fs::write(fixture.path(), original).unwrap();
+            assert!(load(&fixture.path()).is_err());
+            assert!(save(&fixture.path(), AppearanceMode::Light).is_err());
+            assert_eq!(fs::read_to_string(fixture.path()).unwrap(), original);
+            assert_eq!(
+                fs::read_dir(fixture.path().parent().unwrap())
+                    .unwrap()
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn override_requires_absolute_file_path() {
+        let fixture = Fixture::new();
+        assert_eq!(
+            override_path(fixture.path().as_os_str()).unwrap(),
+            fixture.path()
+        );
+        for path in [
+            Path::new(""),
+            Path::new("relative.json"),
+            std::env::temp_dir().ancestors().last().unwrap(),
+        ] {
+            assert!(override_path(path.as_os_str()).is_err());
+        }
+    }
+}

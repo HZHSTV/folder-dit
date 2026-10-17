@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
+pub mod appearance;
 pub mod file_ops;
 pub mod idle_proxy;
 pub mod media_identity;

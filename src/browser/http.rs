@@ -267,11 +267,12 @@ fn handle(mut request: Request, bridge: &Bridge, actions: &mpsc::SyncSender<Nati
                 if let Some(state) = bridge.state()
                     && kind != "preview_width"
                     && kind != "dialog"
+                    && kind != "appearance"
                     && value["projectGeneration"] != state["projectGeneration"]
                 {
                     return Err("素材列表已更新，请重试此操作".into());
                 }
-                let scope = if matches!(kind, "preview_width" | "dialog") {
+                let scope = if matches!(kind, "preview_width" | "dialog" | "appearance") {
                     None
                 } else {
                     value["projectGeneration"].as_u64()
@@ -349,6 +350,7 @@ fn renderer_command_allowed(kind: &str) -> bool {
     matches!(
         kind,
         "refresh"
+            | "appearance"
             | "select"
             | "navigate"
             | "filters"

@@ -72,7 +72,12 @@ pub(crate) fn run() -> Result<(), String> {
         closed.store(true, Ordering::Release);
         result
     });
-    let result = run_session(receiver, &writer, &output_closed);
+    let result = run_session(
+        receiver,
+        &writer,
+        &output_closed,
+        folder::appearance::default_path(),
+    );
     drop(writer);
     let deadline = Instant::now() + Duration::from_millis(500);
     while !output_thread.is_finished() && Instant::now() < deadline {
@@ -91,8 +96,10 @@ fn run_session(
     receiver: Receiver<transport::Input>,
     writer: &SyncSender<Vec<u8>>,
     output_closed: &AtomicBool,
+    appearance_path: Result<std::path::PathBuf, String>,
 ) -> Result<(), String> {
     let mut session = Session::default();
+    session.controller.load_appearance(appearance_path);
     let repaint = Repaint::new(|_| {});
     let mut last_state =
         serde_json::to_vec(&serde_json::json!({"event": "state", "state": session.snapshot()}))

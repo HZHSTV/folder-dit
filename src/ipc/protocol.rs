@@ -1,4 +1,5 @@
 //! Validated JSONL wire messages. Keep synchronized with desktop/shared/protocol.ts.
+use folder::appearance::AppearanceMode;
 use folder::preferences::FileView;
 use folder::tagging::{TagRule, TagTree};
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,9 @@ pub(super) struct Request {
     deny_unknown_fields
 )]
 pub(super) enum Command {
+    Appearance {
+        mode: AppearanceMode,
+    },
     Refresh,
     Select {
         index: usize,

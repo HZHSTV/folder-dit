@@ -68,6 +68,8 @@ An owner can request Developer ID signing and Apple notarization by manually run
 4. Apply tags to the selected file using its tag buttons or assigned shortcuts. Search by source filename/path or display name, applied tag, or an inclusive `YYYYMMDD` date range.
 5. Use **生成名称 (R)** (Generate name) for the selected categorized file, or **批量生成名称** (Generate names in bulk) for all categorized files in the project. Bulk generation skips uncategorized files and is not limited to the current search results. These actions save display names in SQLite without changing files on disk.
 
+Use **外观** (Appearance) in the browser interface to choose **跟随系统** (Auto), **浅色** (Light), or **深色** (Dark). Auto is the default and follows changes to the browser/system color scheme while the app is open. The choice is a personal preference shared across projects and remembered after restarting the app.
+
 The media panel defaults to **目录树** (Directory tree), with expandable folders built from the imported media paths. Switch to **列表** (List) for a flat view; the choice is remembered for the project. Searches show only branches containing matching files. In tree view, next/previous keyboard navigation follows the tree's file order and opens the selected file's parent folders.
 
 Video thumbnails, including tree leaves, show a duration badge in the bottom-right corner: `MM:SS`, or `H:MM:SS` for clips lasting at least an hour. `…` means metadata is loading; `--:--` means the duration is unavailable. Image thumbnails have no duration badge.
@@ -171,7 +173,11 @@ Each media project keeps its active database, settings, default proxies, and mig
   backups/
 ```
 
-SQLite may also create WAL and shared-memory sidecar files. Only the recent-project index remains at `~/.folder/projects.tsv` (`HOME`, falling back to `USERPROFILE`); it records project names and paths, not active tag metadata. Project IDs in that index are derived from the project path. For isolated development or smoke-test sessions, set `FOLDER_PROJECT_REGISTRY` to an absolute registry-file path. This changes only the recent-project index; project databases and settings remain inside each media project. Leave it unset for normal use.
+SQLite may also create WAL and shared-memory sidecar files. The recent-project index is stored at `~/.folder/projects.tsv` (`HOME`, falling back to `USERPROFILE`); it records project names and paths, not active tag metadata. Project IDs in that index are derived from the project path.
+
+The global appearance preference is stored separately at `~/.folder/appearance.json`, for example `{"version":1,"mode":"auto"}`. The supported modes are `"auto"`, `"light"`, and `"dark"`. A missing file defaults to Auto; an invalid existing file is preserved and reported as an error. Appearance does not change project configuration or the database schema; active media metadata remains inside each project.
+
+For isolated development or smoke-test sessions, set `FOLDER_PROJECT_REGISTRY` and `FOLDER_APPEARANCE_CONFIG` to separate absolute temporary file paths. The first changes only the recent-project index, and the second changes only the appearance preference file. Leave both unset for normal use.
 
 On first opening an older project, the app migrates its old home-directory database or legacy TSV into `.dit-folder`. SQLite migration uses the online backup API, including committed WAL data, and validates the snapshot before publishing the upgraded database. A recovery copy is saved in `.dit-folder/backups`. The old home-directory database is left untouched for recovery; once the local database exists, it is authoritative and the app no longer reads or writes the old database. Invalid local metadata produces an error instead of being silently replaced.
 

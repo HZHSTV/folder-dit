@@ -51,8 +51,9 @@ impl Session {
         expected_generation: Option<u64>,
         repaint: &Repaint,
     ) -> Result<(), String> {
-        if expected_generation
-            .is_some_and(|expected| expected > MAX_SAFE_ID || expected != self.generation)
+        if !matches!(command, Command::Appearance { .. })
+            && expected_generation
+                .is_some_and(|expected| expected > MAX_SAFE_ID || expected != self.generation)
         {
             return Err("项目或素材列表已更新，请等待界面刷新后重试".into());
         }
@@ -71,6 +72,7 @@ impl Session {
             return Err("请先关闭对话框".into());
         }
         match command {
+            Command::Appearance { mode } => self.controller.set_appearance(mode)?,
             Command::OpenProject { path } => {
                 let path = directory(&path)?;
                 self.controller.open_project(path, repaint);
