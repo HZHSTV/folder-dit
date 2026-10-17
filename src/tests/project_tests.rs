@@ -56,12 +56,13 @@ fn completed_scan_relocates_labels_and_persists_same_media_id() {
     let item = fixture.media("new.mov");
     let identities = scan_media_identities(std::slice::from_ref(&item));
     let mut app = FolderApp::default();
-    app.project_root = Some(fixture.0.clone());
-    app.tag_path = Some(database.clone());
-    app.tags = tags;
-    app.scan_generation = 7;
-    app.scanning = true;
-    app.worker_sender
+    app.controller.model.project_root = Some(fixture.0.clone());
+    app.controller.model.tag_path = Some(database.clone());
+    app.controller.model.tags = tags;
+    app.controller.model.scan_generation = 7;
+    app.controller.model.scanning = true;
+    app.controller
+        .worker_sender
         .send(WorkerResult::Scan(
             7,
             fixture.0.clone(),
@@ -74,7 +75,7 @@ fn completed_scan_relocates_labels_and_persists_same_media_id() {
             )),
         ))
         .unwrap();
-    app.poll_workers(&egui::Context::default());
+    app.controller.poll_workers(&Repaint::default());
     let saved = TagStore::load_sqlite_readonly(&database).unwrap();
     assert_eq!(
         saved.display_label(std::path::Path::new("new.mov")),
@@ -82,34 +83,35 @@ fn completed_scan_relocates_labels_and_persists_same_media_id() {
     );
     assert_eq!(saved.media_records[&PathBuf::from("new.mov")].id, id);
     assert!(!saved.media_records.contains_key(&PathBuf::from("old.mov")));
-    assert_eq!(app.items.len(), 1);
-    assert!(!app.scanning);
-    assert!(app.message.contains("已识别 1 个移动文件"));
+    assert_eq!(app.controller.model.items.len(), 1);
+    assert!(!app.controller.model.scanning);
+    assert!(app.controller.model.message.contains("已识别 1 个移动文件"));
 }
 
 #[test]
 fn older_scan_cannot_replace_current_project_inventory() {
     let fixture = ProjectFixture::new();
     let mut app = FolderApp::default();
-    app.project_root = Some(fixture.0.clone());
-    app.scan_generation = 2;
-    app.scanning = true;
-    app.worker_sender
+    app.controller.model.project_root = Some(fixture.0.clone());
+    app.controller.model.scan_generation = 2;
+    app.controller.model.scanning = true;
+    app.controller
+        .worker_sender
         .send(WorkerResult::Scan(
             1,
             fixture.0.clone(),
             Ok((folder::ScanReport::default(), vec![])),
         ))
         .unwrap();
-    app.poll_workers(&egui::Context::default());
-    assert!(app.scanning);
-    assert!(app.tag_path.is_none());
+    app.controller.poll_workers(&Repaint::default());
+    assert!(app.controller.model.scanning);
+    assert!(app.controller.model.tag_path.is_none());
 }
 
 fn video_app() -> FolderApp {
     let mut app = FolderApp::default();
     let absolute_path = PathBuf::from("/tmp/range-fixture.mov");
-    app.items.push(folder::MediaItem {
+    app.controller.model.items.push(folder::MediaItem {
         relative_path: PathBuf::from("range-fixture.mov"),
         absolute_path: absolute_path.clone(),
         media_type: folder::MediaType::Video,
@@ -127,47 +129,47 @@ fn video_app() -> FolderApp {
         }),
         probe_error: None,
     });
-    app.selected = Some(0);
-    app.preview_path = Some(absolute_path);
-    app.show_proxy_location = false;
+    app.controller.model.selected = Some(0);
+    app.controller.model.preview_path = Some(absolute_path);
+    app.controller.model.show_proxy_location = false;
     app
 }
 
 #[test]
 fn range_markers_swap_reversed_points_and_reject_equal_or_incomplete_range() {
     let mut app = video_app();
-    app.preview_seconds = 4.25;
-    app.mark_video_range(true);
-    assert_eq!(app.selected_video_range(), None);
-    app.preview_seconds = 2.0;
-    app.mark_video_range(false);
-    assert_eq!(app.selected_video_range(), Some((2.0, 4.25)));
-    assert!(app.message.contains("已自动交换"));
-    app.preview_seconds = 6.0;
-    app.mark_video_range(true);
-    assert_eq!(app.selected_video_range(), Some((4.25, 6.0)));
-    app.preview_seconds = 4.25;
-    app.mark_video_range(false);
+    app.controller.model.preview_seconds = 4.25;
+    app.controller.mark_video_range(true);
+    assert_eq!(app.controller.selected_video_range(), None);
+    app.controller.model.preview_seconds = 2.0;
+    app.controller.mark_video_range(false);
+    assert_eq!(app.controller.selected_video_range(), Some((2.0, 4.25)));
+    assert!(app.controller.model.message.contains("已自动交换"));
+    app.controller.model.preview_seconds = 6.0;
+    app.controller.mark_video_range(true);
+    assert_eq!(app.controller.selected_video_range(), Some((4.25, 6.0)));
+    app.controller.model.preview_seconds = 4.25;
+    app.controller.mark_video_range(false);
     assert_eq!(
-        app.selected_video_range(),
+        app.controller.selected_video_range(),
         None,
         "equal points cannot export"
     );
-    app.preview_seconds = 11.5;
-    app.mark_video_range(false);
-    assert_eq!(app.selected_video_range(), Some((4.25, 11.5)));
-    let mut other = app.items[0].clone();
+    app.controller.model.preview_seconds = 11.5;
+    app.controller.mark_video_range(false);
+    assert_eq!(app.controller.selected_video_range(), Some((4.25, 11.5)));
+    let mut other = app.controller.model.items[0].clone();
     other.absolute_path = PathBuf::from("/tmp/other-video.mov");
-    app.items.push(other);
-    app.selected = Some(1);
+    app.controller.model.items.push(other);
+    app.controller.model.selected = Some(1);
     assert_eq!(
-        app.selected_video_range(),
+        app.controller.selected_video_range(),
         None,
         "a different video must not inherit the previous range"
     );
-    app.selected = Some(0);
-    app.items[0].media_type = folder::MediaType::Image;
-    assert_eq!(app.selected_video_range(), None);
+    app.controller.model.selected = Some(0);
+    app.controller.model.items[0].media_type = folder::MediaType::Image;
+    assert_eq!(app.controller.selected_video_range(), None);
 }
 
 #[test]
@@ -179,8 +181,8 @@ fn io_shortcuts_mark_video_but_respect_text_entry() {
         (egui::Key::O, 9.0, true),
         (egui::Key::O, 12.0, false),
     ] {
-        app.preview_seconds = seconds;
-        app.text_input_focused = typing;
+        app.controller.model.preview_seconds = seconds;
+        app.view.text_input_focused = typing;
         let input = egui::RawInput {
             events: vec![egui::Event::Key {
                 key,
@@ -193,7 +195,7 @@ fn io_shortcuts_mark_video_but_respect_text_entry() {
         };
         let _ = context.run(input, |ctx| app.handle_keyboard(ctx));
         if typing {
-            assert!(app.split_out.is_none());
+            assert!(app.controller.model.split_out.is_none());
         }
         let _ = context.run(
             egui::RawInput {
@@ -209,7 +211,7 @@ fn io_shortcuts_mark_video_but_respect_text_entry() {
             |_| {},
         );
     }
-    assert_eq!(app.selected_video_range(), Some((3.0, 12.0)));
+    assert_eq!(app.controller.selected_video_range(), Some((3.0, 12.0)));
 }
 
 fn space_input(repeat: bool, modifiers: egui::Modifiers) -> egui::RawInput {
@@ -230,27 +232,30 @@ fn space_pauses_and_resumes_once_with_timeline_focus() {
     let mut app = video_app();
     let control = Arc::new(PlaybackControl::default());
     let (_sender, receiver) = mpsc::sync_channel(2);
-    app.playback = Some(PlaybackState {
+    app.controller.playback = Some(PlaybackState {
         control: control.clone(),
         receiver,
     });
-    app.is_playing = true;
-    app.preview_seconds = 5.25;
+    app.controller.model.is_playing = true;
+    app.controller.model.preview_seconds = 5.25;
     let context = egui::Context::default();
     let timeline_id = egui::Id::new("test-timeline");
-    app.timeline_slider_id = Some(timeline_id);
+    app.view.timeline_slider_id = Some(timeline_id);
     let _ = context.run(space_input(false, egui::Modifiers::NONE), |ctx| {
         ctx.memory_mut(|memory| memory.request_focus(timeline_id));
         app.handle_keyboard(ctx);
         assert!(!ctx.input(|input| input.key_pressed(egui::Key::Space)));
     });
-    assert!(!app.is_playing);
+    assert!(!app.controller.model.is_playing);
     assert!(*control.paused.lock().unwrap());
     let _ = context.run(space_input(true, egui::Modifiers::NONE), |ctx| {
         app.handle_keyboard(ctx);
         assert!(!ctx.input(|input| input.key_pressed(egui::Key::Space)));
     });
-    assert!(!app.is_playing, "holding Space must not resume playback");
+    assert!(
+        !app.controller.model.is_playing,
+        "holding Space must not resume playback"
+    );
     let mut release = space_input(false, egui::Modifiers::NONE);
     if let egui::Event::Key { pressed, .. } = &mut release.events[0] {
         *pressed = false;
@@ -259,10 +264,10 @@ fn space_pauses_and_resumes_once_with_timeline_focus() {
     let _ = context.run(space_input(false, egui::Modifiers::NONE), |ctx| {
         app.handle_keyboard(ctx);
     });
-    assert!(app.is_playing);
+    assert!(app.controller.model.is_playing);
     assert!(!*control.paused.lock().unwrap());
     assert_eq!(
-        app.preview_seconds, 5.25,
+        app.controller.model.preview_seconds, 5.25,
         "resume must preserve the playhead"
     );
 }
@@ -271,15 +276,15 @@ fn space_pauses_and_resumes_once_with_timeline_focus() {
 fn space_respects_text_dialogs_modifiers_and_video_selection() {
     for case in 0..11 {
         let mut app = video_app();
-        app.is_playing = true;
+        app.controller.model.is_playing = true;
         let mut modifiers = egui::Modifiers::NONE;
         match case {
-            0 => app.text_input_focused = true,
-            1 => app.show_rules = true,
-            2 => app.show_proxy_location = true,
-            3 => app.show_organize_plan = true,
-            4 => app.items[0].media_type = folder::MediaType::Image,
-            5 => app.selected = None,
+            0 => app.view.text_input_focused = true,
+            1 => app.controller.model.show_rules = true,
+            2 => app.controller.model.show_proxy_location = true,
+            3 => app.controller.model.show_organize_plan = true,
+            4 => app.controller.model.items[0].media_type = folder::MediaType::Image,
+            5 => app.controller.model.selected = None,
             6 => modifiers.shift = true,
             7 => modifiers.ctrl = true,
             8 => modifiers.alt = true,
@@ -292,7 +297,10 @@ fn space_respects_text_dialogs_modifiers_and_video_selection() {
             app.handle_keyboard(ctx);
             assert!(ctx.input(|input| input.key_pressed(egui::Key::Space)));
         });
-        assert!(app.is_playing, "Space must be ignored for case {case}");
+        assert!(
+            app.controller.model.is_playing,
+            "Space must be ignored for case {case}"
+        );
     }
 }
 
@@ -309,15 +317,15 @@ fn paused_arrows_step_exact_frames_cancel_old_decoder_and_set_precise_io() {
     let mut app = video_app();
     let control = Arc::new(PlaybackControl::default());
     let (_sender, receiver) = mpsc::sync_channel(2);
-    app.playback = Some(PlaybackState {
+    app.controller.playback = Some(PlaybackState {
         control: control.clone(),
         receiver,
     });
-    app.preview_seconds = 5.14; // The still preview shows frame 124 at 24 fps.
-    app.autoplay_pending = true;
+    app.controller.model.preview_seconds = 5.14; // The still preview shows frame 124 at 24 fps.
+    app.controller.model.autoplay_pending = true;
     let context = egui::Context::default();
     let timeline_id = egui::Id::new("test-timeline");
-    app.timeline_slider_id = Some(timeline_id);
+    app.view.timeline_slider_id = Some(timeline_id);
     let _ = context.run(
         arrow_input(egui::Key::ArrowLeft, false, egui::Modifiers::NONE),
         |ctx| {
@@ -326,21 +334,21 @@ fn paused_arrows_step_exact_frames_cancel_old_decoder_and_set_precise_io() {
             assert!(!ctx.input(|input| input.key_pressed(egui::Key::ArrowLeft)));
         },
     );
-    assert_eq!(app.preview_seconds, 123.0 / 24.0);
+    assert_eq!(app.controller.model.preview_seconds, 123.0 / 24.0);
     assert!(control.stop.load(Ordering::Relaxed));
-    assert!(app.playback.is_none());
-    assert!(!app.is_playing);
-    assert!(!app.autoplay_pending);
-    app.mark_video_range(true);
+    assert!(app.controller.playback.is_none());
+    assert!(!app.controller.model.is_playing);
+    assert!(!app.controller.model.autoplay_pending);
+    app.controller.mark_video_range(true);
     for repeat in [false, true] {
         let _ = context.run(
             arrow_input(egui::Key::ArrowRight, repeat, egui::Modifiers::NONE),
             |ctx| app.handle_keyboard(ctx),
         );
     }
-    app.mark_video_range(false);
+    app.controller.mark_video_range(false);
     assert_eq!(
-        app.selected_video_range(),
+        app.controller.selected_video_range(),
         Some((123.0 / 24.0, 125.0 / 24.0))
     );
 }
@@ -349,16 +357,16 @@ fn paused_arrows_step_exact_frames_cancel_old_decoder_and_set_precise_io() {
 fn arrows_preserve_playback_and_do_not_interfere_with_text_or_dialogs() {
     for case in 0..9 {
         let mut app = video_app();
-        app.preview_seconds = 5.0;
+        app.controller.model.preview_seconds = 5.0;
         let mut modifiers = egui::Modifiers::NONE;
         match case {
-            0 => app.is_playing = true,
-            1 => app.text_input_focused = true,
-            2 => app.show_rules = true,
-            3 => app.show_proxy_location = true,
-            4 => app.show_organize_plan = true,
-            5 => app.items[0].media_type = folder::MediaType::Image,
-            6 => app.selected = None,
+            0 => app.controller.model.is_playing = true,
+            1 => app.view.text_input_focused = true,
+            2 => app.controller.model.show_rules = true,
+            3 => app.controller.model.show_proxy_location = true,
+            4 => app.controller.model.show_organize_plan = true,
+            5 => app.controller.model.items[0].media_type = folder::MediaType::Image,
+            6 => app.controller.model.selected = None,
             7 => modifiers.shift = true,
             8 => modifiers.command = true,
             _ => unreachable!(),
@@ -375,8 +383,8 @@ fn arrows_preserve_playback_and_do_not_interfere_with_text_or_dialogs() {
                 );
             },
         );
-        assert_eq!(app.preview_seconds, 5.0, "case {case}");
-        assert_eq!(app.is_playing, case == 0);
+        assert_eq!(app.controller.model.preview_seconds, 5.0, "case {case}");
+        assert_eq!(app.controller.model.is_playing, case == 0);
     }
 }
 
