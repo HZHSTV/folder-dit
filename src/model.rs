@@ -1,5 +1,6 @@
 //! Application data, independent of egui, native dialogs, and worker lifetimes.
 use crate::services::media::DecodedImage;
+use folder::appearance::AppearanceMode;
 use folder::preferences::ProjectConfig;
 use folder::proxy::ProxySize;
 use folder::tagging::{TagRule, TagStore, TagTree};
@@ -7,6 +8,9 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 pub(crate) struct AppModel {
+    pub(crate) appearance_mode: AppearanceMode,
+    pub(crate) appearance_path: Option<PathBuf>,
+    pub(crate) appearance_error: Option<String>,
     pub(crate) project_input: String,
     pub(crate) project_root: Option<PathBuf>,
     pub(crate) items: Vec<folder::MediaItem>,
@@ -52,6 +56,9 @@ pub(crate) struct AppModel {
 impl Default for AppModel {
     fn default() -> Self {
         Self {
+            appearance_mode: AppearanceMode::default(),
+            appearance_path: None,
+            appearance_error: None,
             project_input: String::new(),
             project_root: None,
             items: Vec::new(),

@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { keyboardAction, type KeyboardContext } from "../renderer/keyboard";
+
+const context: KeyboardContext = {
+  blocked: false,
+  timeline: false,
+  button: false,
+  video: true,
+  playing: false,
+  shortcuts: new Set(["Shift+1", "Alt+A", "Ctrl+Alt+Shift+Cmd+A", "A", "I"]),
+};
+const key = (value: string, changes: Partial<KeyboardEvent> = {}) => ({
+  key: value,
+  code:
+    value === " "
+      ? "Space"
+      : /^[a-z]$/i.test(value)
+        ? `Key${value.toUpperCase()}`
+        : value,
+  altKey: false,
+  ctrlKey: false,
+  metaKey: false,
+  shiftKey: false,
+  repeat: false,
+  isComposing: false,
+  defaultPrevented: false,
+  ...changes,
+});
+
+test("Space toggles once and consumes held repeats, including timeline/button focus", () => {
+  assert.deepEqual(keyboardAction(key(" "), { ...context, timeline: true }), {
+    command: { type: "toggle_playback" },
+  });
+  assert.deepEqual(
+    keyboardAction(key(" ", { repeat: true }), { ...context, button: true }),
+    { command: null },
+  );
+  assert.equal(keyboardAction(key(" ", { ctrlKey: true }), context), null);
+  assert.equal(keyboardAction(key(" "), { ...context, video: false }), null);
+});
+
+test("paused arrows repeat exact backend steps; playing arrows cannot trigger native slider seeks", () => {
+  assert.deepEqual(
+    keyboardAction(key("ArrowLeft", { repeat: true }), {
+      ...context,
+      timeline: true,
+    }),
+    { command: { type: "step", forward: false } },
+  );
+  assert.deepEqual(keyboardAction(key("ArrowRight"), context), {
+    command: { type: "step", forward: true },
+  });
+  assert.deepEqual(
+    keyboardAction(key("ArrowRight"), {
+      ...context,
+      timeline: true,
+      playing: true,
+    }),
+    { command: null },
+  );
+  assert.equal(
+    keyboardAction(key("ArrowRight", { shiftKey: true }), context),
+    null,
+  );
+});
+
+test("text fields, dialogs, IME composition, and already-handled events retain their input", () => {
+  for (const value of [" ", "ArrowLeft", "r", "d", "i", "a", "Enter"]) {
+    assert.equal(
+      keyboardAction(key(value), { ...context, blocked: true }),
+      null,
+      value,
+    );
+    assert.equal(
+      keyboardAction(key(value, { isComposing: true }), context),
+      null,
+      value,
+    );
+    assert.equal(
+      keyboardAction(key(value, { defaultPrevented: true }), context),
+      null,
+      value,
+    );
+  }
+});
+
+test("timeline allows I/O but excludes destructive, naming, tagging, and navigation shortcuts", () => {
+  const focused = { ...context, timeline: true };
+  assert.deepEqual(keyboardAction(key("i"), focused), {
+    command: { type: "shortcut", key: "I" },
+  });
+  assert.deepEqual(keyboardAction(key("o"), focused), {
+    command: { type: "shortcut", key: "O" },
+  });
+  for (const value of ["r", "d", "a", "ArrowDown", "ArrowUp", "Enter"])
+    assert.equal(keyboardAction(key(value), focused), null, value);
+  assert.equal(keyboardAction(key("i", { repeat: true }), focused), null);
+});
+
+test("tag shortcuts preserve shifted digits and the established modifier order", () => {
+  assert.deepEqual(
+    keyboardAction(key("!", { code: "Digit1", shiftKey: true }), context),
+    { command: { type: "shortcut", key: "Shift+1" } },
+  );
+  assert.deepEqual(
+    keyboardAction(
+      key("A", { ctrlKey: true, altKey: true, shiftKey: true, metaKey: true }),
+      context,
+    ),
+    { command: { type: "shortcut", key: "Ctrl+Alt+Shift+Cmd+A" } },
+  );
+  assert.deepEqual(
+    keyboardAction(key("å", { code: "KeyA", altKey: true }), context),
+    { command: { type: "shortcut", key: "Alt+A" } },
+  );
+  assert.equal(keyboardAction(key("a", { repeat: true }), context), null);
+  assert.equal(keyboardAction(key("z"), context), null);
+});
+
+test("navigation retains Shift+Enter and leaves focused button activation alone", () => {
+  assert.deepEqual(keyboardAction(key("Enter"), context), {
+    command: { type: "navigate", forward: true },
+  });
+  assert.deepEqual(keyboardAction(key("Enter", { shiftKey: true }), context), {
+    command: { type: "navigate", forward: false },
+  });
+  assert.deepEqual(keyboardAction(key("ArrowUp"), context), {
+    command: { type: "navigate", forward: false },
+  });
+  assert.deepEqual(
+    keyboardAction(key("ArrowDown"), { ...context, button: true }),
+    { command: { type: "navigate", forward: true } },
+  );
+  assert.equal(
+    keyboardAction(key("Enter"), { ...context, button: true }),
+    null,
+  );
+});

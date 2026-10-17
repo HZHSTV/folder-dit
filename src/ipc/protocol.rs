@@ -1,0 +1,188 @@
+//! Validated JSONL wire messages. Keep synchronized with desktop/shared/protocol.ts.
+use folder::appearance::AppearanceMode;
+use folder::preferences::FileView;
+use folder::tagging::{TagRule, TagTree};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Request {
+    pub id: u64,
+    pub command: Command,
+    pub expected_generation: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(super) enum Command {
+    Appearance {
+        mode: AppearanceMode,
+    },
+    Refresh,
+    Select {
+        index: usize,
+    },
+    Navigate {
+        forward: bool,
+    },
+    Filters {
+        query: String,
+        tag_query: String,
+        date_from: String,
+        date_to: String,
+    },
+    Autoplay {
+        enabled: bool,
+    },
+    FileView {
+        value: FileView,
+    },
+    IdleRender {
+        enabled: bool,
+    },
+    PreviewWidth {
+        width: f32,
+    },
+    TogglePlayback,
+    Seek {
+        seconds: f64,
+    },
+    Step {
+        forward: bool,
+    },
+    Mark {
+        mark_in: bool,
+    },
+    ClearMark {
+        mark_in: bool,
+    },
+    ClearRange,
+    CancelExport,
+    GenerateLabel,
+    GenerateAllLabels,
+    ClearLabel,
+    Trash,
+    ApplyTag {
+        id: u64,
+    },
+    ClearTag {
+        tree: WireTree,
+    },
+    ManualDate {
+        value: String,
+    },
+    SaveRule {
+        rule: WireRule,
+    },
+    DeleteRule {
+        id: u64,
+    },
+    Shortcut {
+        key: String,
+    },
+    Thumbnails {
+        indices: Vec<usize>,
+    },
+    Dialog {
+        open: bool,
+    },
+    CloseProxyDialog,
+    OpenProject {
+        path: String,
+    },
+    ProxyLocation {
+        path: String,
+    },
+    OpenProxyDialog,
+    ImportDatabase {
+        path: String,
+    },
+    ExportDatabase {
+        path: String,
+    },
+    ExportRange {
+        path: String,
+    },
+    Snapshot,
+    Shutdown,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum WireTree {
+    Category,
+    Shot,
+}
+impl From<WireTree> for TagTree {
+    fn from(value: WireTree) -> Self {
+        match value {
+            WireTree::Category => Self::Category,
+            WireTree::Shot => Self::Shot,
+        }
+    }
+}
+impl From<TagTree> for WireTree {
+    fn from(value: TagTree) -> Self {
+        match value {
+            TagTree::Category => Self::Category,
+            TagTree::Shot => Self::Shot,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct WireRule {
+    pub id: u64,
+    pub tree: WireTree,
+    pub parent: Option<u64>,
+    pub name: String,
+    pub shortcut: Option<String>,
+    pub order: u32,
+    pub ignore_short_media: Option<bool>,
+}
+impl From<&TagRule> for WireRule {
+    fn from(rule: &TagRule) -> Self {
+        Self {
+            id: rule.id,
+            tree: rule.tree.into(),
+            parent: rule.parent,
+            name: rule.name.clone(),
+            shortcut: rule.shortcut.clone(),
+            order: rule.order,
+            ignore_short_media: rule.ignore_short_media,
+        }
+    }
+}
+impl From<WireRule> for TagRule {
+    fn from(rule: WireRule) -> Self {
+        Self {
+            id: rule.id,
+            tree: rule.tree.into(),
+            parent: rule.parent,
+            name: rule.name,
+            shortcut: rule.shortcut,
+            order: rule.order,
+            ignore_short_media: rule.ignore_short_media,
+        }
+    }
+}
+
+pub(super) const MAX_SAFE_ID: u64 = 9_007_199_254_740_991;
+pub(super) fn parse_request(line: &[u8]) -> Result<Request, (u64, String)> {
+    let value: serde_json::Value =
+        serde_json::from_slice(line).map_err(|error| (0, format!("Invalid JSON: {error}")))?;
+    let id = value
+        .get("id")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|id| *id > 0 && *id <= MAX_SAFE_ID)
+        .ok_or((0, "Invalid request id".into()))?;
+    let request =
+        serde_json::from_value(value).map_err(|error| (id, format!("Invalid command: {error}")))?;
+    Ok(request)
+}

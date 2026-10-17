@@ -1,0 +1,155 @@
+import type { AppState, Command, DesktopAPI, ImageEvent } from '../shared/protocol';
+
+interface PollResponse {
+  revision: number;
+  state: AppState | null;
+  images: ImageEvent[];
+  error: string | null;
+}
+interface ClientOptions {
+  token: string;
+  fetch: typeof fetch;
+  pollInterval?: number;
+}
+
+/** The browser has no filesystem/process API. Every mutation goes to the
+ * authenticated loopback host, then to Rust's validated controller commands. */
+export function createBrowserClient(options: ClientOptions): DesktopAPI & { dispose(): void } {
+  let state: AppState | null = null;
+  let error: string | null = null;
+  let revision = 0;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const states = new Set<(state: AppState) => void>();
+  const images = new Set<(image: ImageEvent) => void>();
+  const errors = new Set<(message: string) => void>();
+  const cachedImages = new Map<string, ImageEvent>();
+
+  function report(message: string) {
+    if (error === message) return;
+    error = message;
+    errors.forEach((listener) => listener(message));
+  }
+
+  async function request<T>(path: string, body?: unknown): Promise<T> {
+    const response = await options.fetch(path, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: {
+        Authorization: `Bearer ${options.token}`,
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      cache: 'no-store',
+      credentials: 'omit',
+      signal: path === '/api/action' ? undefined : AbortSignal.timeout(35_000),
+    });
+    const result = await response.json() as T & { error?: string };
+    if (!response.ok) throw new Error(result.error ?? `本地服务请求失败 (${response.status})`);
+    return result;
+  }
+
+  function acceptState(next: AppState) {
+    const changedProject = state?.projectGeneration !== next.projectGeneration;
+    if (changedProject) {
+      for (const [key, image] of cachedImages) {
+        if (image.projectGeneration !== next.projectGeneration) cachedImages.delete(key);
+      }
+    }
+    state = next;
+    states.forEach((listener) => listener(next));
+    if (changedProject) cachedImages.forEach((image) => {
+      if (image.projectGeneration === next.projectGeneration) images.forEach((listener) => listener(image));
+    });
+  }
+
+  async function poll() {
+    if (stopped) return;
+    try {
+      const batch = await request<PollResponse>(`/api/poll?after=${revision}`);
+      if (stopped) return;
+      if (batch.state) acceptState(batch.state);
+      for (const image of batch.images) {
+        const key = image.target === 'preview' ? 'preview' : `thumbnail:${image.index}`;
+        cachedImages.delete(key);
+        cachedImages.set(key, image);
+        while (cachedImages.size > 256) cachedImages.delete(cachedImages.keys().next().value!);
+        if (image.projectGeneration === state?.projectGeneration) images.forEach((listener) => listener(image));
+      }
+      revision = batch.revision;
+      if (batch.error) report(batch.error);
+    } catch (cause) {
+      if (!stopped) report(cause instanceof Error ? cause.message : '无法连接本地 Rust 服务');
+    } finally {
+      if (!stopped) timer = setTimeout(poll, options.pollInterval ?? 40);
+    }
+  }
+
+  async function action(name: string, useProject = false): Promise<void> {
+    const projectGeneration = state?.projectGeneration ?? 0;
+    await queue;
+    await request('/api/action', { name, useProject, projectGeneration });
+  }
+
+  // Serialize commands so quick selection/mark/seek actions preserve user order.
+  let queue: Promise<void> = Promise.resolve();
+  const api: DesktopAPI & { dispose(): void } = {
+    command(command: Command) {
+      const projectGeneration = state?.projectGeneration ?? 0;
+      const run = () => request<void>('/api/command', { command, projectGeneration });
+      const result = queue.then(run);
+      queue = result.catch(() => {});
+      return result;
+    },
+    chooseProject: () => action('chooseProject'),
+    chooseProxyLocation: (useProject) => action('chooseProxyLocation', useProject),
+    importDatabase: () => action('importDatabase'),
+    exportDatabase: () => action('exportDatabase'),
+    exportRange: () => action('exportRange'),
+    async shutdown() {
+      await action('shutdown');
+      api.dispose();
+    },
+    async getState() {
+      if (state) return state;
+      const requestedAtRevision = revision;
+      const result = await request<{ state: AppState | null }>('/api/state');
+      if (result.state && revision === requestedAtRevision) acceptState(result.state);
+      return state;
+    },
+    onState(callback) {
+      states.add(callback);
+      if (state) callback(state);
+      return () => { states.delete(callback); };
+    },
+    onImage(callback) {
+      images.add(callback);
+      cachedImages.forEach(callback);
+      return () => { images.delete(callback); };
+    },
+    onError(callback) {
+      errors.add(callback);
+      if (error) callback(error);
+      return () => { errors.delete(callback); };
+    },
+    dispose() {
+      stopped = true;
+      clearTimeout(timer);
+      states.clear(); images.clear(); errors.clear(); cachedImages.clear();
+    },
+  };
+  void poll();
+  return api;
+}
+
+if (typeof window !== 'undefined') {
+  const fromFragment = new URLSearchParams(location.hash.slice(1)).get('token');
+  if (fromFragment) {
+    sessionStorage.setItem('folder-dit-session', fromFragment);
+    history.replaceState(null, '', location.pathname);
+  }
+  const token = fromFragment ?? sessionStorage.getItem('folder-dit-session') ?? '';
+  window.folder = createBrowserClient({ token, fetch: window.fetch.bind(window) });
+  window.addEventListener('pagehide', () => {
+    navigator.sendBeacon('/api/disconnect', JSON.stringify({ token }));
+  });
+}
