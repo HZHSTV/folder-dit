@@ -31,6 +31,8 @@ jobs:
     name: ${{ matrix.platform }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    env:
+      SIGN_MACOS: ${{ matrix.platform == 'macos' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.sign_macos)) }}
     strategy:
       fail-fast: false
       matrix:
@@ -49,7 +51,7 @@ jobs:
       - name: Require main for requested signing
         if: github.event_name == 'workflow_dispatch' && inputs.sign_macos && github.ref != 'refs/heads/main'
         run: |
-          echo "Signing is only available for manual builds from refs/heads/main."
+          echo "Signing is only available from refs/heads/main."
           exit 1
 
       - name: Check out source
@@ -135,17 +137,16 @@ jobs:
         run: ${{ matrix.python }} scripts/browser_smoke.py --binary "${{ matrix.binary }}"
 
       - name: Package test build
-        if: runner.os != 'macOS' || github.event_name != 'workflow_dispatch' || !inputs.sign_macos
+        if: env.SIGN_MACOS != 'true'
         run: >-
           ${{ matrix.python }} scripts/ci/package.py
           --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
           --binary "${{ matrix.binary }}" --output "$RUNNER_TEMP/artifacts"
 
       - name: Sign, notarize and package macOS app
-        if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch' && inputs.sign_macos && github.ref == 'refs/heads/main'
+        if: env.SIGN_MACOS == 'true'
         timeout-minutes: 40
         env:
-          SIGN_MACOS: 'true'
           MACOS_SIGNING_CERTIFICATE_BASE64: ${{ secrets.MACOS_SIGNING_CERTIFICATE_BASE64 }}
           MACOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_SIGNING_CERTIFICATE_PASSWORD }}
           MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
@@ -157,13 +158,13 @@ jobs:
           --binary "${{ matrix.binary }}" --output "$RUNNER_TEMP/artifacts"
 
       - name: Remove temporary signing credentials
-        if: always() && runner.os == 'macOS' && github.event_name == 'workflow_dispatch' && inputs.sign_macos && github.ref == 'refs/heads/main'
+        if: always() && env.SIGN_MACOS == 'true'
         run: python3 scripts/ci/sign_macos.py --cleanup
 
       - name: Upload downloadable test build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: folder-dit-${{ matrix.platform }}-${{ matrix.arch }}${{ runner.os == 'macOS' && github.event_name == 'workflow_dispatch' && inputs.sign_macos && '-signed-notarized' || '' }}
+          name: folder-dit-${{ matrix.platform }}-${{ matrix.arch }}${{ env.SIGN_MACOS == 'true' && '-signed-notarized' || '' }}
           path: ${{ runner.temp }}/artifacts/*
           if-no-files-found: error
           retention-days: 14
