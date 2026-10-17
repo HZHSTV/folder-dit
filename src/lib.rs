@@ -27,11 +27,24 @@ pub struct AppConfig {
 
 impl AppConfig {
     pub fn default_path() -> Result<PathBuf, String> {
+        if let Some(path) = env::var_os("FOLDER_PROJECT_REGISTRY") {
+            return project_registry_override(&path);
+        }
         let home = env::var_os("HOME")
             .or_else(|| env::var_os("USERPROFILE"))
             .ok_or_else(|| "无法确定用户主目录".to_string())?;
         Ok(PathBuf::from(home).join(".folder").join("projects.tsv"))
     }
+}
+
+/// An explicit registry path supports isolated app sessions without changing
+/// the process home directory or touching the user's normal recent projects.
+fn project_registry_override(value: &std::ffi::OsStr) -> Result<PathBuf, String> {
+    let path = PathBuf::from(value);
+    if !path.is_absolute() || path.file_name().is_none() {
+        return Err("FOLDER_PROJECT_REGISTRY 必须是最近项目列表文件的绝对路径".into());
+    }
+    Ok(path)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -502,6 +515,21 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn project_registry_override_requires_an_absolute_file_path() {
+        for value in ["", "relative/projects.tsv", ".", ".."] {
+            assert!(super::project_registry_override(std::ffi::OsStr::new(value)).is_err());
+        }
+        let path = std::env::temp_dir().join("folder-isolated-registry/projects.tsv");
+        assert_eq!(
+            super::project_registry_override(path.as_os_str()).unwrap(),
+            path
+        );
+        // A rooted directory by itself cannot be a registry filename.
+        let root = path.ancestors().last().unwrap();
+        assert!(super::project_registry_override(root.as_os_str()).is_err());
+    }
 
     fn temporary_directory() -> PathBuf {
         let suffix = SystemTime::now()

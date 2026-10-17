@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Folder DIT is a Rust desktop application for browsing, tagging, and assigning display names to local photo and video collections. It also provides a small command-line interface for scanning and registering project folders. The application interface and command output are currently in Simplified Chinese.
+Folder DIT is a desktop application for browsing, tagging, and assigning display names to local photo and video collections. Its React, TypeScript, and Ant Design interface opens in your default browser. A Rust host serves the interface on the local loopback address and connects to the existing Rust controller and media services through a child process. The original egui interface and a small command-line interface remain available. Application interfaces and command output are currently in Simplified Chinese.
 
 The Cargo package and executable are named `folder`.
 
@@ -11,24 +11,41 @@ The Cargo package and executable are named `folder`.
 Prerequisites:
 
 - A current stable Rust toolchain with Cargo. The project uses Rust edition 2024; no minimum supported Rust version is declared.
+- Node.js 22.12 or newer with npm to build the browser interface; Node.js is not required to run the built application.
 - Xcode Command Line Tools, including a C compiler for the bundled SQLite dependency.
 - FFmpeg tools for video features: `ffprobe` reads metadata, `ffmpeg` generates previews and proxy chunks, and `ffplay` plays audio.
-- A desktop session for the native window and folder/file dialogs.
+- A desktop session with a browser and native folder/file dialogs.
 
 If needed, install Apple's build tools with `xcode-select --install`. With Homebrew installed, `brew install ffmpeg` installs the media tools; confirm that `ffmpeg`, `ffprobe`, and `ffplay` are on your `PATH`.
 
-From the repository root:
+From the repository root, install the frontend dependencies and launch the browser interface:
 
 ```sh
-cargo build --locked
-cargo run --locked
+npm install
+npm run dev
 ```
 
-Running without arguments opens the **Folder DIT** window. The initial screen waits for a project folder; it does not automatically scan a directory. The first build downloads Cargo dependencies and compiles bundled SQLite.
+`npm run dev` builds the TypeScript/React interface and Rust executable, then automatically opens the interface in your default browser. The Rust host serves compiled local files; this command does not provide hot reload, so rerun it after source changes. The initial screen waits for a project folder and does not automatically scan a directory. The first build downloads dependencies and compiles bundled SQLite. Use the top-right power button (**关闭应用**, Close app) to stop the local host and its media workers. For terminal launches, keep the command running while using the browser tab; Ctrl+C in that terminal also stops the app.
 
-To build an optimized executable:
+To build without launching, then open the built browser interface:
 
 ```sh
+npm run build
+npm start
+```
+
+The frontend assets are embedded in the Rust executable at build time, so the built executable does not need the source checkout or Node.js. The application uses your installed browser and does not bundle Electron or Chromium. The local host and media processing stay on this computer; no cloud backend is used.
+
+The Rust executable opens the browser interface by default. The original egui interface remains available through the optional `native-gui` feature:
+
+```sh
+cargo run --locked --features native-gui -- gui
+```
+
+To build an optimized executable, build the frontend first:
+
+```sh
+npm run build:ui
 cargo build --release --locked
 ./target/release/folder
 ```
@@ -37,7 +54,7 @@ SQLite is linked through `libsqlite3-sys` with its `bundled` feature, so a separ
 
 ### Automated test builds
 
-[Desktop CI](.github/workflows/desktop.yml) runs on pushes, pull requests, and manual dispatches. It uses Rust 1.91.0 on native macOS 15 ARM64 and Windows Server 2025 x86_64 runners, checks formatting on macOS, and runs locked tests and release builds on both. Each job installs and checks `ffmpeg`, `ffprobe`, and `ffplay`; missing media tools fail the job.
+[Desktop CI](.github/workflows/desktop.yml) runs on pushes, pull requests, and manual dispatches. It uses Node.js 22 to install locked frontend dependencies, check TypeScript, build the browser assets, and test the frontend bridge before compiling Rust. It uses Rust 1.91.0 on native macOS 15 ARM64 and Windows Server 2025 x86_64 runners, checks formatting on macOS, and runs locked tests and release builds on both. Browser assets are embedded in the release executable; Node.js is not shipped. Before packaging, a smoke test launches each release binary from a temporary directory and checks embedded asset downloads, authentication, request limits, and shutdown. Each job installs and checks `ffmpeg`, `ffprobe`, and `ffplay`; missing media tools fail the job.
 
 After a successful GitHub Actions run, download `folder-dit-macos-arm64` or `folder-dit-windows-x86_64` from its artifacts. The ZIP contains a macOS `.app` or Windows `.exe` and runtime instructions; the artifact also includes a separate SHA-256 checksum. FFmpeg remains an external prerequisite. Normal push/PR builds and manual runs with the default `sign_macos=false` produce unsigned test packages; the macOS app is not notarized.
 
@@ -86,7 +103,7 @@ YYYYMMDD_category-path_shot-path_original-stem.ext
 
 Tag hierarchy components are joined with hyphens. A category is required; shot tags are optional. New display names derive their original stem from the unchanged source filename; files renamed by older versions reuse their saved original stem when available. Repeated generation therefore does not keep adding prefixes. Duplicate display names are allowed: each belongs to a separate media record identified by its actual project-relative source path.
 
-The tree and list show the display name when one is set, with the source filename/path separately under **源文件** (Source file). The details panel shows **磁盘文件** (Disk file) and **显示名称** (Display name), or **未设置** (Not set). Use **清除显示名称** (Clear display name) to return to showing the source name. Search matches both source paths and display names.
+The tree and list show the display name when one is set, with the source filename/path shown separately. The details panel shows **磁盘文件** (Disk file) and **显示名称** (Display name), or **未设置** (Not set). Use **清除显示名称** (Clear display name) to return to showing the source name. Search matches both source paths and display names.
 
 Generating or clearing a display name only updates the SQLite mapping. It does not rename or move the original file. Folder hierarchy, playback, proxies, and tag assignments continue to use the actual source paths. Bulk generation saves the label changes in one database transaction.
 
@@ -109,7 +126,7 @@ Space toggles once per press; it ignores held-key repeats, modifier combinations
 
 ## Command-line interface
 
-Arguments select CLI mode instead of opening the desktop window:
+The following commands scan and register projects without opening the browser interface:
 
 ```sh
 cargo run --locked -- help
@@ -124,6 +141,15 @@ cargo run --locked -- projects
 | `scan <directory>` | Recursively scan an existing directory and print results; does not register it |
 | `init <directory>` | Register an existing directory, then scan it; does not create a new media directory |
 | `projects` | List registered project IDs, names, and paths |
+| `browser` | Start the local host and open the browser interface; also the default with no arguments |
+| `browser --no-open` | Start the local host without automatically opening a browser |
+| `browser [--no-open] --project <directory>` | Open a known media project at startup; the optional `--no-open` suppresses browser launch |
+| `gui` | Open the original native egui interface when compiled with `--features native-gui` |
+| `ipc` | Run the local JSON Lines backend used by the browser host; reads commands from stdin and writes protocol events to stdout |
+
+For example, `cargo run --locked -- browser --project "/path/to/media"` opens that project directly. With no project argument, the interface waits for you to choose a project.
+
+`cargo run --locked -- ipc` starts the backend directly for protocol diagnostics; it does not open a window or listen on a network port. The browser host normally manages this process automatically.
 
 CLI scans include unknown file types and probe videos with `ffprobe`. GUI scans omit unknown types and probe videos after the initial listing.
 
@@ -145,7 +171,7 @@ Each media project keeps its active database, settings, default proxies, and mig
   backups/
 ```
 
-SQLite may also create WAL and shared-memory sidecar files. Only the recent-project index remains at `~/.folder/projects.tsv` (`HOME`, falling back to `USERPROFILE`); it records project names and paths, not active tag metadata. Project IDs in that index are derived from the project path.
+SQLite may also create WAL and shared-memory sidecar files. Only the recent-project index remains at `~/.folder/projects.tsv` (`HOME`, falling back to `USERPROFILE`); it records project names and paths, not active tag metadata. Project IDs in that index are derived from the project path. For isolated development or smoke-test sessions, set `FOLDER_PROJECT_REGISTRY` to an absolute registry-file path. This changes only the recent-project index; project databases and settings remain inside each media project. Leave it unset for normal use.
 
 On first opening an older project, the app migrates its old home-directory database or legacy TSV into `.dit-folder`. SQLite migration uses the online backup API, including committed WAL data, and validates the snapshot before publishing the upgraded database. A recovery copy is saved in `.dit-folder/backups`. The old home-directory database is left untouched for recovery; once the local database exists, it is authoritative and the app no longer reads or writes the old database. Invalid local metadata produces an error instead of being silently replaced.
 
@@ -225,30 +251,49 @@ Media executables default to names resolved through `PATH`. Override them indivi
 | `FOLDER_FFMPEG` | `ffmpeg` | Video thumbnails, still previews, proxies, playback frames, and range export |
 | `FOLDER_FFPLAY` | `ffplay` | Playback audio |
 
-Image previews use the Rust `image` crate. Recognized file extensions do not guarantee decoder support; for example, HEIC files are listed but may not preview. The app tries installed Chinese fonts, including PingFang on macOS. Missing fonts can cause square placeholders in the interface.
+Image previews use the Rust `image` crate. Recognized file extensions do not guarantee decoder support; for example, HEIC files are listed but may not preview. The browser interface uses system fonts. The optional egui interface tries installed Chinese fonts, including PingFang on macOS. Missing Chinese fonts can cause square placeholders in either interface.
 
 ## Development
 
 See [AGENTS.md](AGENTS.md) for the source map and development guidance.
 
-The desktop application uses MVC to separate UI from application logic:
+The desktop application keeps the Rust model and controller behind two view implementations. The browser view uses a typed local bridge:
+
+```mermaid
+flowchart LR
+    React[Browser: React + TypeScript + Ant Design] <-->|Authenticated loopback HTTP| Host[Rust browser host]
+    Host <-->|JSON Lines over stdin/stdout| Rust[Rust controller + model]
+    Rust --> Services[SQLite + media services + FFmpeg]
+```
+
+The Rust host serves static assets on loopback, manages native file dialogs and the backend child process, and opens the default browser. The frontend adapter exposes a typed `window.folder` API and authenticates same-origin API requests with a per-launch token obtained from the URL fragment. The browser has no direct Node.js, filesystem, or shell access. Application state and preview images return as protocol events; project data and media processing remain in Rust. The host is local-only and requires no cloud service.
+
+The source responsibilities are:
 
 | Layer | Source | Responsibility |
 | --- | --- | --- |
 | Model | `src/model.rs` | Application state and domain selectors, with no egui dependency |
 | Controller | `src/controller/` | Application actions, worker lifecycle, playback coordination, persistence, and explicit file mutations |
-| View | `src/view/` | egui panels, dialogs, textures, timeline rendering, and input adaptation |
+| Browser view | `desktop/renderer/` | React components, Ant Design controls, preview rendering, and input adaptation |
+| Browser host | `src/browser.rs`, `src/browser/`, `build.rs` | Embedded assets, authenticated loopback API, native dialogs, browser launch, and backend lifecycle |
+| Typed bridge | `desktop/shared/protocol.ts` | Commands, state snapshots, image events, and the browser API contract |
+| Rust IPC adapter | `src/ipc.rs`, `src/ipc/` | Validated command dispatch, controller ticks, state/image events, and transport cleanup |
+| Original view | `src/view/` | egui panels, dialogs, textures, timeline rendering, and input adaptation |
 | Media services | `src/services/` | GUI-independent RGBA decoding and playback subprocesses |
 
-The view invokes controller actions when the user changes application state or saved data. The controller coordinates the model and existing library modules and owns cancellation and shutdown cleanup. Its `navigation.rs` handles selection, navigation, and shortcut actions. The view renders its panels in `toolbar.rs`, `sidebar.rs`, and `preview.rs`; `textures.rs` transfers decoded images from the model into GPU textures. `src/presentation.rs` supplies a GUI-independent repaint callback; `src/main.rs` wires startup, while `src/cli.rs` handles CLI dispatch. The existing domain and storage modules retain their public library APIs.
+Both views invoke controller actions when the user changes application state or saved data. The browser bridge passes commands to the Rust controller; it does not reimplement SQLite, proxy encoding, playback, or export rules in JavaScript. The controller owns cancellation and shutdown cleanup, and its `navigation.rs` handles selection, navigation, and shortcut actions. The original view renders panels in `toolbar.rs`, `sidebar.rs`, and `preview.rs`; `textures.rs` transfers decoded images into GPU textures. `src/presentation.rs` supplies a GUI-independent repaint callback; `src/main.rs` wires startup, while `src/cli.rs` handles CLI dispatch. Existing domain and storage modules retain their public library APIs.
 
 Useful checks:
 
 ```sh
+npm run typecheck
+npm test
 cargo test --locked
 cargo fmt --all -- --check
 ```
 
-Application regression tests live under `src/tests/`; library tests use inline modules and dedicated files such as `src/tagging_schema_tests.rs`. Media tests generate temporary videos with FFmpeg to exercise proxy generation, playback, and range export. Tests that return early when FFmpeg cannot start do not verify those media features in that environment. Use the running desktop application to check selection, duration badges, seeking, playback controls, range export, display names, and saved settings. Keep the English and Simplified Chinese README and repository guide synchronized when behavior changes.
+After `npm run build`, run `python3 scripts/browser_smoke.py` to exercise the compiled browser host with a temporary recent-project registry and no media project. Use `--binary target/release/folder` to check a release executable; on Windows use `python` and the `.exe` path. This checks HTTP/IPC integration and embedded assets without opening native dialogs.
+
+Application regression tests live under `src/tests/`; library tests use inline modules and dedicated files such as `src/tagging_schema_tests.rs`. Media tests generate temporary videos with FFmpeg to exercise proxy generation, playback, and range export. Tests that return early when FFmpeg cannot start do not verify those media features in that environment. Use the running interface affected by a change to check selection, duration badges, seeking, playback controls, range export, display names, and saved settings. Frontend type checks and IPC tests do not replace visible browser verification or checks of the actual packaged application. Keep the English and Simplified Chinese README and repository guide synchronized when behavior changes.
 
 Current incomplete features: directory-organization planning and execution exist in the source but have no entry point in the main interface; short-media warning settings are stored but not currently used to display warnings.

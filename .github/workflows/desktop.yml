@@ -57,6 +57,21 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build browser assets and check TypeScript
+        run: npm run build:ui
+
+      - name: Test frontend bridge
+        run: npm test
+
       - name: Install Rust 1.91.0
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
@@ -115,6 +130,9 @@ jobs:
 
       - name: Build release executable
         run: cargo build --release --locked
+
+      - name: Smoke-test embedded browser host
+        run: ${{ matrix.python }} scripts/browser_smoke.py --binary "${{ matrix.binary }}"
 
       - name: Package test build
         if: runner.os != 'macOS' || github.event_name != 'workflow_dispatch' || !inputs.sign_macos

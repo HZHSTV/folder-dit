@@ -4,11 +4,14 @@
 
 ## 项目结构
 
-- 项目是名为 `folder` 的单一 Cargo 包，采用 Rust 2024 edition，没有网页前端或应用服务器。
-- 桌面应用采用 MVC 设计。`src/main.rs` 负责启动组装，`src/cli.rs` 分发命令行命令。
+- Rust 核心是名为 `folder` 的单一 Cargo 包，采用 Rust 2024 edition。浏览器视图位于 `desktop/`，使用 React、TypeScript 和 Ant Design，由本地 Rust 回环宿主提供。它打开已安装的默认浏览器，不捆绑 Electron/Chromium，也不依赖运行时 Node.js。原有 egui 视图通过可选的 `native-gui` Cargo 功能启用，默认关闭。
+- 桌面应用采用 MVC 设计。`src/main.rs` 负责 Rust 启动组装，`src/cli.rs` 分发命令行命令，包括本地 `ipc` 后端模式。
+- `desktop/renderer/` 负责 React 渲染、Ant Design 控件、预览图像显示、控件状态及键盘输入。`desktop/shared/protocol.ts` 定义浏览器适配层使用的命令、状态快照及图像事件类型。
+- `src/browser.rs` 和 `src/browser/` 负责静态资源、经过认证的回环 API 访问、原生对话框及 Rust 子进程生命周期。`build.rs` 将 `desktop/dist` 中的资源嵌入可执行文件。通过子进程 stdin/stdout 交换 JSON Lines。领域操作仍由 Rust 负责；浏览器不能直接使用 Node.js、文件系统或 shell。
+- `src/ipc.rs` 和 `src/ipc/` 将经过验证的 JSON Lines 请求适配为控制器操作，推进工作线程并发送状态快照、预览/缩略图事件。保留关闭、stdin EOF 及传输失败时的正常清理。
 - `src/model.rs` 负责应用状态及领域查询，不依赖 egui。
 - `src/controller/` 协调状态转换、工作线程消息通道、持久化，以及回收站等明确修改文件的操作。`mod.rs` 负责运行时状态和生命周期；`project.rs`、`tagging.rs`、`preview.rs`、`proxy.rs`、`navigation.rs` 和 `actions.rs` 分组实现对应操作。控制器负责取消任务及退出清理。
-- `src/view/` 负责 eframe/egui 界面、纹理、控件状态、对话框和键盘输入。`mod.rs` 协调每帧更新；`toolbar.rs`、`sidebar.rs` 和 `preview.rs` 渲染面板；`media.rs`、`dialogs.rs`、`keyboard.rs`、`timeline.rs` 和 `formatting.rs` 提供相应渲染及输入辅助逻辑。`textures.rs` 将解码后的图像传入由视图持有的 GPU 纹理。视图通过调用控制器操作完成应用状态转换和持久化修改。
+- `src/view/` 负责原有 eframe/egui 界面、纹理、控件状态、对话框和键盘输入。`mod.rs` 协调每帧更新；`toolbar.rs`、`sidebar.rs` 和 `preview.rs` 渲染面板；`media.rs`、`dialogs.rs`、`keyboard.rs`、`timeline.rs` 和 `formatting.rs` 提供相应渲染及输入辅助逻辑。`textures.rs` 将解码后的图像传入由视图持有的 GPU 纹理。视图通过调用控制器操作完成应用状态转换和持久化修改。
 - `src/services/media.rs` 将缩略图和预览解码为 RGBA 数据，`src/services/playback.rs` 负责播放子进程和帧传递。这些服务不依赖 egui；解码后的图像数据通过模型传递，`src/presentation.rs` 提供独立于 GUI 的重绘回调。
 - `src/lib.rs` 负责项目注册、扫描和媒体元数据分析。
 - `src/system_idle.rs` 读取 macOS/Windows 桌面会话的输入空闲时间；不支持或无效的读数应暂停后台工作。
@@ -27,21 +30,32 @@
 
 ## 命令与验证
 
-- 构建：`cargo build --locked`。
-- 启动原生界面：`cargo run --locked`，不传入应用参数。
+- 前端构建需要 Node.js 22.12 或更新版本及 npm，运行 `npm install` 安装依赖。已构建的应用运行时不需要 Node.js。
+- 构建并打开浏览器界面：`npm run dev`。启动前编译静态资源和 Rust，不提供热更新。
+- 构建浏览器界面和 Rust 后端：`npm run build`；使用 `npm start` 启动已构建的应用。仅构建前端使用 `npm run build:ui`。
+- 检查 TypeScript 和 IPC 桥接层：`npm run typecheck` 及 `npm test`。
+- 构建后运行 `python3 scripts/browser_smoke.py`，隔离验证已编译的宿主；`--binary` 可选择其他可执行文件。Windows 上使用 `python`。测试使用临时项目索引，不打开素材项目或原生对话框，检查内嵌资源、认证、请求限制及退出清理。
+- 构建 Rust：`cargo build --locked`。前端资源变化后应先构建前端，使可执行文件嵌入当前界面。
+- 启动浏览器界面：`cargo run --locked`，不传入应用参数。使用 `cargo run --locked -- browser --no-open` 可启动宿主而不打开浏览器。
+- 启动时打开指定项目：`cargo run --locked -- browser --project "/path/to/media"`；`--no-open` 可以与 `--project` 组合使用。
+- 启动原有 egui 界面：`cargo run --locked --features native-gui -- gui`。
+- 直接运行本地 JSON Lines 后端：`cargo run --locked -- ipc`；正常使用时由浏览器宿主自动管理。
 - 查看命令行用法：`cargo run --locked -- help`。
 - 修改 Rust 行为后运行测试：`cargo test --locked`。
 - 修改 Rust 后检查格式：`cargo fmt --all -- --check`。避免格式化无关代码；已有的格式问题应单独报告。
 - `ffmpeg`、`ffprobe` 和 `ffplay` 是运行时工具，不是 Cargo 依赖。可通过 `FOLDER_FFMPEG`、`FOLDER_FFPROBE` 和 `FOLDER_FFPLAY` 覆盖可执行文件路径。
 - 如果媒体测试因 FFmpeg 无法启动而跳过工作，不能据此证明该环境中的播放功能正常。解释测试结果时应说明这一限制。修改桌面流程后，应在运行中的应用里验证可见行为。
 - 仅修改文档时，应对照源码核实命令和行为；不必仅为文字修改重新构建整个项目。
-- `.github/workflows/desktop.yml` 使用 Rust 1.91.0 在 macOS 15 ARM64 和 Windows Server 2025 x86_64 运行锁定依赖的测试和 release 构建，并在 macOS 检查格式。必须保留 FFmpeg/ffprobe/ffplay 安装及前置检查，避免托管环境中的媒体测试因缺少工具而静默跳过。普通构建不签名。可选的 macOS Developer ID 签名/公证必须同时满足 `workflow_dispatch`、`sign_macos=true`（默认 false）及准确的 `refs/heads/main`；保留这三项限制。Windows 仍不签名，FFmpeg 仍需单独安装，所有路径均不发布 release 或部署应用。没有实际运行结果时，不得宣称托管任务或真实公证通过。
+- `.github/workflows/desktop.yml` 安装 Node.js 22，并在 Rust 编译前执行 `npm ci`、`npm run build:ui` 和 `npm test`，确保 release 可执行文件嵌入当前浏览器资源。Node.js 仅为构建工具。打包前针对 release 可执行文件运行 `scripts/browser_smoke.py`，验证内嵌资源和回环宿主。它使用 Rust 1.91.0 在 macOS 15 ARM64 和 Windows Server 2025 x86_64 运行锁定依赖的测试和 release 构建，并在 macOS 检查格式。必须保留 FFmpeg/ffprobe/ffplay 安装及前置检查，避免托管环境中的媒体测试因缺少工具而静默跳过。普通构建不签名。可选的 macOS Developer ID 签名/公证必须同时满足 `workflow_dispatch`、`sign_macos=true`（默认 false）及准确的 `refs/heads/main`；保留这三项限制。Windows 仍不签名，FFmpeg 仍需单独安装，所有路径均不发布 release 或部署应用。没有实际运行结果时，不得宣称托管任务或真实公证通过。
 - 签名凭据必须使用仅注入所需步骤的六个仓库 Secrets：`MACOS_SIGNING_CERTIFICATE_BASE64`、`MACOS_SIGNING_CERTIFICATE_PASSWORD`、`MACOS_SIGNING_IDENTITY`、`APPLE_TEAM_ID`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`。公证使用 Apple 账户的 App 专用密码，需启用双重认证后在 account.apple.com 的 Sign-In and Security → App-Specific Passwords 中生成；不得使用日常登录密码。不需要 `.p8`、API Key ID 或 Issuer ID。保留仓库凭据/访问控制、临时随机密码钥匙串及清理、嵌套代码和应用的 Hardened Runtime/时间戳签名、公证接受状态、票据装订和验证，然后才生成最终签名 ZIP 及校验文件。密码和私钥材料不得出现在聊天、日志、源码、缓存或产物中。保存凭据和真实触发签名工作流须取得所有者明确授权；仅添加或本地测试脚本不构成这些操作的授权。中文所有者指南在 Git 之外单独提供，必须仅保留于本地，不得发布其中已确认的证书详情。
 
 ## 工作约定
 
 - 保持修改范围集中，保留工作区中无关的现有修改。遵守 `.editorconfig`：使用 UTF-8、LF 换行，并保留文件末尾换行。
-- 保持 MVC 边界：模型及媒体服务不依赖 egui；持久化、文件修改、工作线程协调和应用状态转换放在控制器中；渲染、纹理、控件状态及输入适配放在视图中。持久化修改应通过控制器操作完成，不要在渲染闭包中写数据库或设置。
+- 保持 MVC 边界：模型及媒体服务不依赖 GUI 框架；持久化、文件修改、工作线程协调和应用状态转换放在 Rust 控制器中；渲染、纹理/图像、控件状态及输入适配放在视图中。持久化修改应通过控制器操作完成，不要在 React 组件、浏览器宿主处理器或 egui 渲染闭包中写数据库或设置。
+- 浏览器宿主仅绑定回环地址。保留每次启动的令牌认证、同源检查、有上限的请求体及受限命令 API，Rust IPC 适配层再次验证命令。文件系统目标通过原生对话框取得。不得向浏览器暴露任意 shell 命令或不受限的文件访问，也不得向外部服务发送媒体或元数据。前端资源本地打包，不从 CDN 加载界面代码或字体。
+- JSON Lines 协议输出与诊断分开：stdout 仅输出完整后端协议消息，stderr 输出诊断。保留请求 ID、过期项目/选中素材检查、错误传递及正常子进程退出流程。停止浏览器宿主时必须让 Rust 控制器取消并清理播放、代理及导出子进程。
+- 前端命令和事件类型应与 Rust 通信协议同步。修改 JavaScript 依赖时有意更新 `package-lock.json`，保留严格 TypeScript 检查。媒体及 SQLite 工作仍在本机 Rust 中进行，不添加云端回退或可从外部访问的后端。
 - 除非任务要求本地化变更，否则保留现有中文界面文字。README 中的使用说明和行为描述应与实际控件一致。
 - 保持 `README.md` 与 `README.zh-CN.md`、`AGENTS.md` 与 `AGENTS.zh-CN.md` 内容等价，并提供双向语言链接。文档描述的行为或约定发生变化时，同步更新两种语言。
 - 扫描、元数据分析和解码必须在 GUI 更新路径之外进行。修改异步选择或预览行为时，保留现有工作线程结果有效性检查。
@@ -61,7 +75,7 @@
 - 媒体目录树、选中状态、播放、缩略图、代理和应用中的标签映射使用实际源路径，持久化元数据通过稳定素材 ID 关联。显示名称只影响展示和搜索。单独显示源路径，同时搜索路径和显示名称；**清除显示名称** 只移除名称映射。
 - 对另行授权的实际文件移动或目录整理修改，应保留不覆盖目标、冲突处理、数据库/文件回滚以及准确错误报告。此类移动必须同步更新所有以路径为键的记录，包括显示名称。
 - 显示名称持久化测试和文件修改测试应使用临时数据。不要把用户真实素材上的名称生成、批量修改、回收站或数据库导入作为常规冒烟测试。
-- 正在使用的项目元数据保存在 `.dit-folder/project.sqlite3` 和 `.dit-folder/config.json`；只有最近项目索引仍位于 `~/.folder/projects.tsv`。配置格式为 `{"version":1,"autoplay":true,"file_view":"tree","proxy":{"directory":".dit-folder/proxies","idle_render":true}}`。可选的 `file_view` 接受 `"tree"` 或 `"list"`，默认采用目录树。代理相对路径从项目根目录解析，不得从 `.dit-folder` 或工作目录解析；绝对自定义路径仍然有效。测试必须使用临时路径，不得占用真实设置或项目注册表。
+- 正在使用的项目元数据保存在 `.dit-folder/project.sqlite3` 和 `.dit-folder/config.json`；只有最近项目索引仍位于 `~/.folder/projects.tsv`。配置格式为 `{"version":1,"autoplay":true,"file_view":"tree","proxy":{"directory":".dit-folder/proxies","idle_render":true}}`。可选的 `file_view` 接受 `"tree"` 或 `"list"`，默认采用目录树。代理相对路径从项目根目录解析，不得从 `.dit-folder` 或工作目录解析；绝对自定义路径仍然有效。测试必须使用临时路径，不得占用真实设置或项目注册表。隔离测试会话可将 `FOLDER_PROJECT_REGISTRY` 设为临时索引文件的绝对路径，不得覆盖 `HOME` 或正常使用的最近项目索引。
 - 保持本地元数据的权威性：已有本地数据库或配置无效时应报错，不得用旧数据替换。使用 SQLite 在线备份 API 迁移旧数据库（包含已提交 WAL），在原子、不覆盖发布前完成校验和备份，并从最终路径重新加载，使素材 ID 保持正确的数据库来源。主目录中的旧数据库保持不变，仅供恢复，本地发布后不再使用。删除根目录中的旧 `dit-config.json` 前必须备份并验证，保留已有代理路径含义。只读扫描不得迁移设置。
 - 媒体扫描应排除 `.dit-folder`、旧版 `dit-config.json`、`.folder-dit-proxies` 和配置中的缓存目录。不要在开发时向代码仓库添加示例项目元数据；它们应属于作为素材项目打开的文件夹。
 - 标签和显示名称关联到实际源文件的项目相对路径。生成新显示名称不得改变这些键。新名称的文件名主体取自未改变的源文件名；存在旧版 `original_names` 记录时复用它，生成显示名称时不得修改这些记录。
@@ -74,7 +88,7 @@
 
 ## 当前实现边界
 
-- 不传入参数会打开 GUI；`init`、`scan`、`projects` 和 `help` 为命令行命令。
+- `npm run dev` 构建并打开浏览器/React 界面；Rust 可执行文件不传入参数时也默认采用浏览器模式，并等待选择项目。`browser [--no-open] [--project <directory>]` 中，`--project` 通过 CLI 指定启动时打开的项目，`--no-open` 禁止自动打开浏览器。这不会通过 HTTP API 开放文件系统路径访问。使用 `--features native-gui` 编译后，`gui` 打开原有 egui 视图；其他命令行命令包括 `init`、`scan`、`projects`、`help` 和 `ipc`。两套视图使用相同的 Rust 控制器和项目元数据。
 - 选择视频后默认自动播放；**自动播放视频** 按项目将选择保存到 `.dit-folder/config.json`。只有缺少代理位置时才提示选择；**代理位置** 会重新打开选择器，并保存到同一配置文件。
 - GUI 省略未知扩展名，命令行扫描器默认包含它们。能识别扩展名不代表支持预览。
 - 生成显示名称只操作 SQLite。详情面板区分 **磁盘文件** 和 **显示名称**，源文件名保持不变。

@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Folder DIT 是一个 Rust 桌面应用，用于浏览本地照片和视频、添加标签，以及生成素材显示名称。它还提供一个简单的命令行界面，用于扫描和注册项目文件夹。目前，应用界面和命令行输出均为简体中文。
+Folder DIT 是一个桌面应用，用于浏览本地照片和视频、添加标签，以及生成素材显示名称。React、TypeScript 和 Ant Design 界面在默认浏览器中打开。Rust 宿主通过本机回环地址提供界面，并通过子进程连接现有 Rust 控制器及媒体服务。原有 egui 界面和简单命令行界面仍然可用。目前，应用界面和命令行输出均为简体中文。
 
 Cargo 包和可执行文件的名称均为 `folder`。
 
@@ -11,24 +11,41 @@ Cargo 包和可执行文件的名称均为 `folder`。
 准备以下环境：
 
 - 当前稳定版 Rust 工具链及 Cargo。项目采用 Rust 2024 edition，尚未声明最低支持的 Rust 版本。
+- Node.js 22.12 或更新版本及 npm，用于构建浏览器界面；运行已构建的应用不需要 Node.js。
 - Xcode Command Line Tools，包括编译内置 SQLite 依赖所需的 C 编译器。
 - FFmpeg 工具：`ffprobe` 读取视频元数据，`ffmpeg` 生成预览和代理分段，`ffplay` 播放音频。
-- 可显示原生窗口和文件夹、文件选择对话框的桌面会话。
+- 可使用浏览器和原生文件夹、文件选择对话框的桌面会话。
 
 如需安装 Apple 编译工具，可运行 `xcode-select --install`。已安装 Homebrew 时，可通过 `brew install ffmpeg` 安装媒体工具；请确认 `ffmpeg`、`ffprobe` 和 `ffplay` 均位于 `PATH` 中。
 
-在仓库根目录运行：
+在仓库根目录安装前端依赖并启动浏览器界面：
 
 ```sh
-cargo build --locked
-cargo run --locked
+npm install
+npm run dev
 ```
 
-不传入参数时会打开 **Folder DIT** 窗口。初始界面等待选择项目文件夹，不会自动扫描目录。首次构建会下载 Cargo 依赖并编译内置 SQLite。
+`npm run dev` 构建 TypeScript/React 界面和 Rust 可执行文件，然后自动在默认浏览器中打开界面。Rust 宿主提供编译后的本地文件；此命令不提供热更新，修改源码后请重新运行。初始界面等待选择项目文件夹，不会自动扫描目录。首次构建会下载依赖并编译内置 SQLite。点击右上角电源按钮（**关闭应用**）可停止本地宿主及媒体工作进程。从终端启动时，使用浏览器标签页期间请保持命令运行；也可在该终端按 Ctrl+C 停止应用。
 
-构建优化后的可执行文件：
+只构建而不启动，然后打开已构建的浏览器界面：
 
 ```sh
+npm run build
+npm start
+```
+
+前端资源在构建时嵌入 Rust 可执行文件，因此已构建的可执行文件不需要源码目录或 Node.js。应用使用已安装的浏览器，不捆绑 Electron 或 Chromium。本地宿主和媒体处理均在这台电脑上运行，不使用云端后端。
+
+Rust 可执行文件默认打开浏览器界面。仍可通过可选的 `native-gui` 功能启动原有 egui 界面：
+
+```sh
+cargo run --locked --features native-gui -- gui
+```
+
+构建优化后的可执行文件前，先构建前端：
+
+```sh
+npm run build:ui
 cargo build --release --locked
 ./target/release/folder
 ```
@@ -37,7 +54,7 @@ SQLite 通过 `libsqlite3-sys` 的 `bundled` 功能链接，无需单独安装 S
 
 ### 自动测试构建
 
-[Desktop CI](.github/workflows/desktop.yml) 在推送、拉取请求及手动触发时运行。它在原生 macOS 15 ARM64 和 Windows Server 2025 x86_64 runner 上使用 Rust 1.91.0，在 macOS 检查格式，在两个平台运行锁定依赖的测试和 release 构建。每个任务都安装并检查 `ffmpeg`、`ffprobe` 和 `ffplay`；缺少媒体工具时任务失败。
+[Desktop CI](.github/workflows/desktop.yml) 在推送、拉取请求及手动触发时运行。它先使用 Node.js 22 安装锁定的前端依赖、检查 TypeScript、构建浏览器资源并测试前端桥接层，再编译 Rust。它在原生 macOS 15 ARM64 和 Windows Server 2025 x86_64 runner 上使用 Rust 1.91.0，在 macOS 检查格式，在两个平台运行锁定依赖的测试和 release 构建。浏览器资源嵌入 release 可执行文件，不分发 Node.js。打包前，冒烟测试从临时目录启动各平台的 release 可执行文件，检查内嵌资源下载、认证、请求限制及退出清理。每个任务都安装并检查 `ffmpeg`、`ffprobe` 和 `ffplay`；缺少媒体工具时任务失败。
 
 GitHub Actions 运行成功后，可从产物中下载 `folder-dit-macos-arm64` 或 `folder-dit-windows-x86_64`。ZIP 包包含 macOS `.app` 或 Windows `.exe` 及运行说明，产物还附有独立的 SHA-256 校验文件。FFmpeg 仍需单独安装。普通推送/PR 构建，以及保持默认 `sign_macos=false` 的手动运行，均生成未签名测试包；其中 macOS 应用未经公证。
 
@@ -86,7 +103,7 @@ YYYYMMDD_category-path_shot-path_original-stem.ext
 
 标签层级之间用连字符连接。分类为必选，镜头类别为可选。新显示名称从未改变的源文件名中取得原始文件名主体；对于旧版本曾重命名的文件，如有保存的原始名称则继续使用。因此，重复生成不会反复叠加前缀。不同素材可以拥有相同的显示名称：每个名称都属于独立的素材记录，通过实际源文件的项目相对路径识别。
 
-设置显示名称后，目录树和列表以它作为主标题，并在 **源文件** 一栏单独显示源文件名或路径。详情面板分别显示 **磁盘文件** 和 **显示名称**；没有显示名称时显示 **未设置**。点击 **清除显示名称** 可恢复显示源文件名。搜索同时匹配源路径和显示名称。
+设置显示名称后，目录树和列表以它作为主标题，并单独显示源文件名或路径。详情面板分别显示 **磁盘文件** 和 **显示名称**；没有显示名称时显示 **未设置**。点击 **清除显示名称** 可恢复显示源文件名。搜索同时匹配源路径和显示名称。
 
 生成或清除显示名称只更新 SQLite 中的映射，不会重命名或移动原文件。文件夹层级、播放、代理和标签关联仍以实际源路径为准。批量生成会在同一个数据库事务中保存所有显示名称变更。
 
@@ -109,7 +126,7 @@ YYYYMMDD_category-path_shot-path_original-stem.ext
 
 ## 命令行界面
 
-传入参数会进入命令行模式，而不是打开桌面窗口：
+以下命令扫描和注册项目，不打开浏览器界面：
 
 ```sh
 cargo run --locked -- help
@@ -124,6 +141,15 @@ cargo run --locked -- projects
 | `scan <directory>` | 递归扫描已有目录并输出结果，不注册项目 |
 | `init <directory>` | 注册已有目录并扫描，不创建新的素材目录 |
 | `projects` | 列出已注册项目的 ID、名称和路径 |
+| `browser` | 启动本地宿主并打开浏览器界面；不传参数时默认执行此模式 |
+| `browser --no-open` | 启动本地宿主，不自动打开浏览器 |
+| `browser [--no-open] --project <directory>` | 启动时打开指定的素材项目；可选的 `--no-open` 禁止自动打开浏览器 |
+| `gui` | 使用 `--features native-gui` 编译后打开原有原生 egui 界面 |
+| `ipc` | 运行浏览器宿主使用的本地 JSON Lines 后端；从 stdin 读取命令，向 stdout 写入协议事件 |
+
+例如，`cargo run --locked -- browser --project "/path/to/media"` 会直接打开该项目。未传入项目参数时，界面等待选择项目。
+
+`cargo run --locked -- ipc` 可直接启动后端进行协议诊断；它不会打开窗口，也不会监听网络端口。正常使用时由浏览器宿主自动管理此进程。
 
 命令行扫描默认包含未知文件类型，并通过 `ffprobe` 分析视频。图形界面扫描会省略未知类型，先列出素材，再分析视频。
 
@@ -145,7 +171,7 @@ cargo run --locked --example probe_check -- "/path/to/video.mp4"
   backups/
 ```
 
-SQLite 还可能生成 WAL 和共享内存辅助文件。只有最近项目索引仍保存在 `~/.folder/projects.tsv`（主目录优先使用 `HOME`，其次使用 `USERPROFILE`）；它记录项目名称和路径，不保存正在使用的标签元数据。索引中的项目 ID 由项目路径生成。
+SQLite 还可能生成 WAL 和共享内存辅助文件。只有最近项目索引仍保存在 `~/.folder/projects.tsv`（主目录优先使用 `HOME`，其次使用 `USERPROFILE`）；它记录项目名称和路径，不保存正在使用的标签元数据。索引中的项目 ID 由项目路径生成。开发或冒烟测试需要隔离会话时，可将 `FOLDER_PROJECT_REGISTRY` 设为项目索引文件的绝对路径。它只更改最近项目索引的位置，数据库和设置仍保存在各素材项目内；正常使用无需设置。
 
 首次打开旧项目时，应用会将主目录中的旧数据库或旧版 TSV 迁移到 `.dit-folder`。SQLite 迁移使用在线备份 API，包含已提交的 WAL 数据，校验快照后才发布升级后的数据库。恢复副本保存在 `.dit-folder/backups`。主目录中的旧数据库保持不变，仅供恢复；本地数据库一旦存在，便成为唯一有效数据库，应用不再读写旧数据库。本地元数据无效时会报告错误，不会静默替换。
 
@@ -225,30 +251,49 @@ erDiagram
 | `FOLDER_FFMPEG` | `ffmpeg` | 视频缩略图、静态预览、代理、播放画面和范围导出 |
 | `FOLDER_FFPLAY` | `ffplay` | 播放音频 |
 
-图片预览使用 Rust 的 `image` crate。能识别扩展名并不代表支持解码，例如 HEIC 文件可能出现在列表中但无法预览。应用会尝试加载已安装的中文字体，包括 macOS 上的 PingFang；缺少字体时，界面中的中文可能显示为方框。
+图片预览使用 Rust 的 `image` crate。能识别扩展名并不代表支持解码，例如 HEIC 文件可能出现在列表中但无法预览。浏览器界面使用系统字体；可选的 egui 界面会尝试加载已安装的中文字体，包括 macOS 上的 PingFang。缺少中文字体时，两套界面都可能显示方框。
 
 ## 开发
 
 代码结构和开发约定见 [AGENTS.zh-CN.md](AGENTS.zh-CN.md)。
 
-桌面应用采用 MVC，将界面与应用逻辑分离：
+桌面应用保留 Rust 模型和控制器，提供两套视图实现。浏览器视图通过带类型定义的本地桥接层通信：
+
+```mermaid
+flowchart LR
+    React[浏览器：React + TypeScript + Ant Design] <-->|经认证的回环 HTTP| Host[Rust 浏览器宿主]
+    Host <-->|stdin/stdout 上的 JSON Lines| Rust[Rust 控制器 + 模型]
+    Rust --> Services[SQLite + 媒体服务 + FFmpeg]
+```
+
+Rust 宿主通过回环地址提供静态资源，管理原生文件对话框和后端子进程，并打开默认浏览器。前端适配层暴露带类型定义的 `window.folder` API，从 URL 片段读取每次启动生成的令牌，并用它认证同源 API 请求。浏览器无法直接访问 Node.js、文件系统或 shell。应用状态和预览图像通过协议事件返回，项目数据和媒体处理仍由 Rust 负责。宿主仅在本机运行，不依赖云服务。
+
+源码职责如下：
 
 | 层 | 源码 | 职责 |
 | --- | --- | --- |
 | 模型 | `src/model.rs` | 应用状态及领域查询，不依赖 egui |
 | 控制器 | `src/controller/` | 应用操作、工作线程生命周期、播放协调、持久化及明确的文件修改 |
-| 视图 | `src/view/` | egui 面板、对话框、纹理、时间轴渲染及输入适配 |
+| 浏览器视图 | `desktop/renderer/` | React 组件、Ant Design 控件、预览渲染及输入适配 |
+| 浏览器宿主 | `src/browser.rs`、`src/browser/`、`build.rs` | 内嵌资源、经认证的回环 API、原生对话框、浏览器启动及后端生命周期 |
+| 类型桥接层 | `desktop/shared/protocol.ts` | 命令、状态快照、图像事件及浏览器 API 协议 |
+| Rust IPC 适配层 | `src/ipc.rs`、`src/ipc/` | 经验证的命令分发、控制器更新、状态/图像事件及传输清理 |
+| 原有视图 | `src/view/` | egui 面板、对话框、纹理、时间轴渲染及输入适配 |
 | 媒体服务 | `src/services/` | 独立于 GUI 的 RGBA 解码及播放子进程 |
 
-用户更改应用状态或保存的数据时，视图调用控制器操作。控制器协调模型与现有库模块，并负责取消任务及退出清理，其中 `navigation.rs` 处理选择、导航及快捷键操作。视图在 `toolbar.rs`、`sidebar.rs` 和 `preview.rs` 中渲染面板；`textures.rs` 将模型中的解码图像传入 GPU 纹理。`src/presentation.rs` 提供独立于 GUI 的重绘回调；`src/main.rs` 负责启动组装，`src/cli.rs` 负责命令行分发。现有领域及存储模块保留原有公开库 API。
+用户更改应用状态或保存的数据时，两套视图都调用控制器操作。浏览器桥接层将命令传给 Rust 控制器，不在 JavaScript 中重新实现 SQLite、代理编码、播放或导出规则。控制器负责取消任务及退出清理，其中 `navigation.rs` 处理选择、导航及快捷键操作。原有视图在 `toolbar.rs`、`sidebar.rs` 和 `preview.rs` 中渲染面板；`textures.rs` 将解码图像传入 GPU 纹理。`src/presentation.rs` 提供独立于 GUI 的重绘回调；`src/main.rs` 负责启动组装，`src/cli.rs` 负责命令行分发。现有领域及存储模块保留原有公开库 API。
 
 常用检查命令：
 
 ```sh
+npm run typecheck
+npm test
 cargo test --locked
 cargo fmt --all -- --check
 ```
 
-应用回归测试位于 `src/tests/`；库测试使用内联模块，以及 `src/tagging_schema_tests.rs` 等独立文件。媒体测试通过 FFmpeg 生成临时视频，以验证代理生成、播放和范围导出。在 FFmpeg 无法启动时提前返回的测试，不能证明该环境中的对应媒体功能可用。修改桌面流程后，应在实际运行的应用中检查选择素材、时长标记、跳转、播放控制、范围导出、显示名称和设置保存。行为变化时，请同步维护英文与简体中文 README 和仓库指南。
+运行 `npm run build` 后，可执行 `python3 scripts/browser_smoke.py`，使用临时最近项目索引验证已编译的浏览器宿主，不打开素材项目。使用 `--binary target/release/folder` 可检查 release 可执行文件；Windows 上使用 `python` 及 `.exe` 路径。该测试验证 HTTP/IPC 集成和内嵌资源，不打开原生对话框。
+
+应用回归测试位于 `src/tests/`；库测试使用内联模块，以及 `src/tagging_schema_tests.rs` 等独立文件。媒体测试通过 FFmpeg 生成临时视频，以验证代理生成、播放和范围导出。在 FFmpeg 无法启动时提前返回的测试，不能证明该环境中的对应媒体功能可用。修改桌面流程后，应在实际运行且受改动影响的界面中检查选择素材、时长标记、跳转、播放控制、范围导出、显示名称和设置保存。前端类型检查和 IPC 测试不能替代可见浏览器验证或实际分发包检查。行为变化时，请同步维护英文与简体中文 README 和仓库指南。
 
 尚未完成的功能：源代码中已有目录整理的计划和执行逻辑，但主界面没有入口；短素材警告设置可以保存，但目前不会据此显示警告。

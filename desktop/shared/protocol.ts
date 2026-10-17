@@ -1,0 +1,128 @@
+/** Wire contract shared by the local browser bridge and the React view.
+ * Rust validates every command again; only native dialogs supply filesystem destinations.
+ */
+export type TagTree = 'category' | 'shot';
+export interface TagRule {
+  id: number;
+  tree: TagTree;
+  parent: number | null;
+  name: string;
+  shortcut: string | null;
+  order: number;
+  ignoreShortMedia: boolean | null;
+}
+export interface MediaItem {
+  index: number;
+  path: string;
+  pathComponents: string[];
+  name: string;
+  displayLabel: string | null;
+  mediaType: 'video' | 'image' | 'audio' | 'unknown';
+  bytes: number;
+  width: number | null;
+  height: number | null;
+  videoCodec: string | null;
+  audioCodec: string | null;
+  hasAudio: boolean | null;
+  status: string;
+  duration: number | null;
+  durationState: 'loading' | 'ready' | 'unavailable';
+  captureTime: string | null;
+  automaticDate: string | null;
+  manualDate: string | null;
+  category: number[];
+  shot: number[];
+  error: string | null;
+}
+export interface AppState {
+  projectRoot: string | null;
+  projectGeneration: number;
+  items: MediaItem[];
+  visibleIndices: number[];
+  selected: number | null;
+  message: string;
+  scanning: boolean;
+  exporting: boolean;
+  tagError: string | null;
+  configError: string | null;
+  proxyLocationNeeded: boolean;
+  proxyStatus: string | null;
+  preferences: { autoplay: boolean; fileView: 'tree' | 'list'; idleRender: boolean };
+  filters: { query: string; tagQuery: string; dateFrom: string; dateTo: string };
+  preview: {
+    seconds: number;
+    duration: number | null;
+    playing: boolean;
+    error: string | null;
+    splitIn: number | null;
+    splitOut: number | null;
+    canExport: boolean;
+    bufferedRanges: [number, number][];
+  };
+  rules: TagRule[];
+}
+export type Command =
+  | { type: 'refresh' }
+  | { type: 'select'; index: number }
+  | { type: 'navigate'; forward: boolean }
+  | { type: 'filters'; query: string; tagQuery: string; dateFrom: string; dateTo: string }
+  | { type: 'autoplay'; enabled: boolean }
+  | { type: 'file_view'; value: 'tree' | 'list' }
+  | { type: 'idle_render'; enabled: boolean }
+  | { type: 'preview_width'; width: number }
+  | { type: 'toggle_playback' }
+  | { type: 'seek'; seconds: number }
+  | { type: 'step'; forward: boolean }
+  | { type: 'mark'; markIn: boolean }
+  | { type: 'clear_mark'; markIn: boolean }
+  | { type: 'clear_range' }
+  | { type: 'cancel_export' }
+  | { type: 'generate_label' }
+  | { type: 'generate_all_labels' }
+  | { type: 'clear_label' }
+  | { type: 'trash' }
+  | { type: 'apply_tag'; id: number }
+  | { type: 'clear_tag'; tree: TagTree }
+  | { type: 'manual_date'; value: string }
+  | { type: 'save_rule'; rule: TagRule }
+  | { type: 'delete_rule'; id: number }
+  | { type: 'shortcut'; key: string }
+  | { type: 'thumbnails'; indices: number[] }
+  | { type: 'dialog'; open: boolean }
+  | { type: 'open_proxy_dialog' }
+  | { type: 'close_proxy_dialog' };
+export type BackendCommand = Command
+  | { type: 'open_project'; path: string }
+  | { type: 'proxy_location'; path: string }
+  | { type: 'import_database'; path: string }
+  | { type: 'export_database'; path: string }
+  | { type: 'export_range'; path: string }
+  | { type: 'snapshot' }
+  | { type: 'shutdown' };
+export interface ImageEvent {
+  event: 'image';
+  target: 'preview' | 'thumbnail';
+  projectGeneration: number;
+  index: number;
+  dataUrl: string | null;
+}
+export type BackendEvent =
+  | { event: 'state'; state: AppState }
+  | ImageEvent
+  | { id: number; ok: boolean; error?: string };
+export interface DesktopAPI {
+  command(command: Command): Promise<void>;
+  chooseProject(): Promise<void>;
+  chooseProxyLocation(useProject: boolean): Promise<void>;
+  importDatabase(): Promise<void>;
+  exportDatabase(): Promise<void>;
+  exportRange(): Promise<void>;
+  shutdown(): Promise<void>;
+  getState(): Promise<AppState | null>;
+  onState(callback: (state: AppState) => void): () => void;
+  onImage(callback: (image: ImageEvent) => void): () => void;
+  onError(callback: (message: string) => void): () => void;
+}
+declare global {
+  interface Window { folder: DesktopAPI }
+}

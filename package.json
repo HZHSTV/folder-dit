@@ -1,0 +1,31 @@
+{
+  "name": "folder-dit-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local browser React view for the Folder DIT Rust controller",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "npm run build && npm start",
+    "start": "node desktop/scripts/start.mjs",
+    "build": "npm run build:ui && cargo build --locked",
+    "build:ui": "npm run typecheck && node desktop/scripts/build.mjs",
+    "typecheck": "tsc --noEmit -p desktop/tsconfig.json",
+    "test": "node --import tsx --test desktop/tests/*.test.ts"
+  },
+  "dependencies": {
+    "@ant-design/icons": "6.3.4",
+    "antd": "6.6.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "tsx": "^4.20.0",
+    "typescript": "7.0.2",
+    "vite": "8.3.4"
+  }
+}

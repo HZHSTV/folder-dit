@@ -1,0 +1,284 @@
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    mpsc,
+};
+use std::time::{Duration, Instant};
+
+const MAX_EVENT_BYTES: u64 = 32 * 1024 * 1024;
+
+#[derive(Default)]
+pub(super) struct Events {
+    revision: u64,
+    state: Option<(u64, Value)>,
+    images: VecDeque<(u64, Value)>,
+    error: Option<String>,
+}
+
+impl Events {
+    pub(super) fn accept(&mut self, value: Value) {
+        self.revision += 1;
+        if value["event"] == "state" {
+            if self.state.as_ref().is_some_and(|(_, previous)| {
+                previous["projectGeneration"] != value["state"]["projectGeneration"]
+            }) {
+                self.images.retain(|(_, image)| {
+                    image["projectGeneration"] == value["state"]["projectGeneration"]
+                });
+            }
+            self.state = Some((self.revision, value["state"].clone()));
+        } else if value["event"] == "image" {
+            self.images.retain(|(_, old)| {
+                !(old["target"] == value["target"]
+                    && (value["target"] == "preview" || old["index"] == value["index"]))
+            });
+            self.images.push_back((self.revision, value));
+            while self.images.len() > 256 {
+                self.images.pop_front();
+            }
+        }
+    }
+
+    pub(super) fn since(&self, after: u64) -> Value {
+        json!({
+            "revision": self.revision,
+            "state": self.state.as_ref().filter(|(revision, _)| *revision > after).map(|(_, state)| state),
+            "images": self.images.iter().filter(|(revision, _)| *revision > after).map(|(_, image)| image).collect::<Vec<_>>(),
+            "error": self.error,
+        })
+    }
+}
+
+type Reply = mpsc::SyncSender<Result<(), String>>;
+
+pub(super) struct Bridge {
+    pub(super) origin: String,
+    pub(super) token: String,
+    pub(super) stopping: AtomicBool,
+    pub(super) requests: AtomicUsize,
+    pub(super) last_seen: Mutex<Instant>,
+    pub(super) disconnect_at: Mutex<Option<Instant>>,
+    pub(super) dialog_open: AtomicBool,
+    events: Mutex<Events>,
+    next_id: AtomicU64,
+    pending: Mutex<HashMap<u64, Reply>>,
+    input: Mutex<Option<ChildStdin>>,
+    child: Mutex<Child>,
+    process_tree: super::process::ProcessTree,
+}
+
+impl Bridge {
+    pub(super) fn start(origin: String, token: String) -> Result<Arc<Self>, String> {
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let mut command = Command::new(executable);
+        command
+            .arg("ipc")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("无法启动 Rust IPC：{error}"))?;
+        let process_tree = match super::process::ProcessTree::attach(&child) {
+            Ok(tree) => tree,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
+        let input = child.stdin.take().ok_or("无法打开 IPC 输入")?;
+        let output = child.stdout.take().ok_or("无法打开 IPC 输出")?;
+        let bridge = Arc::new(Self {
+            origin,
+            token,
+            stopping: AtomicBool::new(false),
+            requests: AtomicUsize::new(0),
+            last_seen: Mutex::new(Instant::now()),
+            disconnect_at: Mutex::new(None),
+            dialog_open: AtomicBool::new(false),
+            events: Mutex::new(Events::default()),
+            next_id: AtomicU64::new(1),
+            pending: Mutex::new(HashMap::new()),
+            input: Mutex::new(Some(input)),
+            child: Mutex::new(child),
+            process_tree,
+        });
+        let reader_bridge = Arc::clone(&bridge);
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(output);
+            loop {
+                let mut line = Vec::new();
+                // Take limits allocation even if a malformed child never writes a newline.
+                let read = std::io::Read::by_ref(&mut reader)
+                    .take(MAX_EVENT_BYTES + 1)
+                    .read_until(b'\n', &mut line);
+                match read {
+                    Ok(0) => break,
+                    Ok(_) if line.len() as u64 <= MAX_EVENT_BYTES && line.ends_with(b"\n") => {}
+                    _ => {
+                        reader_bridge.fail("Rust IPC 输出无效或过大".into());
+                        break;
+                    }
+                }
+                let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+                    reader_bridge.fail("Rust IPC 返回了无效 JSON".into());
+                    break;
+                };
+                if let Some(id) = value["id"].as_u64() {
+                    if let Some(reply) = reader_bridge.pending.lock().unwrap().remove(&id) {
+                        let result = if value["ok"] == true {
+                            Ok(())
+                        } else {
+                            Err(value["error"].as_str().unwrap_or("Rust 操作失败").into())
+                        };
+                        let _ = reply.send(result);
+                    }
+                } else {
+                    reader_bridge.events.lock().unwrap().accept(value);
+                }
+            }
+            if !reader_bridge.stopping.load(Ordering::Relaxed) {
+                reader_bridge.fail("Rust 后端已退出，请关闭应用后重新启动".into());
+            }
+        });
+        Ok(bridge)
+    }
+
+    fn fail(&self, message: String) {
+        self.events.lock().unwrap().error = Some(message.clone());
+        for (_, reply) in self.pending.lock().unwrap().drain() {
+            let _ = reply.send(Err(message.clone()));
+        }
+    }
+
+    pub(super) fn has_failed(&self) -> bool {
+        self.events.lock().unwrap().error.is_some()
+    }
+
+    pub(super) fn state(&self) -> Option<Value> {
+        self.events
+            .lock()
+            .unwrap()
+            .state
+            .as_ref()
+            .map(|(_, state)| state.clone())
+    }
+
+    pub(super) fn poll(&self, after: u64) -> Value {
+        self.events.lock().unwrap().since(after)
+    }
+
+    pub(super) fn touch(&self) {
+        *self.last_seen.lock().unwrap() = Instant::now();
+        *self.disconnect_at.lock().unwrap() = None;
+    }
+
+    pub(super) fn command(&self, command: Value) -> Result<(), String> {
+        self.command_scoped(command, None)
+    }
+
+    pub(super) fn command_scoped(
+        &self,
+        command: Value,
+        generation: Option<u64>,
+    ) -> Result<(), String> {
+        if let Some(error) = self.events.lock().unwrap().error.clone() {
+            return Err(error);
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (reply, result) = mpsc::sync_channel(1);
+        {
+            let mut pending = self.pending.lock().unwrap();
+            if pending.len() >= 16 {
+                return Err("操作过于频繁，请稍后重试".into());
+            }
+            pending.insert(id, reply);
+        }
+        let written = (|| {
+            let mut input = self.input.lock().unwrap();
+            let input = input.as_mut().ok_or("Rust IPC 已关闭")?;
+            serde_json::to_writer(
+                &mut *input,
+                &json!({"id":id,"command":command,"expectedGeneration":generation}),
+            )
+            .map_err(|error| error.to_string())?;
+            input
+                .write_all(b"\n")
+                .and_then(|_| input.flush())
+                .map_err(|error| error.to_string())
+        })();
+        if let Err(error) = written {
+            self.pending.lock().unwrap().remove(&id);
+            return Err(error);
+        }
+        let response = result
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(|_| "Rust 操作超时，请检查应用状态后再试".to_string());
+        self.pending.lock().unwrap().remove(&id);
+        response?
+    }
+
+    pub(super) fn shutdown(&self) {
+        // EOF uses the sidecar's normal controller Drop path: cancel exports,
+        // stop proxy workers/playback, reap children and save metadata.
+        // A stalled pipe writer must not prevent the supervisor reaching its
+        // deadline. Killing the process group below also unblocks that writer.
+        if let Ok(mut input) = self.input.try_lock() {
+            input.take();
+        }
+        let until = Instant::now() + Duration::from_secs(12);
+        let mut child = self.child.lock().unwrap();
+        while Instant::now() < until {
+            if child.try_wait().ok().flatten().is_some() {
+                self.process_tree.terminate();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        // Last resort for an unresponsive child also terminates its subprocesses.
+        self.process_tree.terminate();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalesces_frames_and_discards_old_project_images() {
+        let mut events = Events::default();
+        events.accept(json!({"event":"state","state":{"projectGeneration":1}}));
+        for index in 0..1000 {
+            events.accept(
+                json!({"event":"image","target":"preview","index":index,"dataUrl":"frame"}),
+            );
+        }
+        assert_eq!(events.since(0)["images"].as_array().unwrap().len(), 1);
+        let revision = events.revision;
+        assert!(
+            events.since(revision)["images"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        events.accept(json!({"event":"state","state":{"projectGeneration":2}}));
+        assert!(events.since(0)["images"].as_array().unwrap().is_empty());
+    }
+}

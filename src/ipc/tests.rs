@@ -1,0 +1,524 @@
+use super::*;
+use crate::services::media::DecodedImage;
+use crate::services::playback::PlaybackControl;
+use base64::Engine;
+use folder::preferences::{FileView, ProjectConfig};
+use folder::tagging::TagRule;
+use serde_json::{Value, json};
+use std::io::Cursor;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
+
+static FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "folder-ipc-{}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            FIXTURE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        Self(root)
+    }
+    fn session(&self) -> Session {
+        let mut session = Session::default();
+        session.controller.model.project_root = Some(self.0.clone());
+        session.controller.model.tag_path = Some(self.0.join(".dit-folder/project.sqlite3"));
+        session.controller.model.preferences.autoplay = false;
+        let path = self.0.join("source.mp4");
+        std::fs::write(&path, b"unchanged fixture source").unwrap();
+        session.controller.model.items.push(folder::MediaItem {
+            relative_path: PathBuf::from("source.mp4"),
+            absolute_path: path.clone(),
+            media_type: folder::MediaType::Video,
+            status: folder::MediaStatus::Ready,
+            size: 24,
+            modified: None,
+            probe_error: None,
+            metadata: Some(folder::MediaMetadata {
+                duration_seconds: Some(10.0),
+                width: Some(4),
+                height: Some(4),
+                video_codec: Some("h264".into()),
+                audio_codec: None,
+                has_audio: false,
+                capture_time: None,
+            }),
+        });
+        session.controller.model.selected = Some(0);
+        session.controller.model.preview_path = Some(path);
+        session.refresh_identity();
+        session
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+fn execute(session: &mut Session, value: Value) -> Result<(), String> {
+    let request =
+        parse_request(&serde_json::to_vec(&json!({"id": 1, "command": value})).unwrap()).unwrap();
+    session.execute(request.command, &Repaint::default())
+}
+
+#[test]
+fn ipc_protocol_rejects_unknown_fields_and_invalid_ids() {
+    for value in [
+        json!({"id": 1, "command": {"type": "shell", "command": "anything"}}),
+        json!({"id": 1, "command": {"type": "select", "index": -1}}),
+        json!({"id": 1, "command": {"type": "select", "index": 0, "path": "/tmp/file"}}),
+        json!({"id": 1.5, "command": {"type": "snapshot"}}),
+        json!({"id": 0, "command": {"type": "snapshot"}}),
+        json!({"id": protocol::MAX_SAFE_ID + 1, "command": {"type": "snapshot"}}),
+        json!({"id": 1, "command": {"type": "mark", "mark_in": true}}),
+        json!({"id": 1, "command": {"type": "snapshot"}, "extra": true}),
+    ] {
+        assert!(
+            parse_request(&serde_json::to_vec(&value).unwrap()).is_err(),
+            "accepted {value}"
+        );
+    }
+    let request = parse_request(br#"{"id":4,"command":{"type":"mark","markIn":true}}"#).unwrap();
+    assert!(matches!(request.command, Command::Mark { mark_in: true }));
+    assert_eq!(
+        parse_request(br#"{"id":12,"command":{"type":"invalid"}}"#)
+            .unwrap_err()
+            .0,
+        12
+    );
+    assert!(parse_request(b"not json").is_err());
+}
+#[test]
+fn ipc_transport_caps_input_and_handles_unterminated_last_line() {
+    let (sender, receiver) = mpsc::sync_channel(2);
+    transport::read_input(
+        Cursor::new(vec![b'x'; transport::MAX_LINE_BYTES + 1]),
+        sender,
+    );
+    assert!(matches!(
+        receiver.recv().unwrap(),
+        transport::Input::Failure(_)
+    ));
+    let (sender, receiver) = mpsc::sync_channel(3);
+    transport::read_input(Cursor::new(b"one\ntwo"), sender);
+    assert!(matches!(receiver.recv().unwrap(), transport::Input::Line(line) if line == b"one\n"));
+    assert!(matches!(receiver.recv().unwrap(), transport::Input::Line(line) if line == b"two"));
+    assert!(matches!(receiver.recv().unwrap(), transport::Input::Eof));
+}
+#[test]
+fn ipc_shutdown_and_eof_deliver_json_only_and_return() {
+    for shutdown in [false, true] {
+        let (sender, receiver) = mpsc::sync_channel(2);
+        if shutdown {
+            sender
+                .send(transport::Input::Line(
+                    br#"{"id":7,"command":{"type":"shutdown"}}"#.to_vec(),
+                ))
+                .unwrap();
+        }
+        sender.send(transport::Input::Eof).unwrap();
+        let (writer, output) = mpsc::sync_channel(16);
+        let started = Instant::now();
+        run_session(receiver, &writer, &AtomicBool::new(false)).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        drop(writer);
+        let mut bytes = Vec::new();
+        transport::write_output(&mut bytes, output).unwrap();
+        let messages: Vec<Value> = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(messages[0]["event"], "state");
+        if shutdown {
+            assert_eq!(messages.last().unwrap(), &json!({"id": 7, "ok": true}));
+        }
+    }
+}
+#[test]
+fn ipc_full_output_does_not_block_shutdown_or_accumulate_replies() {
+    let (writer, _output) = mpsc::sync_channel(1);
+    writer.send(vec![1]).unwrap();
+    let (_sender, receiver) = mpsc::sync_channel(1);
+    let started = Instant::now();
+    assert!(
+        run_session(receiver, &writer, &AtomicBool::new(false))
+            .unwrap_err()
+            .contains("not consuming")
+    );
+    assert!(started.elapsed() < Duration::from_millis(250));
+    assert!(!enqueue_optional(&writer, vec![2]).unwrap());
+}
+#[test]
+fn ipc_drop_stops_controller_preview_work() {
+    let control = Arc::new(PlaybackControl::default());
+    {
+        let mut session = Session::default();
+        session.controller.preview_control = Some(Arc::clone(&control));
+    }
+    assert!(control.stop.load(Ordering::Relaxed));
+}
+#[test]
+fn ipc_selection_and_seek_bounds_preserve_state() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    assert!(execute(&mut session, json!({"type": "select", "index": 99})).is_err());
+    assert_eq!(session.controller.model.selected, Some(0));
+    for seconds in [-1.0, 10.01, f64::INFINITY, f64::NAN] {
+        assert!(
+            session
+                .execute(Command::Seek { seconds }, &Repaint::default())
+                .is_err()
+        );
+        assert_eq!(session.controller.model.preview_seconds, 0.0);
+    }
+    execute(&mut session, json!({"type": "seek", "seconds": 8.0})).unwrap();
+    execute(&mut session, json!({"type": "mark", "markIn": false})).unwrap();
+    execute(&mut session, json!({"type": "seek", "seconds": 9.0})).unwrap();
+    execute(&mut session, json!({"type": "mark", "markIn": true})).unwrap();
+    assert_eq!(session.controller.selected_video_range(), Some((8.0, 9.0)));
+    execute(&mut session, json!({"type": "clear_mark", "markIn": true})).unwrap();
+    assert_eq!(session.controller.model.split_in, None);
+    assert_eq!(session.controller.model.split_out, Some(9.0));
+    assert_eq!(
+        std::fs::read(fixture.0.join("source.mp4")).unwrap(),
+        b"unchanged fixture source"
+    );
+}
+#[test]
+fn ipc_settings_reject_invalid_authoritative_config_without_overwrite() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let path = ProjectConfig::path(&fixture.0);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"invalid original settings").unwrap();
+    session.controller.load_project_config();
+    assert!(session.controller.model.config_error.is_some());
+    for command in [
+        json!({"type": "autoplay", "enabled": true}),
+        json!({"type": "idle_render", "enabled": false}),
+        json!({"type": "file_view", "value": "list"}),
+        json!({"type": "proxy_location", "path": fixture.0}),
+    ] {
+        assert!(execute(&mut session, command).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"invalid original settings");
+    }
+}
+#[test]
+fn ipc_settings_persist_only_in_temporary_project() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    execute(&mut session, json!({"type": "autoplay", "enabled": false})).unwrap();
+    execute(
+        &mut session,
+        json!({"type": "idle_render", "enabled": false}),
+    )
+    .unwrap();
+    execute(&mut session, json!({"type": "file_view", "value": "list"})).unwrap();
+    let settings = ProjectConfig::load(&fixture.0).unwrap();
+    assert!(!settings.autoplay);
+    assert!(!settings.proxy.idle_render);
+    assert_eq!(settings.file_view, FileView::List);
+}
+#[test]
+fn ipc_labels_are_durable_and_leave_source_unchanged() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let id = session
+        .controller
+        .model
+        .tags
+        .upsert(TagRule {
+            id: 0,
+            tree: folder::tagging::TagTree::Category,
+            parent: None,
+            name: "自然".into(),
+            shortcut: None,
+            order: 0,
+            ignore_short_media: None,
+        })
+        .unwrap();
+    execute(&mut session, json!({"type": "apply_tag", "id": id})).unwrap();
+    execute(
+        &mut session,
+        json!({"type": "manual_date", "value": "20261017"}),
+    )
+    .unwrap();
+    execute(&mut session, json!({"type": "generate_label"})).unwrap();
+    let stored = folder::tagging::TagStore::load_sqlite_readonly(
+        session.controller.model.tag_path.as_ref().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        stored.display_label(std::path::Path::new("source.mp4")),
+        Some("20261017_自然_source.mp4")
+    );
+    assert_eq!(
+        std::fs::read(fixture.0.join("source.mp4")).unwrap(),
+        b"unchanged fixture source"
+    );
+    assert_eq!(session.snapshot()["items"][0]["path"], "source.mp4");
+}
+#[test]
+fn ipc_rules_respect_reserved_shortcuts_and_cycles() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let rule = json!({"id": 0, "tree": "category", "parent": null, "name": "Nature", "shortcut": "I", "order": 0, "ignoreShortMedia": null});
+    assert!(execute(&mut session, json!({"type": "save_rule", "rule": rule})).is_err());
+    assert!(session.controller.model.tags.rules.is_empty());
+    let rule = json!({"id": 0, "tree": "category", "parent": null, "name": "Nature", "shortcut": "A", "order": 0, "ignoreShortMedia": true});
+    execute(&mut session, json!({"type": "save_rule", "rule": rule})).unwrap();
+    let id = session.controller.model.tags.rules[0].id;
+    let rule = json!({"id": id, "tree": "category", "parent": id, "name": "Nature", "shortcut": "A", "order": 0, "ignoreShortMedia": true});
+    assert!(execute(&mut session, json!({"type": "save_rule", "rule": rule})).is_err());
+    assert_eq!(session.controller.model.tags.rules[0].parent, None);
+}
+#[test]
+fn ipc_images_drain_pixels_and_invalidate_changed_indices() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    session.controller.model.preview_image = Some(DecodedImage {
+        size: [2, 2],
+        rgba: vec![255; 16],
+    });
+    let (writer, output) = mpsc::sync_channel(16);
+    session.send_images(&writer).unwrap();
+    let cleared: Value = serde_json::from_slice(&output.recv().unwrap()).unwrap();
+    assert!(cleared["dataUrl"].is_null());
+    let message: Value = serde_json::from_slice(&output.recv().unwrap()).unwrap();
+    assert_eq!(message["event"], "image");
+    assert_eq!(message["index"], 0);
+    assert_eq!(message["projectGeneration"], session.generation);
+    let data = message["dataUrl"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("data:image/jpeg;base64,")
+        .unwrap();
+    let decoded = image::load_from_memory(
+        &base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (2, 2));
+    assert!(
+        session
+            .controller
+            .model
+            .preview_image
+            .as_ref()
+            .unwrap()
+            .rgba
+            .is_empty()
+    );
+    session.send_images(&writer).unwrap();
+    assert!(output.try_recv().is_err());
+    session.controller.model.preview_image = None;
+    session.send_images(&writer).unwrap();
+    assert!(serde_json::from_slice::<Value>(&output.recv().unwrap()).unwrap()["dataUrl"].is_null());
+    let old_generation = session.generation;
+    session.controller.model.items.clear();
+    session.refresh_identity();
+    assert!(session.generation > old_generation);
+}
+#[test]
+fn ipc_snapshot_preserves_tree_order_and_invalid_duration_state() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    session.controller.model.items[0]
+        .metadata
+        .as_mut()
+        .unwrap()
+        .duration_seconds = Some(f64::NAN);
+    session
+        .controller
+        .pending_probes
+        .insert(fixture.0.join("source.mp4"));
+    let state = session.snapshot();
+    assert!(state["items"][0]["duration"].is_null());
+    assert_eq!(state["items"][0]["durationState"], "loading");
+    assert_eq!(state["visibleIndices"], json!([0]));
+    assert_eq!(state["preferences"]["fileView"], "tree");
+    execute(&mut session, json!({"type": "filters", "query": "no match", "tagQuery": "", "dateFrom": "", "dateTo": ""})).unwrap();
+    assert_eq!(session.snapshot()["visibleIndices"], json!([]));
+}
+#[test]
+fn ipc_dialogs_block_keyboard_transitions() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    execute(&mut session, json!({"type": "dialog", "open": true})).unwrap();
+    assert!(execute(&mut session, json!({"type": "step", "forward": true})).is_err());
+    assert!(execute(&mut session, json!({"type": "shortcut", "key": "D"})).is_err());
+    assert!(fixture.0.join("source.mp4").exists());
+    execute(&mut session, json!({"type": "dialog", "open": false})).unwrap();
+}
+
+#[test]
+fn ipc_export_refuses_existing_source_and_invalid_project_path() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    assert!(
+        execute(
+            &mut session,
+            json!({"type": "export_database", "path": fixture.0.join("source.mp4")})
+        )
+        .is_err()
+    );
+    assert_eq!(
+        std::fs::read(fixture.0.join("source.mp4")).unwrap(),
+        b"unchanged fixture source"
+    );
+    assert!(
+        execute(
+            &mut session,
+            json!({"type": "open_project", "path": "relative/path"})
+        )
+        .is_err()
+    );
+    assert_eq!(
+        session.controller.model.project_root.as_ref(),
+        Some(&fixture.0)
+    );
+}
+#[test]
+fn ipc_output_disconnect_stops_even_when_model_has_not_changed() {
+    let (_sender, receiver) = mpsc::sync_channel(1);
+    let (writer, _output) = mpsc::sync_channel(2);
+    assert!(
+        run_session(receiver, &writer, &AtomicBool::new(true))
+            .unwrap_err()
+            .contains("disconnected")
+    );
+}
+
+#[test]
+fn ipc_completed_rescan_invalidates_thumbnails_even_with_same_paths() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    session.controller.model.scanning = true;
+    session.controller.model.scan_generation += 1;
+    session.refresh_identity();
+    let during_scan = session.generation;
+    session.controller.model.scanning = false;
+    session.refresh_identity();
+    assert!(session.generation > during_scan);
+}
+
+#[cfg(unix)]
+#[test]
+fn ipc_path_components_preserve_literal_backslashes() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    session.controller.model.items[0].relative_path = PathBuf::from(r"shoot/folder\name.mp4");
+    assert_eq!(
+        session.snapshot()["items"][0]["pathComponents"],
+        json!(["shoot", r"folder\name.mp4"])
+    );
+}
+
+#[test]
+fn ipc_preview_clear_retries_after_output_backpressure() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let (writer, output) = mpsc::sync_channel(1);
+    writer.send(vec![0]).unwrap();
+    session.send_images(&writer).unwrap();
+    assert_eq!(session.preview_identity, None);
+    output.recv().unwrap();
+    session.send_images(&writer).unwrap();
+    let cleared: Value = serde_json::from_slice(&output.recv().unwrap()).unwrap();
+    assert!(cleared["dataUrl"].is_null());
+    assert_eq!(session.preview_identity, session.current_preview_identity());
+}
+
+#[test]
+fn ipc_stale_browser_generation_cannot_select_or_trash_current_media() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let earlier = session.generation;
+    session.controller.model.scanning = true;
+    session.controller.model.scan_generation += 1;
+    session.refresh_identity();
+    session.controller.model.scanning = false;
+    session.refresh_identity();
+    assert!(
+        session
+            .execute_scoped(
+                Command::Select { index: 0 },
+                Some(earlier),
+                &Repaint::default()
+            )
+            .is_err()
+    );
+    assert!(
+        session
+            .execute_scoped(Command::Trash, Some(earlier), &Repaint::default())
+            .is_err()
+    );
+    assert_eq!(
+        std::fs::read(fixture.0.join("source.mp4")).unwrap(),
+        b"unchanged fixture source"
+    );
+    assert_eq!(session.controller.model.selected, Some(0));
+    assert!(
+        session
+            .execute_scoped(
+                Command::Snapshot,
+                Some(session.generation),
+                &Repaint::default()
+            )
+            .is_ok()
+    );
+    let request =
+        parse_request(br#"{"id":1,"expectedGeneration":7,"command":{"type":"snapshot"}}"#).unwrap();
+    assert_eq!(request.expected_generation, Some(7));
+}
+
+#[test]
+fn ipc_modifier_shortcuts_save_and_apply_without_changing_capitalization() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for (index, shortcut) in [
+        "Ctrl+A",
+        "Alt+2",
+        "Shift+3",
+        "Cmd+4",
+        "Ctrl+Alt+Shift+Cmd+5",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let rule = json!({"id": 0, "tree": "category", "parent": null, "name": format!("Tag {index}"), "shortcut": format!(" {shortcut} "), "order": index, "ignoreShortMedia": null});
+        execute(&mut session, json!({"type": "save_rule", "rule": rule})).unwrap();
+        let saved = session.controller.model.tags.rules.last().unwrap();
+        assert_eq!(saved.shortcut.as_deref(), Some(*shortcut));
+        let id = saved.id;
+        execute(&mut session, json!({"type": "shortcut", "key": shortcut})).unwrap();
+        assert_eq!(
+            session.controller.model.tags.marks[std::path::Path::new("source.mp4")].category,
+            vec![id]
+        );
+        let persisted = folder::tagging::TagStore::load_sqlite_readonly(
+            session.controller.model.tag_path.as_ref().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(persisted.shortcut_target(shortcut), Some(id));
+        assert_eq!(
+            persisted.marks[std::path::Path::new("source.mp4")].category,
+            vec![id]
+        );
+    }
+    let before = session.controller.model.tags.marks.clone();
+    for invalid in ["CTRL+A", "Ctrl+Ctrl+A", "Ctrl+", "Ctrl+Space", "a"] {
+        assert!(execute(&mut session, json!({"type": "shortcut", "key": invalid})).is_err());
+    }
+    assert_eq!(session.controller.model.tags.marks, before);
+}

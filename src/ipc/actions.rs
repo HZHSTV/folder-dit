@@ -1,0 +1,357 @@
+use super::protocol::{Command, MAX_SAFE_ID};
+use super::*;
+use std::path::{Path, PathBuf};
+
+impl Session {
+    fn require_project(&self) -> Result<(), String> {
+        self.controller
+            .model
+            .project_root
+            .as_ref()
+            .map(|_| ())
+            .ok_or_else(|| "请先选择项目文件夹".into())
+    }
+    fn require_settings(&self) -> Result<(), String> {
+        self.require_project()?;
+        if let Some(error) = &self.controller.model.config_error {
+            return Err(format!("请先修复项目设置：{error}"));
+        }
+        Ok(())
+    }
+    fn require_tags(&self) -> Result<(), String> {
+        self.require_project()?;
+        if self.controller.model.tag_path.is_none() {
+            return Err("项目数据库不可用，请先修复数据库".into());
+        }
+        if self.controller.model.scanning {
+            return Err("正在扫描，请稍候".into());
+        }
+        Ok(())
+    }
+    fn selected_path(&self) -> Result<PathBuf, String> {
+        if self.controller.model.scanning {
+            return Err("正在扫描，请稍候".into());
+        }
+        self.controller
+            .model
+            .selected
+            .and_then(|index| self.controller.model.items.get(index))
+            .map(|item| item.relative_path.clone())
+            .ok_or_else(|| "请先选择素材".into())
+    }
+    fn require_video(&self) -> Result<f64, String> {
+        self.selected_path()?;
+        self.controller
+            .selected_video_duration()
+            .ok_or_else(|| "请先选择已读取时长的视频".into())
+    }
+    pub(super) fn execute_scoped(
+        &mut self,
+        command: Command,
+        expected_generation: Option<u64>,
+        repaint: &Repaint,
+    ) -> Result<(), String> {
+        if expected_generation
+            .is_some_and(|expected| expected > MAX_SAFE_ID || expected != self.generation)
+        {
+            return Err("项目或素材列表已更新，请等待界面刷新后重试".into());
+        }
+        self.execute(command, repaint)
+    }
+    pub(super) fn execute(&mut self, command: Command, repaint: &Repaint) -> Result<(), String> {
+        if self.dialog_open
+            && matches!(
+                &command,
+                Command::TogglePlayback
+                    | Command::Step { .. }
+                    | Command::Shortcut { .. }
+                    | Command::Navigate { .. }
+            )
+        {
+            return Err("请先关闭对话框".into());
+        }
+        match command {
+            Command::OpenProject { path } => {
+                let path = directory(&path)?;
+                self.controller.open_project(path, repaint);
+                self.thumbnail_queue.clear();
+            }
+            Command::Refresh => {
+                self.require_project()?;
+                if self.controller.model.scanning {
+                    return Err("正在扫描，请稍候".into());
+                }
+                self.controller.scan_current_project(repaint);
+            }
+            Command::Select { index } => {
+                if self.controller.model.scanning || index >= self.controller.model.items.len() {
+                    return Err("素材索引无效或正在扫描".into());
+                }
+                self.controller.select_media(index, repaint);
+                // Complete selection transition before a subsequent command can
+                // mark or seek the old source.
+                self.controller.update_preview(repaint);
+            }
+            Command::Navigate { forward } => {
+                self.selected_path()?;
+                self.controller.navigate_media(forward, repaint);
+                self.controller.update_preview(repaint);
+            }
+            Command::Filters {
+                query,
+                tag_query,
+                date_from,
+                date_to,
+            } => {
+                if query.len() > 2048
+                    || tag_query.len() > 2048
+                    || date_from.len() > 8
+                    || date_to.len() > 8
+                {
+                    return Err("搜索条件过长".into());
+                }
+                self.controller.model.query = query;
+                self.controller.model.tag_query = tag_query;
+                self.controller.model.date_from_query = date_from;
+                self.controller.model.date_to_query = date_to;
+            }
+            Command::Autoplay { enabled } => {
+                self.require_settings()?;
+                self.controller.set_autoplay(enabled);
+            }
+            Command::FileView { value } => {
+                self.require_settings()?;
+                self.controller.set_file_view(value);
+            }
+            Command::IdleRender { enabled } => {
+                self.require_settings()?;
+                self.controller.set_idle_proxy_enabled(enabled);
+            }
+            Command::PreviewWidth { width } => {
+                if !width.is_finite() || !(160.0..=8192.0).contains(&width) {
+                    return Err("预览宽度无效".into());
+                }
+                self.controller.model.preview_available_width = width;
+            }
+            Command::TogglePlayback => {
+                self.selected_path()?;
+                if !self.controller.selected_media_is_video() {
+                    return Err("请选择视频".into());
+                }
+                self.controller.toggle_selected_playback(repaint);
+            }
+            Command::Seek { seconds } => {
+                let duration = self.require_video()?;
+                if !seconds.is_finite() || seconds < 0.0 || seconds > duration {
+                    return Err("播放位置超出视频范围".into());
+                }
+                self.controller.seek_preview(seconds, repaint);
+            }
+            Command::Step { forward } => {
+                self.require_video()?;
+                self.controller.step_video_frame(forward, repaint);
+            }
+            Command::Mark { mark_in } => {
+                self.require_video()?;
+                self.controller.mark_video_range(mark_in);
+            }
+            Command::ClearMark { mark_in } => self.controller.clear_video_range_mark(mark_in),
+            Command::ClearRange => self.controller.clear_video_range(),
+            Command::CancelExport => self.controller.cancel_video_export(),
+            Command::GenerateLabel => {
+                self.require_tags()?;
+                self.selected_path()?;
+                self.controller.rename_selected();
+            }
+            Command::GenerateAllLabels => {
+                self.require_tags()?;
+                self.controller.rename_all(repaint);
+            }
+            Command::ClearLabel => {
+                self.require_tags()?;
+                let path = self.selected_path()?;
+                self.controller.clear_display_label(&path);
+            }
+            Command::Trash => {
+                self.require_tags()?;
+                self.selected_path()?;
+                self.controller.delete_selected();
+                self.thumbnail_queue.clear();
+            }
+            Command::ApplyTag { id } => {
+                self.require_tags()?;
+                if !self
+                    .controller
+                    .model
+                    .tags
+                    .rules
+                    .iter()
+                    .any(|rule| rule.id == id)
+                {
+                    return Err("标签不存在".into());
+                }
+                let path = self.selected_path()?;
+                self.controller.apply_tag(&path, id);
+            }
+            Command::ClearTag { tree } => {
+                self.require_tags()?;
+                let path = self.selected_path()?;
+                self.controller.clear_tag(&path, tree.into());
+            }
+            Command::ManualDate { value } => {
+                self.require_tags()?;
+                if !value.is_empty() && !folder::file_ops::is_valid_manual_date(&value) {
+                    return Err("请输入有效的 YYYYMMDD 日期".into());
+                }
+                let path = self.selected_path()?;
+                self.controller.model.manual_date_input = value;
+                self.controller.save_manual_date(&path);
+            }
+            Command::SaveRule { rule } => {
+                self.require_tags()?;
+                if rule.id > MAX_SAFE_ID
+                    || rule.parent.is_some_and(|parent| parent > MAX_SAFE_ID)
+                    || rule.name.len() > 512
+                    || rule.shortcut.as_ref().is_some_and(|key| key.len() > 32)
+                {
+                    return Err("标签规则无效".into());
+                }
+                let mut rule: folder::tagging::TagRule = rule.into();
+                rule.name = rule.name.trim().to_string();
+                rule.shortcut = rule
+                    .shortcut
+                    .map(|key| key.trim().to_string())
+                    .filter(|key| !key.is_empty());
+                if matches!(rule.shortcut.as_deref(), Some("I" | "O"))
+                    && !self
+                        .controller
+                        .model
+                        .tags
+                        .rules
+                        .iter()
+                        .any(|old| old.id == rule.id && old.shortcut == rule.shortcut)
+                {
+                    return Err("I / O 已用于视频范围标记".into());
+                }
+                let mut checked = self.controller.model.tags.clone();
+                checked.upsert(rule.clone())?;
+                self.controller.model.draft_rule = rule;
+                self.controller.save_draft_rule();
+            }
+            Command::DeleteRule { id } => {
+                self.require_tags()?;
+                self.controller.model.draft_rule = self
+                    .controller
+                    .model
+                    .tags
+                    .rules
+                    .iter()
+                    .find(|rule| rule.id == id)
+                    .cloned()
+                    .ok_or("标签不存在")?;
+                self.controller.delete_draft_rule();
+            }
+            Command::Shortcut { key } => {
+                let key = key.trim();
+                // Keep established modifier spelling (Ctrl/Alt/Shift/Cmd).
+                // R/D are application actions, intentionally reserved by the
+                // tag-rule validator but still valid keyboard commands.
+                if !matches!(key, "R" | "D") {
+                    folder::tagging::validate_shortcut(key)?;
+                }
+                self.require_tags()?;
+                self.selected_path()?;
+                self.controller.apply_shortcut(key);
+            }
+            Command::Thumbnails { indices } => {
+                if indices.len() > 128
+                    || indices
+                        .iter()
+                        .any(|index| *index >= self.controller.model.items.len())
+                {
+                    return Err("缩略图索引无效或批次过大".into());
+                }
+                if self.controller.model.scanning {
+                    return Ok(());
+                }
+                for index in indices {
+                    if self.thumbnail_queue.len() >= 512 {
+                        break;
+                    }
+                    if !self.thumbnail_queue.contains(&index) {
+                        self.thumbnail_queue.push_back(index);
+                    }
+                }
+            }
+            Command::Dialog { open } => {
+                self.dialog_open = open;
+                // Shared controller flag also suspends background project work.
+                self.controller.model.show_rules = open;
+                if open {
+                    self.controller.pause_idle_proxy();
+                }
+            }
+            Command::OpenProxyDialog => {
+                self.require_project()?;
+                self.controller.open_proxy_location();
+            }
+            Command::CloseProxyDialog => self.controller.close_proxy_location(),
+            Command::ProxyLocation { path } => {
+                self.require_settings()?;
+                self.controller.set_proxy_location(directory(&path)?);
+            }
+            Command::ImportDatabase { path } => {
+                self.require_tags()?;
+                let path = absolute_path(&path)?;
+                if !path.is_file() {
+                    return Err("数据库文件不存在".into());
+                }
+                self.controller.import_tag_database(path);
+            }
+            Command::ExportDatabase { path } => {
+                self.require_tags()?;
+                self.controller.export_tag_database(new_destination(&path)?);
+            }
+            Command::ExportRange { path } => {
+                self.require_video()?;
+                if self.controller.export_job.is_some() {
+                    return Err("已有视频正在导出".into());
+                }
+                if self.controller.selected_video_range().is_none() {
+                    return Err("请先标记有效的入点和出点".into());
+                }
+                self.controller
+                    .export_selected_range(new_destination(&path)?, repaint);
+            }
+            Command::Snapshot | Command::Shutdown => {}
+        }
+        Ok(())
+    }
+}
+fn absolute_path(value: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(value);
+    if value.len() > 32_768
+        || value.chars().any(|character| character.is_control())
+        || !path.is_absolute()
+    {
+        return Err("路径无效，必须使用绝对路径".into());
+    }
+    Ok(path)
+}
+fn directory(value: &str) -> Result<PathBuf, String> {
+    let path = absolute_path(value)?;
+    if !path.is_dir() {
+        return Err("目录不存在".into());
+    }
+    path.canonicalize().map_err(|error| error.to_string())
+}
+fn new_destination(value: &str) -> Result<PathBuf, String> {
+    let path = absolute_path(value)?;
+    if path.symlink_metadata().is_ok() {
+        return Err("目标已存在，请选择新文件名".into());
+    }
+    if !path.parent().is_some_and(Path::is_dir) {
+        return Err("目标文件夹不存在".into());
+    }
+    Ok(path)
+}
