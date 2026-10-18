@@ -76,3 +76,106 @@ fn controller_persists_settings_and_tag_actions_without_a_view() {
             .is_none_or(|mark| mark.category.is_empty())
     );
 }
+
+#[test]
+fn organization_moves_categorized_files_without_overwriting_or_losing_metadata() {
+    let fixture = Fixture::new();
+    for directory in ["imports", "other", "Nature/Close", "uncategorized"] {
+        fs::create_dir_all(fixture.0.join(directory)).unwrap();
+    }
+    fs::write(fixture.0.join("imports/clip.jpg"), b"first").unwrap();
+    fs::write(fixture.0.join("other/clip.jpg"), b"second").unwrap();
+    fs::write(fixture.0.join("Nature/Close/clip.jpg"), b"existing").unwrap();
+    fs::write(fixture.0.join("uncategorized/keep.jpg"), b"keep").unwrap();
+
+    let (database, mut tags) =
+        folder::project_storage::open_project_database(&fixture.0, None, None).unwrap();
+    let mut rule = empty_rule(TagTree::Category, None);
+    rule.name = "Nature".into();
+    let category = tags.upsert(rule).unwrap();
+    let mut rule = empty_rule(TagTree::Shot, None);
+    rule.name = "Close".into();
+    let shot = tags.upsert(rule).unwrap();
+    for path in ["imports/clip.jpg", "other/clip.jpg"] {
+        tags.apply(std::path::Path::new(path), category).unwrap();
+        tags.apply(std::path::Path::new(path), shot).unwrap();
+        tags.display_labels
+            .insert(path.into(), format!("label for {path}"));
+    }
+    tags.save_sqlite_refresh(&database).unwrap();
+    let old_id = tags.media_records[std::path::Path::new("imports/clip.jpg")].id;
+    assert!(old_id.is_some());
+
+    let mut controller = Controller::default();
+    controller.model.project_root = Some(fixture.0.clone());
+    controller.model.tag_path = Some(database.clone());
+    controller.model.tags = tags;
+    controller.model.items = [
+        "imports/clip.jpg",
+        "other/clip.jpg",
+        "uncategorized/keep.jpg",
+    ]
+    .into_iter()
+    .map(|path| {
+        let absolute_path = fixture.0.join(path);
+        let metadata = fs::metadata(&absolute_path).unwrap();
+        folder::MediaItem {
+            relative_path: path.into(),
+            absolute_path,
+            media_type: folder::MediaType::Image,
+            status: folder::MediaStatus::Ready,
+            size: metadata.len(),
+            modified: metadata.modified().ok(),
+            metadata: None,
+            probe_error: None,
+        }
+    })
+    .collect();
+    controller.prepare_organization();
+    assert!(controller.model.show_organize_plan);
+    assert_eq!(controller.model.organize_plan.len(), 3);
+    assert_eq!(
+        controller.model.organize_plan[2].source,
+        controller.model.organize_plan[2].destination
+    );
+    assert_eq!(
+        controller.model.organize_plan[0].destination,
+        fixture.0.join("Nature/Close/clip_1.jpg")
+    );
+    assert_eq!(
+        controller.model.organize_plan[1].destination,
+        fixture.0.join("Nature/Close/clip_2.jpg")
+    );
+
+    controller.execute_organization(&crate::presentation::Repaint::default());
+    assert_eq!(
+        fs::read(fixture.0.join("Nature/Close/clip.jpg")).unwrap(),
+        b"existing"
+    );
+    assert_eq!(
+        fs::read(fixture.0.join("Nature/Close/clip_1.jpg")).unwrap(),
+        b"first"
+    );
+    assert_eq!(
+        fs::read(fixture.0.join("Nature/Close/clip_2.jpg")).unwrap(),
+        b"second"
+    );
+    assert_eq!(
+        fs::read(fixture.0.join("uncategorized/keep.jpg")).unwrap(),
+        b"keep"
+    );
+    let saved = TagStore::load_sqlite_readonly(&database).unwrap();
+    let moved = std::path::Path::new("Nature/Close/clip_1.jpg");
+    assert_eq!(saved.media_records[moved].id, old_id);
+    assert_eq!(
+        saved.display_label(moved),
+        Some("label for imports/clip.jpg")
+    );
+    assert_eq!(saved.marks[moved].category, vec![category]);
+    assert_eq!(saved.marks[moved].shot, vec![shot]);
+    assert!(
+        !saved
+            .marks
+            .contains_key(std::path::Path::new("imports/clip.jpg"))
+    );
+}

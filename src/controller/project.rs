@@ -71,6 +71,9 @@ impl Controller {
         }
     }
     pub(crate) fn open_project(&mut self, path: PathBuf, context: &Repaint) {
+        self.model.organization_report = None;
+        self.model.show_organize_plan = false;
+        self.model.organize_plan.clear();
         self.pause_idle_proxy();
 
         self.stop_selected_proxy();
@@ -99,6 +102,8 @@ impl Controller {
         }
     }
     pub(crate) fn scan_current_project(&mut self, context: &Repaint) {
+        self.model.show_organize_plan = false;
+        self.model.organize_plan.clear();
         let Some(root) = self.model.project_root.clone() else {
             self.model.message = "请先选择项目文件夹".to_string();
             return;
@@ -226,8 +231,16 @@ impl Controller {
                                     first
                                 ));
                             }
+                            if let Some(report) = self.model.organization_report.take() {
+                                self.model.message = format!("{report}；{}", self.model.message);
+                            }
                         }
-                        Err(error) => self.model.message = format!("扫描失败：{error}"),
+                        Err(error) => {
+                            self.model.message = format!("扫描失败：{error}");
+                            if let Some(report) = self.model.organization_report.take() {
+                                self.model.message = format!("{report}；{}", self.model.message);
+                            }
+                        }
                     }
                 }
                 WorkerResult::VideoExport(destination, result) => {

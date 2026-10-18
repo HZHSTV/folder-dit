@@ -47,8 +47,9 @@ export function App() {
   const appearance = state?.appearance.mode ?? "auto";
   const appearanceTheme = useAppearance(appearance);
   const proxyOpen = Boolean(state?.proxyLocationNeeded);
+  const organizeOpen = state?.organizePlan !== null && state?.organizePlan !== undefined;
   const localDialogOpen =
-    rulesOpen || proxyOpen || databaseMenuOpen || appearanceOpen;
+    rulesOpen || proxyOpen || organizeOpen || databaseMenuOpen || appearanceOpen;
   const dialogOpen = localDialogOpen || nativeBusy || closed;
   useKeyboard(state, dialogOpen, send);
   useEffect(() => {
@@ -77,6 +78,11 @@ export function App() {
     ?.replaceAll("\\", "/")
     .split("/")
     .at(-1);
+  const organizePlan = state?.organizePlan ?? [];
+  const movable = organizePlan.filter(
+    (entry) => !entry.error && entry.source !== entry.destination,
+  ).length;
+  const blocked = organizePlan.filter((entry) => entry.error).length;
   return (
     <ConfigProvider locale={zhCN} theme={appearanceTheme}>
       <div className="application">
@@ -171,6 +177,14 @@ export function App() {
               }}
             >
               批量生成名称
+            </Button>
+            <Button
+              disabled={!tagReady || state?.scanning}
+              onClick={() => {
+                void send({ type: "prepare_organization" });
+              }}
+            >
+              按分类整理媒体文件
             </Button>
             <Dropdown
               open={databaseMenuOpen}
@@ -370,6 +384,45 @@ export function App() {
             close={() => setRulesOpen(false)}
           />
         )}
+        <Modal
+          title="按分类与镜头整理目录"
+          open={organizeOpen}
+          width={900}
+          onCancel={() => { void send({ type: "close_organization" }); }}
+          footer={[
+            <Button key="refresh" onClick={() => { void send({ type: "prepare_organization" }); }}>
+              重新生成计划
+            </Button>,
+            <Button key="close" onClick={() => { void send({ type: "close_organization" }); }}>
+              关闭
+            </Button>,
+            <Button
+              key="execute"
+              type="primary"
+              disabled={movable === 0 || Boolean(state?.scanning)}
+              onClick={() => { void send({ type: "execute_organization" }); }}
+            >
+              执行可移动项
+            </Button>,
+          ]}
+        >
+          <p>目标目录按分类层级、镜头类别层级依次生成；未分类素材保留在原位置。同名文件会追加序号，不会覆盖。</p>
+          <p>计划 {organizePlan.length} 项：可移动 {movable}，预检受阻 {blocked}，无需移动 {organizePlan.length - movable - blocked}。</p>
+          <div className="organize-plan-list" role="table" aria-label="目录整理计划">
+            <div className="organize-plan-row organize-plan-heading" role="row">
+              <span role="columnheader">当前路径</span><span role="columnheader">目标路径</span><span role="columnheader">状态</span>
+            </div>
+            {organizePlan.map((entry) => (
+              <div className="organize-plan-row" role="row" key={entry.source}>
+                <span role="cell" title={entry.source}>{entry.source}</span>
+                <span role="cell" title={entry.destination}>{entry.destination}</span>
+                <span role="cell" className={entry.error ? "organize-plan-error" : ""}>
+                  {entry.error ?? (entry.source === entry.destination ? "无需移动" : "待整理")}
+                </span>
+              </div>
+            ))}
+          </div>
+        </Modal>
         <Modal
           title="代理缓存位置"
           open={proxyOpen}

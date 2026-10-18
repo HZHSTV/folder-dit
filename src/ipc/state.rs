@@ -88,6 +88,12 @@ impl Session {
             "selected": model.selected,
             "message": model.message,
             "scanning": model.scanning,
+            "organizePlan": model.show_organize_plan.then(|| model.organize_plan.iter().map(|entry| {
+                let root = model.project_root.as_deref();
+                let source = root.and_then(|path| entry.source.strip_prefix(path).ok()).unwrap_or(&entry.source);
+                let destination = root.and_then(|path| entry.destination.strip_prefix(path).ok()).unwrap_or(&entry.destination);
+                json!({ "source": source.to_string_lossy(), "destination": destination.to_string_lossy(), "error": entry.state.as_ref().err() })
+            }).collect::<Vec<_>>()),
             "exporting": self.controller.export_job.is_some(),
             "tagError": model.tag_load_error,
             "configError": model.config_error,

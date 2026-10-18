@@ -128,7 +128,7 @@ impl FolderApp {
             .default_size([820.0, 560.0])
             .resizable(true)
             .show(context, |ui| {
-                ui.add(egui::Label::new("先预览完整移动计划，再执行。目标目录按“分类层级 / 镜头类别层级”生成；镜头类别可选，未完成分类的素材保留在项目根目录。").wrap());
+                ui.add(egui::Label::new("先预览完整移动计划，再执行。目标目录按“分类层级 / 镜头类别层级”生成；镜头类别可选，未分类素材保留在原位置。").wrap());
                 ui.add(egui::Label::new("同名文件会自动追加 _1、_2 等序号，不会覆盖已有素材。移动记录会写入项目 SQLite 数据库。").wrap());
                 let ready = self.controller.model.organize_plan.iter().filter(|entry| entry.state.is_ok() && entry.source != entry.destination).count();
                 let unchanged = self.controller.model.organize_plan.iter().filter(|entry| entry.source == entry.destination).count();

@@ -24,6 +24,9 @@ pub(super) enum Command {
         mode: AppearanceMode,
     },
     Refresh,
+    PrepareOrganization,
+    ExecuteOrganization,
+    CloseOrganization,
     Select {
         index: usize,
     },

@@ -35,6 +35,11 @@ export interface MediaItem {
   shot: number[];
   error: string | null;
 }
+export interface OrganizeMove {
+  source: string;
+  destination: string;
+  error: string | null;
+}
 export interface AppState {
   appearance: { mode: AppearanceMode; error: string | null };
   projectRoot: string | null;
@@ -44,6 +49,7 @@ export interface AppState {
   selected: number | null;
   message: string;
   scanning: boolean;
+  organizePlan: OrganizeMove[] | null;
   exporting: boolean;
   tagError: string | null;
   configError: string | null;
@@ -66,6 +72,9 @@ export interface AppState {
 export type Command =
   | { type: 'appearance'; mode: AppearanceMode }
   | { type: 'refresh' }
+  | { type: 'prepare_organization' }
+  | { type: 'execute_organization' }
+  | { type: 'close_organization' }
   | { type: 'select'; index: number }
   | { type: 'navigate'; forward: boolean }
   | { type: 'filters'; query: string; tagQuery: string; dateFrom: string; dateTo: string }

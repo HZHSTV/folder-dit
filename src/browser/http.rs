@@ -350,6 +350,9 @@ fn renderer_command_allowed(kind: &str) -> bool {
     matches!(
         kind,
         "refresh"
+            | "prepare_organization"
+            | "execute_organization"
+            | "close_organization"
             | "appearance"
             | "select"
             | "navigate"

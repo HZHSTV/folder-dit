@@ -85,6 +85,22 @@ impl Session {
                 }
                 self.controller.scan_current_project(repaint);
             }
+            Command::PrepareOrganization => {
+                self.require_tags()?;
+                self.controller.prepare_organization();
+            }
+            Command::ExecuteOrganization => {
+                self.require_tags()?;
+                if !self.controller.model.show_organize_plan {
+                    return Err("请先预览目录整理计划".into());
+                }
+                self.controller.execute_organization(repaint);
+                self.thumbnail_queue.clear();
+            }
+            Command::CloseOrganization => {
+                self.controller.model.show_organize_plan = false;
+                self.controller.model.organize_plan.clear();
+            }
             Command::Select { index } => {
                 if self.controller.model.scanning || index >= self.controller.model.items.len() {
                     return Err("素材索引无效或正在扫描".into());

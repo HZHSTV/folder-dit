@@ -72,6 +72,8 @@ Use **外观** (Appearance) in the browser interface to choose **跟随系统** 
 
 The media panel defaults to **目录树** (Directory tree), with expandable folders built from the imported media paths. Switch to **列表** (List) for a flat view; the choice is remembered for the project. Searches show only branches containing matching files. In tree view, next/previous keyboard navigation follows the tree's file order and opens the selected file's parent folders.
 
+Use **按分类整理媒体文件** (Organize by category) to preview source and destination paths before moving files. Categorized media move into nested category and shot-type folders; uncategorized media stay where they are. Name collisions receive `_1`, `_2`, and so on, without overwriting files. The operation updates moved media records and display labels in the project database, then rescans the project. Review the plan again if files change before execution. This action changes source file locations on disk.
+
 Video thumbnails, including tree leaves, show a duration badge in the bottom-right corner: `MM:SS`, or `H:MM:SS` for clips lasting at least an hour. `…` means metadata is loading; `--:--` means the duration is unavailable. Image thumbnails have no duration badge.
 
 ### Video preview proxies
@@ -302,4 +304,4 @@ After `npm run build`, run `python3 scripts/browser_smoke.py` to exercise the co
 
 Application regression tests live under `src/tests/`; library tests use inline modules and dedicated files such as `src/tagging_schema_tests.rs`. Media tests generate temporary videos with FFmpeg to exercise proxy generation, playback, and range export. Tests that return early when FFmpeg cannot start do not verify those media features in that environment. Use the running interface affected by a change to check selection, duration badges, seeking, playback controls, range export, display names, and saved settings. Frontend type checks and IPC tests do not replace visible browser verification or checks of the actual packaged application. Keep the English and Simplified Chinese README and repository guide synchronized when behavior changes.
 
-Current incomplete features: directory-organization planning and execution exist in the source but have no entry point in the main interface; short-media warning settings are stored but not currently used to display warnings.
+Current incomplete feature: short-media warning settings are stored but not currently used to display warnings.
