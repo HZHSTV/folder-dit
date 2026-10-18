@@ -1,4 +1,4 @@
-# Repository guide
+ # Repository guide
 
 [English](AGENTS.md) | [简体中文](AGENTS.zh-CN.md)
 
