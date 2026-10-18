@@ -153,9 +153,14 @@ pub(crate) fn finish_process(
 pub(crate) fn spawn_cached_decoder(
     chunk: &ProxyChunk,
     control: &PlaybackControl,
+    hardware_decode: bool,
 ) -> Result<std::process::ChildStdout, String> {
     let executable = env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
-    let mut child = std::process::Command::new(executable)
+    let mut command = std::process::Command::new(executable);
+    if cfg!(target_os = "macos") && hardware_decode {
+        command.args(["-hwaccel", "videotoolbox"]);
+    }
+    let mut child = command
         .args([
             "-hide_banner",
             "-loglevel",
@@ -195,6 +200,37 @@ pub(crate) fn spawn_cached_decoder(
     }
     *slot = Some(child);
     Ok(stdout)
+}
+
+pub(crate) fn read_cached_frame(
+    chunk: &ProxyChunk,
+    control: &PlaybackControl,
+    stdout: &mut std::process::ChildStdout,
+    hardware_decode: &mut bool,
+    frame_index: u64,
+    rgba: &mut [u8],
+) -> Result<(), String> {
+    if stdout.read_exact(rgba).is_ok() {
+        return Ok(());
+    }
+    if !*hardware_decode || control.stop.load(Ordering::Relaxed) {
+        return Err("无法读取代理帧".into());
+    }
+    // Restart only this chunk with software decoding. The cache file remains
+    // valid, and earlier frames are discarded to preserve the playhead.
+    finish_process(&control.process, true)?;
+    let mut fallback = spawn_cached_decoder(chunk, control, false)?;
+    for _ in 0..=frame_index {
+        if control.stop.load(Ordering::Relaxed) {
+            return Err("播放已取消".into());
+        }
+        fallback
+            .read_exact(rgba)
+            .map_err(|error| format!("软件解码代理失败：{error}"))?;
+    }
+    *stdout = fallback;
+    *hardware_decode = false;
+    Ok(())
 }
 
 impl PlaybackControl {
@@ -310,15 +346,21 @@ pub(crate) fn run_proxy_decoder(
                     )
                 }));
             }
-            let mut stdout = spawn_cached_decoder(&chunk, &control)?;
+            let mut hardware_decode = cache.hardware_decode();
+            let mut stdout = spawn_cached_decoder(&chunk, &control, hardware_decode)?;
             for frame_index in 0..chunk.frame_count {
                 if control.stop.load(Ordering::Relaxed) {
                     return Ok(());
                 }
                 let mut rgba = vec![0; proxy_size.width * proxy_size.height * 4];
-                stdout
-                    .read_exact(&mut rgba)
-                    .map_err(|error| format!("无法读取代理帧：{error}"))?;
+                read_cached_frame(
+                    &chunk,
+                    &control,
+                    &mut stdout,
+                    &mut hardware_decode,
+                    frame_index,
+                    &mut rgba,
+                )?;
                 if frame_index < skip {
                     continue;
                 }

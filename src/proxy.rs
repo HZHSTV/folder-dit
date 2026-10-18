@@ -74,6 +74,7 @@ pub struct ProxyChunk {
 pub struct ProxyCache {
     root: PathBuf,
     revision: Arc<AtomicU64>,
+    hardware_decode: Arc<AtomicBool>,
 }
 
 pub(crate) enum IdleChunkResult {
@@ -136,7 +137,16 @@ impl ProxyCache {
         Self {
             root,
             revision: Arc::new(AtomicU64::new(0)),
+            hardware_decode: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    pub fn set_hardware_decode(&self, enabled: bool) {
+        self.hardware_decode.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn hardware_decode(&self) -> bool {
+        cfg!(target_os = "macos") && self.hardware_decode.load(Ordering::Relaxed)
     }
 
     /// A cheap change signal; inspect ranges on a worker when this changes.
@@ -295,6 +305,7 @@ impl ProxyCache {
             &temporary.path,
             index,
             size,
+            self.hardware_decode(),
             cancelled,
             process,
         )?;
@@ -551,6 +562,7 @@ fn encode_chunk(
     destination: &Path,
     index: u64,
     size: ProxySize,
+    hardware_decode: bool,
     cancelled: &AtomicBool,
     process: &Mutex<Option<Child>>,
 ) -> Result<u64, String> {
@@ -560,6 +572,7 @@ fn encode_chunk(
         destination,
         index,
         size,
+        hardware_decode,
         cancelled,
         process,
         &executable,
@@ -571,6 +584,7 @@ fn encode_chunk_with_executable(
     destination: &Path,
     index: u64,
     size: ProxySize,
+    hardware_decode: bool,
     cancelled: &AtomicBool,
     process: &Mutex<Option<Child>>,
     executable: &std::ffi::OsStr,
@@ -580,6 +594,7 @@ fn encode_chunk_with_executable(
         destination,
         index,
         size,
+        hardware_decode,
         cancelled,
         process,
         executable,
@@ -593,6 +608,7 @@ fn encode_chunk_with_limits(
     destination: &Path,
     index: u64,
     size: ProxySize,
+    hardware_decode: bool,
     cancelled: &AtomicBool,
     process: &Mutex<Option<Child>>,
     executable: &std::ffi::OsStr,
@@ -600,34 +616,41 @@ fn encode_chunk_with_limits(
     acquire: impl Fn(bool) -> Result<Option<Permit>, String>,
 ) -> Result<u64, String> {
     for encoder in proxy_encoder::candidates(executable, cancelled, process)? {
-        let Some(permit) = acquire(encoder.is_hardware())? else {
-            continue;
-        };
-        if encoder.is_hardware() && proxy_encoder::has_failed(executable, encoder) {
-            continue;
-        }
-        match encode_chunk_using(
-            source,
-            destination,
-            index,
-            size,
-            cancelled,
-            process,
-            executable,
-            encoder,
-            permit,
-            limits(encoder.is_hardware()),
-        ) {
-            Ok(frames) => return Ok(frames),
-            Err(error) => {
-                // Cancellation is never a hardware failure and must not start
-                // another process. Each encoder owns a distinct staging path,
-                // including an old attempt awaiting deferred reaping.
-                check_cancelled(cancelled)?;
-                if encoder == ProxyEncoder::Software {
-                    return Err(error);
+        for decode_with_hardware in [true, false]
+            .into_iter()
+            .filter(|enabled| !enabled || hardware_decode)
+        {
+            let Some(permit) = acquire(encoder.is_hardware())? else {
+                break;
+            };
+            if encoder.is_hardware() && proxy_encoder::has_failed(executable, encoder) {
+                break;
+            }
+            match encode_chunk_using(
+                source,
+                destination,
+                index,
+                size,
+                decode_with_hardware,
+                cancelled,
+                process,
+                executable,
+                encoder,
+                permit,
+                limits(encoder.is_hardware()),
+            ) {
+                Ok(frames) => return Ok(frames),
+                Err(error) => {
+                    // A decoding failure should first retry with software
+                    // decoding and the same encoder. Cancellation never retries.
+                    check_cancelled(cancelled)?;
+                    if !decode_with_hardware {
+                        if encoder == ProxyEncoder::Software {
+                            return Err(error);
+                        }
+                        proxy_encoder::mark_failed(executable, encoder);
+                    }
                 }
-                proxy_encoder::mark_failed(executable, encoder);
             }
         }
     }
@@ -639,6 +662,7 @@ fn encode_chunk_using(
     destination: &Path,
     index: u64,
     size: ProxySize,
+    hardware_decode: bool,
     cancelled: &AtomicBool,
     process: &Mutex<Option<Child>>,
     executable: &std::ffi::OsStr,
@@ -652,6 +676,9 @@ fn encode_chunk_using(
     );
     let files = Files::new(destination)?;
     let mut command = Command::new(executable);
+    if cfg!(target_os = "macos") && hardware_decode {
+        command.args(["-hwaccel", "videotoolbox"]);
+    }
     command
         .args([
             "-hide_banner",
@@ -870,6 +897,7 @@ mod tests {
                 &output,
                 index,
                 size(),
+                false,
                 &cancel,
                 &process,
                 executable.as_os_str(),
@@ -907,6 +935,7 @@ mod tests {
                 &destination,
                 0,
                 size(),
+                false,
                 &job_cancelled,
                 &job_process,
                 executable.as_os_str(),
@@ -972,6 +1001,7 @@ mod tests {
                     &destination,
                     index,
                     size(),
+                    false,
                     &cancelled,
                     &Mutex::new(None),
                     executable.as_os_str(),
@@ -1048,6 +1078,7 @@ mod tests {
                             &destination,
                             0,
                             size(),
+                            false,
                             &cancel,
                             &Mutex::new(None),
                             executable.as_os_str(),

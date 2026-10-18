@@ -13,9 +13,11 @@ impl Controller {
         };
         match ProjectConfig::migrate_legacy(root) {
             Ok(config) => {
-                self.proxy_cache = config
-                    .resolved_proxy_directory(root)
-                    .map(|directory| Arc::new(ProxyCache::new(directory)));
+                self.proxy_cache = config.resolved_proxy_directory(root).map(|directory| {
+                    let cache = ProxyCache::new(directory);
+                    cache.set_hardware_decode(config.proxy.hardware_decode);
+                    Arc::new(cache)
+                });
                 self.model.preferences = config;
                 self.model.show_proxy_location = self.proxy_cache.is_none();
             }
@@ -54,7 +56,9 @@ impl Controller {
             self.clear_buffered_ranges();
             self.stop_playback();
             self.model.preferences = config;
-            self.proxy_cache = Some(Arc::new(ProxyCache::new(directory)));
+            let cache = ProxyCache::new(directory);
+            cache.set_hardware_decode(self.model.preferences.proxy.hardware_decode);
+            self.proxy_cache = Some(Arc::new(cache));
             self.model.show_proxy_location = false;
             self.model.loaded_preview_seconds = None;
             self.model.autoplay_pending = self.model.preferences.autoplay

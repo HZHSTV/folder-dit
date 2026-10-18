@@ -360,6 +360,7 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "autoplay"
             | "file_view"
             | "idle_render"
+            | "hardware_decode"
             | "preview_width"
             | "toggle_playback"
             | "seek"

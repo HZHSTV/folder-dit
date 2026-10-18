@@ -84,6 +84,8 @@ Seeking restarts background preparation at the new position; switching files or 
 
 **闲时准备代理** (Prepare proxies while idle) is enabled by default and saved per project as `proxy.idle_render`. While the app remains open, 60 seconds without keyboard or pointer input anywhere in the current desktop session allows it to prepare the other project videos, one at a time, after the selected video has finished buffering. Input or foreground preview/playback work cancels the current background chunk promptly; completed chunks remain reusable, and preparation resumes during a later idle period. Idle preparation of other videos pauses when the 512 MiB cache budget is full instead of evicting and regenerating the library. This toggle controls idle preparation of other videos; the selected video always buffers ahead. Idle detection measures input inactivity, not CPU load or power state.
 
+**硬件解码** (Hardware decoding) is enabled by default and saved per project as `proxy.hardware_decode`. On macOS, FFmpeg uses VideoToolbox to decode original videos during proxy creation and cached proxies during preview/playback, on both Apple Silicon and supported Intel Macs. Unsupported codecs may fall back to software decoding; the app retries software decoding if a proxy decode fails. The toggle has no effect on Windows and does not change the cached proxy format.
+
 The blue line below the timeline shows completed proxy ranges, and **已代理** (Proxied) reports their total duration and percentage. Only complete chunks at the current preview resolution count; unfinished work, gaps, and evicted chunks are excluded.
 
 Proxy generation and playback are local; the app does not upload proxies to a cloud service. Each chosen cache root has a best-effort 512 MiB limit. Cleanup removes older unused completed chunks, protecting active and recently generated chunks, so disk usage can temporarily exceed that limit.
@@ -194,12 +196,13 @@ Playback, media view, and proxy settings use `.dit-folder/config.json`. For exam
   "file_view": "tree",
   "proxy": {
     "directory": ".dit-folder/proxies",
-    "idle_render": true
+    "idle_render": true,
+    "hardware_decode": true
   }
 }
 ```
 
-`autoplay` defaults to enabled. The optional `file_view` accepts `"tree"` or `"list"` and defaults to `"tree"` when omitted. Relative proxy paths are resolved from the project root, not from `.dit-folder`; an absolute path can place proxies elsewhere. The location chooser uses `<project>/.dit-folder/proxies` for the in-project option or `<chosen-folder>/.folder-dit-proxies` for a custom folder. Changing autoplay, media view, idle preparation, or proxy location saves it to this JSON file. The location prompt appears only when the project has no saved proxy location.
+`autoplay` and `proxy.hardware_decode` default to enabled. The optional `file_view` accepts `"tree"` or `"list"` and defaults to `"tree"` when omitted. Relative proxy paths are resolved from the project root, not from `.dit-folder`; an absolute path can place proxies elsewhere. The location chooser uses `<project>/.dit-folder/proxies` for the in-project option or `<chosen-folder>/.folder-dit-proxies` for a custom folder. Changing autoplay, media view, idle preparation, hardware decoding, or proxy location saves it to this JSON file. The location prompt appears only when the project has no saved proxy location.
 
 The scanner skips `.dit-folder`, legacy `dit-config.json`, `.folder-dit-proxies` directories, and the configured cache location, so generated metadata and proxy chunks do not appear as source media. Proxy data is disposable; the database, config, and backups are not. A config is created when project settings are saved or migrated, rather than during compilation.
 

@@ -235,6 +235,7 @@ fn ipc_settings_reject_invalid_authoritative_config_without_overwrite() {
     for command in [
         json!({"type": "autoplay", "enabled": true}),
         json!({"type": "idle_render", "enabled": false}),
+        json!({"type": "hardware_decode", "enabled": false}),
         json!({"type": "file_view", "value": "list"}),
         json!({"type": "proxy_location", "path": fixture.0}),
     ] {
@@ -252,10 +253,16 @@ fn ipc_settings_persist_only_in_temporary_project() {
         json!({"type": "idle_render", "enabled": false}),
     )
     .unwrap();
+    execute(
+        &mut session,
+        json!({"type": "hardware_decode", "enabled": false}),
+    )
+    .unwrap();
     execute(&mut session, json!({"type": "file_view", "value": "list"})).unwrap();
     let settings = ProjectConfig::load(&fixture.0).unwrap();
     assert!(!settings.autoplay);
     assert!(!settings.proxy.idle_render);
+    assert!(!settings.proxy.hardware_decode);
     assert_eq!(settings.file_view, FileView::List);
 }
 #[test]

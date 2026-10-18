@@ -145,6 +145,10 @@ impl Session {
                 self.require_settings()?;
                 self.controller.set_idle_proxy_enabled(enabled);
             }
+            Command::HardwareDecode { enabled } => {
+                self.require_settings()?;
+                self.controller.set_hardware_decode_enabled(enabled);
+            }
             Command::PreviewWidth { width } => {
                 if !width.is_finite() || !(160.0..=8192.0).contains(&width) {
                     return Err("预览宽度无效".into());

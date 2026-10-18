@@ -234,6 +234,17 @@ export function App() {
                 闲时准备代理
               </Checkbox>
             </Tooltip>
+            <Tooltip title="macOS 使用 VideoToolbox 解码视频和代理；不支持的格式由 FFmpeg 回退到软件解码。设置保存在此项目。">
+              <Checkbox
+                disabled={!configReady || !state?.preferences.hardwareDecodeAvailable}
+                checked={state?.preferences.hardwareDecode ?? true}
+                onChange={(event) => {
+                  void send({ type: "hardware_decode", enabled: event.target.checked });
+                }}
+              >
+                硬件解码
+              </Checkbox>
+            </Tooltip>
             <Button
               disabled={!projectReady}
               onClick={() => {

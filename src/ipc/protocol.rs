@@ -48,6 +48,9 @@ pub(super) enum Command {
     IdleRender {
         enabled: bool,
     },
+    HardwareDecode {
+        enabled: bool,
+    },
     PreviewWidth {
         width: f32,
     },

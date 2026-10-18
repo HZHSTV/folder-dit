@@ -55,7 +55,7 @@ export interface AppState {
   configError: string | null;
   proxyLocationNeeded: boolean;
   proxyStatus: string | null;
-  preferences: { autoplay: boolean; fileView: 'tree' | 'list'; idleRender: boolean };
+  preferences: { autoplay: boolean; fileView: 'tree' | 'list'; idleRender: boolean; hardwareDecode: boolean; hardwareDecodeAvailable: boolean };
   filters: { query: string; tagQuery: string; dateFrom: string; dateTo: string };
   preview: {
     seconds: number;
@@ -81,6 +81,7 @@ export type Command =
   | { type: 'autoplay'; enabled: boolean }
   | { type: 'file_view'; value: 'tree' | 'list' }
   | { type: 'idle_render'; enabled: boolean }
+  | { type: 'hardware_decode'; enabled: boolean }
   | { type: 'preview_width'; width: number }
   | { type: 'toggle_playback' }
   | { type: 'seek'; seconds: number }
