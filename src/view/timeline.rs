@@ -76,6 +76,7 @@ pub fn video_timeline(
                 response.rect,
                 2.0,
                 Stroke::new(1.0, Color32::from_gray(110)),
+                egui::StrokeKind::Middle,
             );
         }
         let in_x = in_point.and_then(position);

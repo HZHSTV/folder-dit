@@ -175,7 +175,7 @@ impl ActiveSession {
         let context = egui::Context::default();
         let texture = context.load_texture(
             "label-test-preview",
-            egui::ColorImage::new([1, 1], egui::Color32::WHITE),
+            egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
             egui::TextureOptions::LINEAR,
         );
         let texture_id = texture.id();
