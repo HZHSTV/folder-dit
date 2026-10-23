@@ -10,7 +10,7 @@ The Cargo package and executable are named `folder`.
 
 Prerequisites:
 
-- A current stable Rust toolchain with Cargo. The project uses Rust edition 2024; no minimum supported Rust version is declared.
+- Rust 1.91 or newer with Cargo. The project uses Rust edition 2024 and declares `rust-version = "1.91"`; Rust 1.91.0 is the locally verified baseline.
 - Node.js 22.12 or newer with npm to build the browser interface; Node.js is not required to run the built application.
 - Xcode Command Line Tools, including a C compiler for the bundled SQLite dependency.
 - FFmpeg tools for video features: `ffprobe` reads metadata, `ffmpeg` generates previews and proxy chunks, and `ffplay` plays audio.
@@ -54,11 +54,17 @@ SQLite is linked through `libsqlite3-sys` with its `bundled` feature, so a separ
 
 ### Automated test builds
 
-[Desktop CI](.github/workflows/desktop.yml) runs on pushes, pull requests, and manual dispatches. It uses Node.js 22 to install locked frontend dependencies, check TypeScript, build the browser assets, and test the frontend bridge before compiling Rust. It uses Rust 1.91.0 on native macOS 15 ARM64 and Windows Server 2025 x86_64 runners, checks formatting on macOS, and runs locked tests and release builds on both. Browser assets are embedded in the release executable; Node.js is not shipped. Before packaging, a smoke test launches each release binary from a temporary directory and checks embedded asset downloads, authentication, request limits, and shutdown. Each job installs and checks `ffmpeg`, `ffprobe`, and `ffplay`; missing media tools fail the job.
+[Desktop CI](.github/workflows/desktop.yml) runs on pushes, pull requests, and manual dispatches. It uses Node.js 22 to install locked frontend dependencies, check TypeScript, build the browser assets, and test the frontend bridge before compiling Rust. It is configured to use Rust 1.91.0 on native macOS 15 ARM64 and Windows Server 2025 x86_64 runners, check formatting on macOS, and run locked tests, an optional native GUI compile check (`cargo check --locked --features native-gui`), and release builds on both. Cross-platform validation depends on the actual workflow results. Browser assets are embedded in the release executable; Node.js is not shipped. Before packaging, a smoke test launches each release binary from a temporary directory and checks embedded asset downloads, authentication, request limits, and shutdown. Each job installs and checks `ffmpeg`, `ffprobe`, and `ffplay`; missing media tools fail the job.
 
 After a successful GitHub Actions run, download `folder-dit-macos-arm64-signed-notarized` for a signed macOS build, `folder-dit-macos-arm64` for an unsigned macOS build, or `folder-dit-windows-x86_64` from its artifacts. The ZIP contains a macOS `.app` or Windows `.exe` and runtime instructions; the artifact also includes a separate SHA-256 checksum. FFmpeg remains an external prerequisite. PR builds, builds from other branches or tags, and manual runs with the default `sign_macos=false` produce unsigned test packages; those macOS apps are not notarized.
 
 Every push to `main` automatically signs, notarizes, and packages the macOS app after the build checks pass, using the six repository secrets listed in the signing step of [desktop.yml](.github/workflows/desktop.yml). An owner can also request the same process by manually running **Desktop builds** from `main` with `sign_macos=true`. Notarization uses `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_SPECIFIC_PASSWORD`; generate the app-specific password at [Apple Account → Sign-In and Security → App-Specific Passwords](https://support.apple.com/en-us/102654) with two-factor authentication enabled. Use an app-specific password, never the normal Apple Account password. No `.p8`, API key ID, or Issuer ID is required; repository Secrets and Actions permissions are still needed. Signing requires exactly `refs/heads/main` and either a `push` event or a `workflow_dispatch` event with `sign_macos=true`; other events and refs do not sign. A successful signed run provides the `folder-dit-macos-arm64-signed-notarized` artifact containing `folder-dit-macos-arm64-signed-notarized.zip` and its checksum. Windows stays unsigned. No path publishes a GitHub release or deploys the app. Verify the actual signed workflow results and the downloaded app before treating a build as successfully signed and notarized.
+
+### Dependency maintenance
+
+[Dependabot](.github/dependabot.yml) checks npm, Cargo (including transitive dependencies), and GitHub Actions every Monday at 09:00 America/New_York and automatically opens update pull requests against the default branch. Minor and patch updates are grouped per ecosystem; major updates get separate pull requests. The configuration takes effect after it reaches the default branch. Updates require review and passing CI; no automatic merge is configured.
+
+[Dependency audit](.github/workflows/dependency-audit.yml) checks every pull request, pushes to `main`, a daily schedule, and manual runs. It audits the complete npm and Cargo lockfiles, including development dependencies, using `npm audit` and pinned `cargo-audit` 0.22.2. Known vulnerabilities fail the corresponding job; RustSec informational warnings remain visible. The workflow uses read-only repository permissions and checks dependency metadata without running application code. Desktop CI still builds and tests update pull requests on macOS and Windows.
 
 ## Use the desktop app
 

@@ -4,7 +4,7 @@
 
 ## 项目结构
 
-- Rust 核心是名为 `folder` 的单一 Cargo 包，采用 Rust 2024 edition。浏览器视图位于 `desktop/`，使用 React、TypeScript 和 Ant Design，由本地 Rust 回环宿主提供。它打开已安装的默认浏览器，不捆绑 Electron/Chromium，也不依赖运行时 Node.js。原有 egui 视图通过可选的 `native-gui` Cargo 功能启用，默认关闭。
+- Rust 核心是名为 `folder` 的单一 Cargo 包，采用 Rust 2024 edition，并声明 `rust-version = "1.91"`。浏览器视图位于 `desktop/`，使用 React、TypeScript 和 Ant Design，由本地 Rust 回环宿主提供。它打开已安装的默认浏览器，不捆绑 Electron/Chromium，也不依赖运行时 Node.js。原有 egui 视图通过可选的 `native-gui` Cargo 功能启用，默认关闭。
 - 桌面应用采用 MVC 设计。`src/main.rs` 负责 Rust 启动组装，`src/cli.rs` 分发命令行命令，包括本地 `ipc` 后端模式。
 - `desktop/renderer/` 负责 React 渲染、Ant Design 控件、预览图像显示、控件状态及键盘输入。`desktop/shared/protocol.ts` 定义浏览器适配层使用的命令、状态快照及图像事件类型。
 - `src/browser.rs` 和 `src/browser/` 负责静态资源、经过认证的回环 API 访问、原生对话框及 Rust 子进程生命周期。`build.rs` 将 `desktop/dist` 中的资源嵌入可执行文件。通过子进程 stdin/stdout 交换 JSON Lines。领域操作仍由 Rust 负责；浏览器不能直接使用 Node.js、文件系统或 shell。
@@ -35,18 +35,19 @@
 - 构建浏览器界面和 Rust 后端：`npm run build`；使用 `npm start` 启动已构建的应用。仅构建前端使用 `npm run build:ui`。
 - 检查 TypeScript 和 IPC 桥接层：`npm run typecheck` 及 `npm test`。
 - 构建后运行 `python3 scripts/browser_smoke.py`，隔离验证已编译的宿主；`--binary` 可选择其他可执行文件。Windows 上使用 `python`。测试使用临时项目索引，不打开素材项目或原生对话框，检查内嵌资源、认证、请求限制及退出清理。
-- 构建 Rust：`cargo build --locked`。前端资源变化后应先构建前端，使可执行文件嵌入当前界面。
+- 构建 Rust：`cargo build --locked`。Rust 1.91.0 是已在本地验证的基准版本；更新依赖时应保持与声明的 `rust-version = "1.91"` 兼容。前端资源变化后应先构建前端，使可执行文件嵌入当前界面。
 - 启动浏览器界面：`cargo run --locked`，不传入应用参数。使用 `cargo run --locked -- browser --no-open` 可启动宿主而不打开浏览器。
 - 启动时打开指定项目：`cargo run --locked -- browser --project "/path/to/media"`；`--no-open` 可以与 `--project` 组合使用。
 - 启动原有 egui 界面：`cargo run --locked --features native-gui -- gui`。
 - 直接运行本地 JSON Lines 后端：`cargo run --locked -- ipc`；正常使用时由浏览器宿主自动管理。
 - 查看命令行用法：`cargo run --locked -- help`。
-- 修改 Rust 行为后运行测试：`cargo test --locked`。
+- 修改 Rust 行为后运行测试：`cargo test --locked`。更新 Rust 依赖或原生视图代码后，使用 `cargo check --locked --features native-gui` 编译检查可选的原生 GUI。
 - 修改 Rust 后检查格式：`cargo fmt --all -- --check`。避免格式化无关代码；已有的格式问题应单独报告。
 - `ffmpeg`、`ffprobe` 和 `ffplay` 是运行时工具，不是 Cargo 依赖。可通过 `FOLDER_FFMPEG`、`FOLDER_FFPROBE` 和 `FOLDER_FFPLAY` 覆盖可执行文件路径。
 - 如果媒体测试因 FFmpeg 无法启动而跳过工作，不能据此证明该环境中的播放功能正常。解释测试结果时应说明这一限制。修改桌面流程后，应在运行中的应用里验证可见行为。
 - 仅修改文档时，应对照源码核实命令和行为；不必仅为文字修改重新构建整个项目。
-- `.github/workflows/desktop.yml` 安装 Node.js 22，并在 Rust 编译前执行 `npm ci`、`npm run build:ui` 和 `npm test`，确保 release 可执行文件嵌入当前浏览器资源。Node.js 仅为构建工具。打包前针对 release 可执行文件运行 `scripts/browser_smoke.py`，验证内嵌资源和回环宿主。它使用 Rust 1.91.0 在 macOS 15 ARM64 和 Windows Server 2025 x86_64 运行锁定依赖的测试和 release 构建，并在 macOS 检查格式。必须保留 FFmpeg/ffprobe/ffplay 安装及前置检查，避免托管环境中的媒体测试因缺少工具而静默跳过。macOS Developer ID 签名、公证及签名包生成在引用准确为 `refs/heads/main` 的 `push` 事件中自动执行，也可通过同一引用下启用 `sign_macos=true`（默认 false）的 `workflow_dispatch` 手动执行。签名、清理、打包及产物命名必须使用一致的事件、引用和输入检查。PR、其他分支、标签及 `sign_macos=false` 的手动运行仍不签名。Windows 仍不签名，FFmpeg 仍需单独安装，所有路径均不发布 release 或部署应用。没有实际运行结果时，不得宣称托管任务或真实公证通过。
+- `.github/dependabot.yml` 每周一按 America/New_York 时区的 09:00 为 npm、Cargo（含传递依赖）及 GitHub Actions 提出更新 PR。保持次版本/补丁更新分组与主版本更新分离，并保留人工审核；未配置自动合并。`.github/workflows/dependency-audit.yml` 在每个 PR、`main` 推送、每日定时及手动运行时执行 `npm audit --package-lock-only --include=dev --audit-level=low` 和固定版本的 `cargo-audit` 0.22.2。令牌应仅有读取权限，锁文件审计应包含开发依赖及可选 Rust 依赖，不得静默忽略漏洞或启用自动修复。RustSec 提示性警告会显示，但不会使任务失败。配置进入默认分支后，定时任务才会生效。
+- `.github/workflows/desktop.yml` 安装 Node.js 22，并在 Rust 编译前执行 `npm ci`、`npm run build:ui` 和 `npm test`，确保 release 可执行文件嵌入当前浏览器资源。Node.js 仅为构建工具。打包前针对 release 可执行文件运行 `scripts/browser_smoke.py`，验证内嵌资源和回环宿主。它配置为使用 Rust 1.91.0 在 macOS 15 ARM64 和 Windows Server 2025 x86_64 运行锁定依赖的测试、`cargo check --locked --features native-gui` 及 release 构建，并在 macOS 检查格式。必须保留 FFmpeg/ffprobe/ffplay 安装及前置检查，避免托管环境中的媒体测试因缺少工具而静默跳过。macOS Developer ID 签名、公证及签名包生成在引用准确为 `refs/heads/main` 的 `push` 事件中自动执行，也可通过同一引用下启用 `sign_macos=true`（默认 false）的 `workflow_dispatch` 手动执行。签名、清理、打包及产物命名必须使用一致的事件、引用和输入检查。PR、其他分支、标签及 `sign_macos=false` 的手动运行仍不签名。Windows 仍不签名，FFmpeg 仍需单独安装，所有路径均不发布 release 或部署应用。没有实际运行结果时，不得宣称托管任务或真实公证通过。
 - 签名凭据必须使用仅注入所需步骤的六个仓库 Secrets：`MACOS_SIGNING_CERTIFICATE_BASE64`、`MACOS_SIGNING_CERTIFICATE_PASSWORD`、`MACOS_SIGNING_IDENTITY`、`APPLE_TEAM_ID`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`。公证使用 Apple 账户的 App 专用密码，需启用双重认证后在 account.apple.com 的 Sign-In and Security → App-Specific Passwords 中生成；不得使用日常登录密码。不需要 `.p8`、API Key ID 或 Issuer ID。保留仓库凭据/访问控制、临时随机密码钥匙串及清理、嵌套代码和应用的 Hardened Runtime/时间戳签名、公证接受状态、票据装订和验证，然后才生成最终签名 ZIP 及校验文件。密码和私钥材料不得出现在聊天、日志、源码、缓存或产物中。已获授权的 `main` 推送也授权了其配置的自动签名/公证运行，无需每次另行确认。保存凭据和手动触发签名仍须所有者授权；当前会话已授权时无需重复询问。仅添加或本地测试脚本不构成这些操作的授权。中文所有者指南在 Git 之外单独提供，必须仅保留于本地，不得发布其中已确认的证书详情。
 
 ## 工作约定

@@ -50,8 +50,8 @@ impl FolderApp {
             || item.probe_error.is_some()
             || (selected && self.controller.model.preview_error.is_some());
         let marked_video = item.media_type == folder::MediaType::Video && fully_marked;
-        let color_frame = egui::Frame::none()
-            .inner_margin(egui::Margin::same(0.0))
+        let color_frame = egui::Frame::NONE
+            .inner_margin(egui::Margin::same(0))
             .fill(if abnormal {
                 egui::Color32::from_rgb(255, 224, 224)
             } else {
