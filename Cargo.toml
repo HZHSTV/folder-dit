@@ -9,7 +9,7 @@ default = []
 native-gui = ["dep:eframe"]
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 eframe = { version = "0.33.3", optional = true }
 httparse = "1.10"
 getrandom = "0.3"
