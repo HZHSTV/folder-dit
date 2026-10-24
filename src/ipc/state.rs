@@ -88,12 +88,18 @@ impl Session {
             "selected": model.selected,
             "message": model.message,
             "scanning": model.scanning,
+            "organizePlan": model.show_organize_plan.then(|| model.organize_plan.iter().map(|entry| {
+                let root = model.project_root.as_deref();
+                let source = root.and_then(|path| entry.source.strip_prefix(path).ok()).unwrap_or(&entry.source);
+                let destination = root.and_then(|path| entry.destination.strip_prefix(path).ok()).unwrap_or(&entry.destination);
+                json!({ "source": source.to_string_lossy(), "destination": destination.to_string_lossy(), "error": entry.state.as_ref().err() })
+            }).collect::<Vec<_>>()),
             "exporting": self.controller.export_job.is_some(),
             "tagError": model.tag_load_error,
             "configError": model.config_error,
             "proxyLocationNeeded": model.show_proxy_location,
             "proxyStatus": proxy_status,
-            "preferences": { "autoplay": model.preferences.autoplay, "fileView": model.preferences.file_view, "idleRender": model.preferences.proxy.idle_render },
+            "preferences": { "autoplay": model.preferences.autoplay, "fileView": model.preferences.file_view, "idleRender": model.preferences.proxy.idle_render, "hardwareDecode": model.preferences.proxy.hardware_decode, "hardwareDecodeAvailable": cfg!(target_os = "macos") },
             "filters": { "query": model.query, "tagQuery": model.tag_query, "dateFrom": model.date_from_query, "dateTo": model.date_to_query },
             "preview": {
                 "seconds": model.preview_seconds,

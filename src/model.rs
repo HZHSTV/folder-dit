@@ -49,6 +49,7 @@ pub(crate) struct AppModel {
     pub(crate) show_rules: bool,
     pub(crate) show_organize_plan: bool,
     pub(crate) organize_plan: Vec<OrganizeMove>,
+    pub(crate) organization_report: Option<String>,
     pub(crate) draft_rule: TagRule,
     pub(crate) manual_date_input: String,
 }
@@ -97,6 +98,7 @@ impl Default for AppModel {
             show_rules: false,
             show_organize_plan: false,
             organize_plan: Vec::new(),
+            organization_report: None,
             draft_rule: empty_rule(TagTree::Category, None),
             manual_date_input: String::new(),
         }

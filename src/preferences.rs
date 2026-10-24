@@ -42,6 +42,7 @@ pub struct ProxyPreferences {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub directory: Option<PathBuf>,
     pub idle_render: bool,
+    pub hardware_decode: bool,
 }
 
 impl Default for ProxyPreferences {
@@ -49,6 +50,7 @@ impl Default for ProxyPreferences {
         Self {
             directory: None,
             idle_render: true,
+            hardware_decode: true,
         }
     }
 }
@@ -349,6 +351,7 @@ mod tests {
         let config = ProjectConfig::load(&fixture.0).unwrap();
         assert!(config.autoplay);
         assert!(config.proxy.idle_render);
+        assert!(config.proxy.hardware_decode);
         assert_eq!(config.version, 1);
         assert_eq!(config.file_view, FileView::Tree);
         assert_eq!(config.resolved_proxy_directory(&fixture.0), None);
@@ -365,6 +368,7 @@ mod tests {
             proxy: ProxyPreferences {
                 directory: Some(PathBuf::from(".folder-dit-proxies")),
                 idle_render: false,
+                hardware_decode: false,
             },
             ..ProjectConfig::default()
         };
@@ -375,6 +379,7 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(fixture.path()).unwrap()).unwrap();
         assert_eq!(serialized["file_view"], "list");
         assert_eq!(serialized["proxy"]["idle_render"], false);
+        assert_eq!(serialized["proxy"]["hardware_decode"], false);
         assert_eq!(
             loaded.resolved_proxy_directory(&fixture.0),
             Some(fixture.0.join(".folder-dit-proxies"))
@@ -421,6 +426,8 @@ mod tests {
             r#"{"proxy":{"path":"cache"}}"#,
             r#"{"proxy":{"idle_render":"false"}}"#,
             r#"{"proxy":{"idle_render":null}}"#,
+            r#"{"proxy":{"hardware_decode":"true"}}"#,
+            r#"{"proxy":{"hardware_decode":null}}"#,
             r#"{"proxy":[]}"#,
             r#"{"proxy":{"directory":""}}"#,
             r#"{"proxy":{"directory":"   "}}"#,

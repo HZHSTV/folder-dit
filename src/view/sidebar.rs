@@ -65,14 +65,15 @@ impl FolderApp {
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(
-                            self.controller.selected_video_range().is_some()
-                                && self.controller.export_job.is_none(),
-                            egui::Button::new("分割视频"),
+                            self.controller.model.project_root.is_some()
+                                && self.controller.model.tag_path.is_some()
+                                && !self.controller.model.scanning,
+                            egui::Button::new("按分类整理媒体文件"),
                         )
-                        .on_hover_text("用 I / O 标记入点和出点，再导出选中范围为新 MP4")
+                        .on_hover_text("预览按分类与镜头类别移动素材的计划，确认后才修改磁盘文件")
                         .clicked()
                     {
-                        self.export_selected_range(context);
+                        self.controller.prepare_organization();
                     }
                     if ui
                         .add_enabled(

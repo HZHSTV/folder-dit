@@ -91,14 +91,20 @@ impl Controller {
             self.model.message = "请先打开项目，再整理素材目录".into();
             return;
         };
+        if self.model.tag_path.is_none() || self.model.scanning {
+            self.model.message = "项目数据库不可用或正在扫描，请稍后重试".into();
+            return;
+        }
         let mut items = self.model.items.clone();
         items.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
         let mut reserved = HashSet::new();
         self.model.organize_plan.clear();
         for item in items {
             let mut folders = Vec::new();
+            let mut categorized = false;
             if let Some(mark) = self.model.tags.marks.get(&item.relative_path) {
                 if !mark.category.is_empty() {
+                    categorized = true;
                     folders.extend(
                         self.model
                             .tags
@@ -115,7 +121,11 @@ impl Controller {
                     );
                 }
             }
-            let mut requested = root.clone();
+            let mut requested = if categorized {
+                root.clone()
+            } else {
+                item.absolute_path.parent().unwrap_or(&root).to_path_buf()
+            };
             for folder in folders {
                 requested.push(folder);
             }
@@ -147,24 +157,42 @@ impl Controller {
 
             let state = if unchanged {
                 Ok(())
-            } else if !item.absolute_path.is_file() {
-                Err("源素材不存在或不是普通文件".into())
             } else {
-                let mut writable_parent = destination.parent().unwrap_or(&root);
-                while !writable_parent.exists() {
-                    if let Some(parent) = writable_parent.parent() {
-                        writable_parent = parent;
-                    } else {
-                        break;
+                validate_organization_paths(
+                    &root,
+                    &item.absolute_path,
+                    &destination,
+                    self.model
+                        .preferences
+                        .resolved_proxy_directory(&root)
+                        .as_deref(),
+                )
+                .and_then(|()| {
+                    let source_metadata = std::fs::metadata(&item.absolute_path)
+                        .map_err(|error| format!("无法检查源素材：{error}"))?;
+                    if source_metadata.len() != item.size
+                        || item.modified.is_some_and(|modified| {
+                            source_metadata.modified().ok() != Some(modified)
+                        })
+                    {
+                        return Err("源素材已变化，请刷新项目后重新生成计划".into());
                     }
-                }
-                match std::fs::metadata(writable_parent) {
-                    Ok(metadata) if metadata.permissions().readonly() => {
-                        Err(format!("目标目录不可写：{}", writable_parent.display()))
+                    let mut writable_parent = destination.parent().unwrap_or(&root);
+                    while !writable_parent.exists() {
+                        if let Some(parent) = writable_parent.parent() {
+                            writable_parent = parent;
+                        } else {
+                            break;
+                        }
                     }
-                    Ok(_) => Ok(()),
-                    Err(error) => Err(format!("无法检查目标目录权限：{error}")),
-                }
+                    match std::fs::metadata(writable_parent) {
+                        Ok(metadata) if metadata.permissions().readonly() => {
+                            Err(format!("目标目录不可写：{}", writable_parent.display()))
+                        }
+                        Ok(_) => Ok(()),
+                        Err(error) => Err(format!("无法检查目标目录权限：{error}")),
+                    }
+                })
             };
             self.model.organize_plan.push(OrganizeMove {
                 source: item.absolute_path,
@@ -181,6 +209,27 @@ impl Controller {
             self.model.message = "请先打开项目，再整理素材目录".into();
             return;
         };
+        if !self.model.show_organize_plan || self.model.scanning {
+            self.model.message = "请先预览目录整理计划，并等待扫描完成".into();
+            return;
+        }
+        let reviewed_plan = self.model.organize_plan.clone();
+        self.prepare_organization();
+        if self.model.organize_plan.len() != reviewed_plan.len()
+            || self
+                .model
+                .organize_plan
+                .iter()
+                .zip(&reviewed_plan)
+                .any(|(current, reviewed)| {
+                    current.source != reviewed.source
+                        || current.destination != reviewed.destination
+                        || current.state.is_ok() != reviewed.state.is_ok()
+                })
+        {
+            self.model.message = "项目文件或目录已变化，已重新生成计划，请再次检查后执行".into();
+            return;
+        }
         self.stop_idle_proxy();
         self.clear_buffered_ranges();
         self.stop_playback();
@@ -190,7 +239,8 @@ impl Controller {
         self.model.playback_image = None;
         let mut moved = 0_usize;
         let mut failed = 0_usize;
-        for operation in self.model.organize_plan.clone() {
+        let mut first_error = None;
+        for operation in reviewed_plan {
             let old_relative = operation
                 .source
                 .strip_prefix(&root)
@@ -214,16 +264,19 @@ impl Controller {
                 Ok(id) => id,
                 Err(error) => {
                     failed += 1;
-                    self.model.message = format!(
-                        "无法写入整理日志，已跳过 {}：{error}",
-                        old_relative.display()
-                    );
+                    first_error.get_or_insert_with(|| {
+                        format!(
+                            "无法写入整理日志，已跳过 {}：{error}",
+                            old_relative.display()
+                        )
+                    });
                     continue;
                 }
             };
             if let Err(error) = operation.state {
                 let _ =
                     TagStore::update_directory_operation(&database, log_id, "failed", Some(&error));
+                first_error.get_or_insert_with(|| format!("{}：{error}", old_relative.display()));
                 failed += 1;
                 continue;
             }
@@ -236,6 +289,7 @@ impl Controller {
                     "failed",
                     Some(&error.to_string()),
                 );
+                first_error.get_or_insert_with(|| format!("{}：{error}", old_relative.display()));
                 failed += 1;
                 continue;
             }
@@ -249,6 +303,7 @@ impl Controller {
                     "failed",
                     Some(&error.to_string()),
                 );
+                first_error.get_or_insert_with(|| format!("{}：{error}", old_relative.display()));
                 failed += 1;
                 continue;
             }
@@ -260,6 +315,9 @@ impl Controller {
                     &operation.source,
                 ) {
                     Ok(()) => {
+                        first_error.get_or_insert_with(|| {
+                            format!("{}：数据库保存失败，文件已回滚", old_relative.display())
+                        });
                         let _ = TagStore::update_directory_operation(
                             &database,
                             log_id,
@@ -269,6 +327,8 @@ impl Controller {
                     }
                     Err(error) => {
                         let reason = format!("数据库保存失败，文件回滚失败：{error}");
+                        first_error
+                            .get_or_insert_with(|| format!("{}：{reason}", old_relative.display()));
                         let _ = TagStore::update_directory_operation(
                             &database,
                             log_id,
@@ -284,13 +344,19 @@ impl Controller {
             if let Err(error) =
                 TagStore::update_directory_operation(&database, log_id, "moved", None)
             {
-                self.model.message = format!("素材已移动但整理日志更新失败：{error}");
+                first_error.get_or_insert_with(|| {
+                    format!(
+                        "{}：素材已移动但整理日志更新失败：{error}",
+                        old_relative.display()
+                    )
+                });
             }
             moved += 1;
         }
-        self.model.show_organize_plan = false;
-        self.model.message =
-            format!("目录整理完成：移动 {moved} 个，失败 {failed} 个，未移动项保留原位");
+        self.model.organization_report = Some(format!(
+            "目录整理完成：移动 {moved} 个，失败 {failed} 个，未移动项保留原位{}",
+            first_error.map_or(String::new(), |error| format!("；首个问题：{error}"))
+        ));
         self.scan_current_project(context);
     }
     pub(crate) fn apply_tag(&mut self, media: &std::path::Path, id: u64) {
@@ -438,5 +504,92 @@ impl Controller {
     }
     pub(crate) fn tag_depth(&self, id: u64) -> usize {
         self.model.tag_depth(id)
+    }
+}
+
+fn validate_organization_paths(
+    root: &std::path::Path,
+    source: &std::path::Path,
+    destination: &std::path::Path,
+    cache: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|error| format!("无法检查项目目录：{error}"))?;
+    let source_relative = source
+        .strip_prefix(root)
+        .map_err(|_| "源素材不在项目目录内")?;
+    let destination_relative = destination
+        .strip_prefix(root)
+        .map_err(|_| "目标路径不在项目目录内")?;
+    if source_relative == destination_relative {
+        return Ok(());
+    }
+    let metadata =
+        std::fs::symlink_metadata(source).map_err(|error| format!("源素材不可用：{error}"))?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err("源素材不存在、不是普通文件或是符号链接".into());
+    }
+    let canonical_source = source
+        .canonicalize()
+        .map_err(|error| format!("无法检查源素材：{error}"))?;
+    if !canonical_source.starts_with(&canonical_root) {
+        return Err("源素材指向项目目录外".into());
+    }
+    if destination_relative
+        .components()
+        .next()
+        .is_some_and(|component| {
+            matches!(
+                component.as_os_str().to_str(),
+                Some(".dit-folder" | ".folder-dit-proxies")
+            )
+        })
+        || cache.is_some_and(|cache| destination.starts_with(cache))
+    {
+        return Err("目标路径位于项目元数据或代理目录".into());
+    }
+    let mut existing_parent = destination.parent().ok_or("目标路径无父目录")?;
+    while !existing_parent.exists() {
+        existing_parent = existing_parent.parent().ok_or("无法检查目标路径")?;
+    }
+    let canonical_parent = existing_parent
+        .canonicalize()
+        .map_err(|error| format!("无法检查目标目录：{error}"))?;
+    if !canonical_parent.starts_with(&canonical_root) {
+        return Err("目标目录指向项目目录外".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod organization_path_tests {
+    use super::validate_organization_paths;
+    use std::fs;
+
+    #[test]
+    fn organization_rejects_metadata_and_cache_destinations() {
+        let root = std::env::temp_dir().join(format!(
+            "folder-organize-paths-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.jpg");
+        fs::write(&source, b"fixture").unwrap();
+        let cache = root.join("custom-cache");
+        for destination in [
+            root.join(".dit-folder/source.jpg"),
+            root.join(".folder-dit-proxies/source.jpg"),
+            cache.join("source.jpg"),
+        ] {
+            assert!(
+                validate_organization_paths(&root, &source, &destination, Some(&cache)).is_err()
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 }

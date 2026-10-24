@@ -81,6 +81,19 @@ impl FolderApp {
                 {
                     self.controller.set_idle_proxy_enabled(idle_render);
                 }
+                let mut hardware_decode = self.controller.model.preferences.proxy.hardware_decode;
+                if ui
+                    .add_enabled(
+                        cfg!(target_os = "macos")
+                            && self.controller.model.project_root.is_some()
+                            && self.controller.model.config_error.is_none(),
+                        egui::Checkbox::new(&mut hardware_decode, "硬件解码"),
+                    )
+                    .on_hover_text("macOS 使用 VideoToolbox 解码视频和代理；不支持的格式由 FFmpeg 回退到软件解码。")
+                    .changed()
+                {
+                    self.controller.set_hardware_decode_enabled(hardware_decode);
+                }
                 ui.separator();
                 ui.label("项目：");
                 self.view.text_input_focused = ui

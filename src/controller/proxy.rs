@@ -113,6 +113,25 @@ impl Controller {
             Err(error) => self.model.message = format!("闲时代理设置保存失败：{error}"),
         }
     }
+    pub(crate) fn set_hardware_decode_enabled(&mut self, enabled: bool) {
+        let Some(root) = &self.model.project_root else {
+            return;
+        };
+        let mut config = self.model.preferences.clone();
+        config.proxy.hardware_decode = enabled;
+        match config.save(root) {
+            Ok(()) => {
+                self.stop_playback();
+                self.stop_idle_proxy();
+                if let Some(cache) = &self.proxy_cache {
+                    cache.set_hardware_decode(enabled);
+                }
+                self.model.preferences = config;
+                self.model.loaded_preview_seconds = None;
+            }
+            Err(error) => self.model.message = format!("硬件解码设置保存失败：{error}"),
+        }
+    }
     pub(crate) fn update_idle_proxy(&mut self, context: &Repaint) {
         if !self.model.preferences.proxy.idle_render
             || self.model.scanning

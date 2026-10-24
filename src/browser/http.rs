@@ -350,6 +350,9 @@ fn renderer_command_allowed(kind: &str) -> bool {
     matches!(
         kind,
         "refresh"
+            | "prepare_organization"
+            | "execute_organization"
+            | "close_organization"
             | "appearance"
             | "select"
             | "navigate"
@@ -357,6 +360,7 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "autoplay"
             | "file_view"
             | "idle_render"
+            | "hardware_decode"
             | "preview_width"
             | "toggle_playback"
             | "seek"

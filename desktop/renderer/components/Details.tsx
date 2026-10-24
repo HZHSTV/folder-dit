@@ -18,7 +18,7 @@ export function Details({ state, item, send }: Props) {
     return (
       <aside className="details-panel panel">
         <div className="panel-heading">
-          <h2>素材信息</h2>
+          <h2>分类与镜头</h2>
         </div>
         <Empty
           image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -93,10 +93,15 @@ export function Details({ state, item, send }: Props) {
   return (
     <aside className="details-panel panel">
       <div className="panel-heading">
-        <h2>素材信息</h2>
-        <span className="media-kind">{types[item.mediaType]}</span>
+        <h2>分类与镜头</h2>
       </div>
       <div className="details-scroll">
+        {tagGroup("category", "分类")}
+        {tagGroup("shot", "镜头类别")}
+        <div className="section-label metadata-heading">
+          <h3>素材信息</h3>
+          <span className="media-kind">{types[item.mediaType]}</span>
+        </div>
         <dl className="metadata">
           <dt>磁盘文件</dt>
           <dd className="source-path" title={item.path}>
@@ -206,8 +211,6 @@ export function Details({ state, item, send }: Props) {
             )}
           </div>
         )}
-        {tagGroup("category", "分类")}
-        {tagGroup("shot", "镜头类别")}
         <div className="trash-action">
           <Button
             block

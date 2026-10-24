@@ -24,6 +24,9 @@ pub(super) enum Command {
         mode: AppearanceMode,
     },
     Refresh,
+    PrepareOrganization,
+    ExecuteOrganization,
+    CloseOrganization,
     Select {
         index: usize,
     },
@@ -43,6 +46,9 @@ pub(super) enum Command {
         value: FileView,
     },
     IdleRender {
+        enabled: bool,
+    },
+    HardwareDecode {
         enabled: bool,
     },
     PreviewWidth {

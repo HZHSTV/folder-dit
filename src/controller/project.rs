@@ -13,9 +13,11 @@ impl Controller {
         };
         match ProjectConfig::migrate_legacy(root) {
             Ok(config) => {
-                self.proxy_cache = config
-                    .resolved_proxy_directory(root)
-                    .map(|directory| Arc::new(ProxyCache::new(directory)));
+                self.proxy_cache = config.resolved_proxy_directory(root).map(|directory| {
+                    let cache = ProxyCache::new(directory);
+                    cache.set_hardware_decode(config.proxy.hardware_decode);
+                    Arc::new(cache)
+                });
                 self.model.preferences = config;
                 self.model.show_proxy_location = self.proxy_cache.is_none();
             }
@@ -54,7 +56,9 @@ impl Controller {
             self.clear_buffered_ranges();
             self.stop_playback();
             self.model.preferences = config;
-            self.proxy_cache = Some(Arc::new(ProxyCache::new(directory)));
+            let cache = ProxyCache::new(directory);
+            cache.set_hardware_decode(self.model.preferences.proxy.hardware_decode);
+            self.proxy_cache = Some(Arc::new(cache));
             self.model.show_proxy_location = false;
             self.model.loaded_preview_seconds = None;
             self.model.autoplay_pending = self.model.preferences.autoplay
@@ -71,6 +75,9 @@ impl Controller {
         }
     }
     pub(crate) fn open_project(&mut self, path: PathBuf, context: &Repaint) {
+        self.model.organization_report = None;
+        self.model.show_organize_plan = false;
+        self.model.organize_plan.clear();
         self.pause_idle_proxy();
 
         self.stop_selected_proxy();
@@ -99,6 +106,8 @@ impl Controller {
         }
     }
     pub(crate) fn scan_current_project(&mut self, context: &Repaint) {
+        self.model.show_organize_plan = false;
+        self.model.organize_plan.clear();
         let Some(root) = self.model.project_root.clone() else {
             self.model.message = "请先选择项目文件夹".to_string();
             return;
@@ -226,8 +235,16 @@ impl Controller {
                                     first
                                 ));
                             }
+                            if let Some(report) = self.model.organization_report.take() {
+                                self.model.message = format!("{report}；{}", self.model.message);
+                            }
                         }
-                        Err(error) => self.model.message = format!("扫描失败：{error}"),
+                        Err(error) => {
+                            self.model.message = format!("扫描失败：{error}");
+                            if let Some(report) = self.model.organization_report.take() {
+                                self.model.message = format!("{report}；{}", self.model.message);
+                            }
+                        }
                     }
                 }
                 WorkerResult::VideoExport(destination, result) => {

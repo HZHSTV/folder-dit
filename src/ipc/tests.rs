@@ -97,6 +97,23 @@ fn ipc_protocol_rejects_unknown_fields_and_invalid_ids() {
     assert!(parse_request(b"not json").is_err());
 }
 #[test]
+fn ipc_organization_requires_a_reviewed_plan_and_exposes_it_in_state() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    assert!(execute(&mut session, json!({"type": "execute_organization"})).is_err());
+    execute(&mut session, json!({"type": "prepare_organization"})).unwrap();
+    let plan = session.snapshot()["organizePlan"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0]["source"], "source.mp4");
+    assert_eq!(plan[0]["destination"], "source.mp4");
+    execute(&mut session, json!({"type": "close_organization"})).unwrap();
+    assert!(session.snapshot()["organizePlan"].is_null());
+    assert!(execute(&mut session, json!({"type": "execute_organization"})).is_err());
+}
+#[test]
 fn ipc_transport_caps_input_and_handles_unterminated_last_line() {
     let (sender, receiver) = mpsc::sync_channel(2);
     transport::read_input(
@@ -218,6 +235,7 @@ fn ipc_settings_reject_invalid_authoritative_config_without_overwrite() {
     for command in [
         json!({"type": "autoplay", "enabled": true}),
         json!({"type": "idle_render", "enabled": false}),
+        json!({"type": "hardware_decode", "enabled": false}),
         json!({"type": "file_view", "value": "list"}),
         json!({"type": "proxy_location", "path": fixture.0}),
     ] {
@@ -235,10 +253,16 @@ fn ipc_settings_persist_only_in_temporary_project() {
         json!({"type": "idle_render", "enabled": false}),
     )
     .unwrap();
+    execute(
+        &mut session,
+        json!({"type": "hardware_decode", "enabled": false}),
+    )
+    .unwrap();
     execute(&mut session, json!({"type": "file_view", "value": "list"})).unwrap();
     let settings = ProjectConfig::load(&fixture.0).unwrap();
     assert!(!settings.autoplay);
     assert!(!settings.proxy.idle_render);
+    assert!(!settings.proxy.hardware_decode);
     assert_eq!(settings.file_view, FileView::List);
 }
 #[test]
