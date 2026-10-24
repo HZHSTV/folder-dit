@@ -1,6 +1,36 @@
 use super::*;
 
 impl FolderApp {
+    pub(crate) fn media_tools_dialog(&mut self, context: &egui::Context) {
+        if !self.view.tools_open
+            && (self.view.tools_dismissed || self.controller.model.media_tools_error.is_none())
+        {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("FFmpeg 视频工具").open(&mut open).show(context, |ui| {
+            ui.label("视频需要 FFmpeg、ffprobe 和 ffplay；可选择已安装的 ffmpeg 文件。");
+            if let Some(error) = &self.controller.model.media_tools_error { ui.label(error); }
+            ui.add_enabled_ui(!self.controller.model.media_tools_checking && self.controller.export_job.is_none(), |ui| {
+                if ui.button("选择 ffmpeg…").clicked() {
+                    self.controller.stop_playback();
+                    if let Some(path) = rfd::FileDialog::new().set_title("选择 ffmpeg（同目录需有 ffprobe 与 ffplay）").pick_file() {
+                        if let Err(error) = self.controller.check_media_tools(Some(path), true, &repaint(context)) { self.controller.model.message = error; }
+                    }
+                }
+                if ui.button("重新检测").clicked() {
+                    if let Err(error) = self.controller.check_media_tools(None, true, &repaint(context)) { self.controller.model.message = error; }
+                }
+            });
+            if self.controller.model.media_tools_checking { ui.spinner(); }
+            ui.label("尚未安装？Windows 可运行项目中的 scripts/install-ffmpeg.ps1，macOS 可运行 bash scripts/install-ffmpeg.sh。");
+        });
+        self.view.tools_open = open;
+        if !open {
+            self.view.tools_dismissed = true;
+        }
+    }
+
     pub(crate) fn show_tag_rules(&mut self, context: &egui::Context) {
         if !self.controller.model.show_rules {
             return;

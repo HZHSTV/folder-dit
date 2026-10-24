@@ -299,6 +299,30 @@ fn app_playback_frame(app: &FolderApp) -> PlaybackFrame {
 }
 
 #[test]
+fn hardware_decode_playback_preserves_seek_and_cleans_up() {
+    use folder::preferences::{AccelerationMode, VideoPreferences};
+    let Some(mut fixture) = Fixture::new() else {
+        return;
+    };
+    fixture.cache = Arc::new(ProxyCache::with_video_preferences(
+        fixture.directory.join("hardware-cache"),
+        VideoPreferences {
+            decode: AccelerationMode::Hardware,
+            encode: AccelerationMode::Software,
+        },
+    ));
+    let source_before = std::fs::read(&fixture.source).unwrap();
+    let mut playback = fixture.playback(2.5);
+    let first = playback.frame();
+    let second = playback.frame();
+    assert!((first.seconds - 2.5).abs() < 1e-8);
+    assert!((second.seconds - first.seconds - 1.0 / PROXY_FPS).abs() < 1e-8);
+    assert_ne!(first.rgba, second.rgba);
+    playback.stop_and_check();
+    assert_eq!(std::fs::read(&fixture.source).unwrap(), source_before);
+}
+
+#[test]
 fn foreground_selection_prepares_current_chunk_immediately_and_resizing_refreshes_it() {
     let Some(fixture) = Fixture::new() else {
         return;

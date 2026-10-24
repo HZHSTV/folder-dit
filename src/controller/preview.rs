@@ -62,13 +62,15 @@ impl Controller {
         let worker_cancel = Arc::clone(&cancel);
         let sender = self.worker_sender.clone();
         let context = context.clone();
+        let video = self.model.preferences.video;
         let worker = thread::spawn(move || {
-            let result = folder::video_export::export_video_range(
+            let result = folder::video_export::export_video_range_with_preferences(
                 &source,
                 &destination,
                 start,
                 end,
                 &worker_cancel,
+                video,
             );
             let _ = sender.send(WorkerResult::VideoExport(destination, result));
             context.request_repaint();
@@ -160,7 +162,10 @@ impl Controller {
                 item.media_type == folder::MediaType::Video && self.model.preferences.autoplay;
         }
         if item.media_type == folder::MediaType::Video
-            && (self.proxy_cache.is_none() || self.model.show_proxy_location)
+            && (self.proxy_cache.is_none()
+                || self.model.show_proxy_location
+                || self.model.media_tools_checking
+                || self.model.media_tools_error.is_some())
         {
             return;
         }
@@ -263,6 +268,10 @@ impl Controller {
         });
     }
     pub(crate) fn start_playback(&mut self, path: PathBuf, has_audio: bool, context: &Repaint) {
+        if self.model.media_tools_checking || self.model.media_tools_error.is_some() {
+            self.model.message = "请先在 FFmpeg 工具中完成设置".into();
+            return;
+        }
         self.pause_idle_proxy();
         let Some(cache) = self.proxy_cache.clone() else {
             self.model.show_proxy_location = true;

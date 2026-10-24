@@ -72,6 +72,11 @@ impl Session {
             return Err("请先关闭对话框".into());
         }
         match command {
+            Command::CheckMediaTools => self.controller.check_media_tools(None, true, repaint)?,
+            Command::MediaToolsLocation { path } => {
+                self.controller
+                    .check_media_tools(Some(PathBuf::from(path)), true, repaint)?
+            }
             Command::Appearance { mode } => self.controller.set_appearance(mode)?,
             Command::OpenProject { path } => {
                 let path = directory(&path)?;
@@ -147,7 +152,15 @@ impl Session {
             }
             Command::HardwareDecode { enabled } => {
                 self.require_settings()?;
-                self.controller.set_hardware_decode_enabled(enabled);
+                self.controller.set_hardware_decode_enabled(enabled)?;
+            }
+            Command::VideoAcceleration { decode, encode } => {
+                self.require_settings()?;
+                self.controller
+                    .set_video_acceleration(folder::preferences::VideoPreferences {
+                        decode,
+                        encode,
+                    })?;
             }
             Command::PreviewWidth { width } => {
                 if !width.is_finite() || !(160.0..=8192.0).contains(&width) {

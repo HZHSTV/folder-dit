@@ -6,6 +6,9 @@ impl FolderApp {
         egui::TopBottomPanel::top("toolbar").show(context, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.heading("Folder DIT");
+                if ui.button("FFmpeg 工具").clicked() {
+                    self.view.tools_open = true;
+                }
                 ui.separator();
                 if ui.button("选择项目文件夹").clicked() {
                     self.choose_project_folder(context);
@@ -81,20 +84,36 @@ impl FolderApp {
                 {
                     self.controller.set_idle_proxy_enabled(idle_render);
                 }
-                let mut hardware_decode = self.controller.model.preferences.proxy.hardware_decode;
-                if ui
-                    .add_enabled(
-                        cfg!(target_os = "macos")
-                            && self.controller.model.project_root.is_some()
-                            && self.controller.model.config_error.is_none(),
-                        egui::Checkbox::new(&mut hardware_decode, "硬件解码"),
-                    )
-                    .on_hover_text("macOS 使用 VideoToolbox 解码视频和代理；不支持的格式由 FFmpeg 回退到软件解码。")
-                    .changed()
-                {
-                    self.controller.set_hardware_decode_enabled(hardware_decode);
-                }
                 ui.separator();
+                let mut video = self.controller.model.preferences.video;
+                ui.add_enabled_ui(
+                    self.controller.model.project_root.is_some()
+                        && self.controller.model.config_error.is_none()
+                        && self.controller.export_job.is_none(),
+                    |ui| {
+                        for (id, label, mode) in [
+                            ("video_decode", "视频解码", &mut video.decode),
+                            ("video_encode", "视频编码", &mut video.encode),
+                        ] {
+                            let mode_label = if *mode == folder::preferences::AccelerationMode::Software {
+                                "软件"
+                            } else {
+                                "硬件优先"
+                            };
+                            egui::ComboBox::from_id_salt(id)
+                                .selected_text(format!("{label}：{mode_label}"))
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(mode, folder::preferences::AccelerationMode::Software, "软件");
+                                    ui.selectable_value(mode, folder::preferences::AccelerationMode::Hardware, "硬件优先（不可用时回退软件）");
+                                });
+                        }
+                    },
+                );
+                if video != self.controller.model.preferences.video {
+                    if let Err(error) = self.controller.set_video_acceleration(video) {
+                        self.controller.model.message = error;
+                    }
+                }
                 ui.label("项目：");
                 self.view.text_input_focused = ui
                     .add_sized(

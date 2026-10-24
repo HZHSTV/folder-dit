@@ -3,8 +3,9 @@
 //! Workers deliver raw frames and notify their caller through a callback; this
 //! service has no dependency on the desktop UI or texture lifecycle.
 
+use folder::preferences::AccelerationMode;
 use folder::proxy::{CHUNK_FRAMES, PROXY_FPS, ProxyCache, ProxyChunk, ProxySize};
-use std::env;
+use folder::video_decode::VideoDecoder;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -150,16 +151,17 @@ pub(crate) fn finish_process(
     Ok(())
 }
 
-pub(crate) fn spawn_cached_decoder(
+fn spawn_cached_decoder(
     chunk: &ProxyChunk,
     control: &PlaybackControl,
-    hardware_decode: bool,
+    decoder: VideoDecoder,
 ) -> Result<std::process::ChildStdout, String> {
-    let executable = env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
-    let mut command = std::process::Command::new(executable);
-    if cfg!(target_os = "macos") && hardware_decode {
-        command.args(["-hwaccel", "videotoolbox"]);
+    if control.stop.load(Ordering::Relaxed) {
+        return Err("播放已取消".into());
     }
+    let executable = folder::media_tools::executable("ffmpeg");
+    let mut command = std::process::Command::new(executable);
+    decoder.append_args(&mut command);
     let mut child = command
         .args([
             "-hide_banner",
@@ -202,35 +204,71 @@ pub(crate) fn spawn_cached_decoder(
     Ok(stdout)
 }
 
-pub(crate) fn read_cached_frame(
-    chunk: &ProxyChunk,
-    control: &PlaybackControl,
-    stdout: &mut std::process::ChildStdout,
-    hardware_decode: &mut bool,
-    frame_index: u64,
-    rgba: &mut [u8],
-) -> Result<(), String> {
-    if stdout.read_exact(rgba).is_ok() {
-        return Ok(());
+/// Restart a failed hardware decoder at the beginning of this bounded chunk,
+/// discard already delivered frames, then continue at the same timestamp.
+/// Never replay frames or start fallback after cancellation.
+pub(crate) struct CachedDecoder<'a> {
+    chunk: &'a ProxyChunk,
+    control: &'a PlaybackControl,
+    stdout: Option<std::process::ChildStdout>,
+    decoder: VideoDecoder,
+    frames_read: u64,
+}
+
+impl<'a> CachedDecoder<'a> {
+    pub(crate) fn new(
+        chunk: &'a ProxyChunk,
+        control: &'a PlaybackControl,
+        mode: AccelerationMode,
+    ) -> Result<Self, String> {
+        let decoder = VideoDecoder::candidates(mode)[0];
+        Ok(Self {
+            chunk,
+            control,
+            stdout: Some(spawn_cached_decoder(chunk, control, decoder)?),
+            decoder,
+            frames_read: 0,
+        })
     }
-    if !*hardware_decode || control.stop.load(Ordering::Relaxed) {
-        return Err("无法读取代理帧".into());
-    }
-    // Restart only this chunk with software decoding. The cache file remains
-    // valid, and earlier frames are discarded to preserve the playhead.
-    finish_process(&control.process, true)?;
-    let mut fallback = spawn_cached_decoder(chunk, control, false)?;
-    for _ in 0..=frame_index {
-        if control.stop.load(Ordering::Relaxed) {
+
+    pub(crate) fn read_frame(&mut self, rgba: &mut [u8]) -> Result<(), String> {
+        if self.control.stop.load(Ordering::Relaxed) {
             return Err("播放已取消".into());
         }
-        fallback
+        if let Err(error) = self
+            .stdout
+            .as_mut()
+            .ok_or("代理解码器已关闭")?
             .read_exact(rgba)
-            .map_err(|error| format!("软件解码代理失败：{error}"))?;
+        {
+            if self.control.stop.load(Ordering::Relaxed) {
+                return Err("播放已取消".into());
+            }
+            if !self.decoder.is_hardware() {
+                return Err(format!("无法读取代理帧：{error}"));
+            }
+            self.stdout.take();
+            finish_process(&self.control.process, true)?;
+            self.decoder = VideoDecoder::Software;
+            self.stdout = Some(spawn_cached_decoder(
+                self.chunk,
+                self.control,
+                self.decoder,
+            )?);
+            for _ in 0..=self.frames_read {
+                if self.control.stop.load(Ordering::Relaxed) {
+                    return Err("播放已取消".into());
+                }
+                self.stdout
+                    .as_mut()
+                    .unwrap()
+                    .read_exact(rgba)
+                    .map_err(|error| format!("软件解码回退失败：{error}"))?;
+            }
+        }
+        self.frames_read += 1;
+        Ok(())
     }
-    *stdout = fallback;
-    *hardware_decode = false;
-    Ok(())
 }
 
 impl PlaybackControl {
@@ -270,7 +308,7 @@ impl PlaybackControl {
         if audio.is_some() {
             return Ok(());
         }
-        let executable = env::var_os("FOLDER_FFPLAY").unwrap_or_else(|| "ffplay".into());
+        let executable = folder::media_tools::executable("ffplay");
         *audio = Some(
             std::process::Command::new(executable)
                 .args([
@@ -346,21 +384,14 @@ pub(crate) fn run_proxy_decoder(
                     )
                 }));
             }
-            let mut hardware_decode = cache.hardware_decode();
-            let mut stdout = spawn_cached_decoder(&chunk, &control, hardware_decode)?;
+            let mut decoder =
+                CachedDecoder::new(&chunk, &control, cache.video_preferences().decode)?;
             for frame_index in 0..chunk.frame_count {
                 if control.stop.load(Ordering::Relaxed) {
                     return Ok(());
                 }
                 let mut rgba = vec![0; proxy_size.width * proxy_size.height * 4];
-                read_cached_frame(
-                    &chunk,
-                    &control,
-                    &mut stdout,
-                    &mut hardware_decode,
-                    frame_index,
-                    &mut rgba,
-                )?;
+                decoder.read_frame(&mut rgba)?;
                 if frame_index < skip {
                     continue;
                 }
@@ -392,7 +423,7 @@ pub(crate) fn run_proxy_decoder(
                 }
                 deadline += frame_interval;
             }
-            drop(stdout);
+            drop(decoder);
             finish_process(&control.process, false)?;
             if !full_chunk {
                 return Ok(());

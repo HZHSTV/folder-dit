@@ -14,9 +14,7 @@ impl Controller {
         match ProjectConfig::migrate_legacy(root) {
             Ok(config) => {
                 self.proxy_cache = config.resolved_proxy_directory(root).map(|directory| {
-                    let cache = ProxyCache::new(directory);
-                    cache.set_hardware_decode(config.proxy.hardware_decode);
-                    Arc::new(cache)
+                    Arc::new(ProxyCache::with_video_preferences(directory, config.video))
                 });
                 self.model.preferences = config;
                 self.model.show_proxy_location = self.proxy_cache.is_none();
@@ -56,9 +54,10 @@ impl Controller {
             self.clear_buffered_ranges();
             self.stop_playback();
             self.model.preferences = config;
-            let cache = ProxyCache::new(directory);
-            cache.set_hardware_decode(self.model.preferences.proxy.hardware_decode);
-            self.proxy_cache = Some(Arc::new(cache));
+            self.proxy_cache = Some(Arc::new(ProxyCache::with_video_preferences(
+                directory,
+                self.model.preferences.video,
+            )));
             self.model.show_proxy_location = false;
             self.model.loaded_preview_seconds = None;
             self.model.autoplay_pending = self.model.preferences.autoplay
@@ -136,6 +135,19 @@ impl Controller {
     pub(crate) fn poll_workers(&mut self, context: &Repaint) {
         while let Ok(result) = self.worker_receiver.try_recv() {
             match result {
+                WorkerResult::MediaTools(refresh, result) => {
+                    if let Some(job) = self.tools_job.take() {
+                        let _ = job.worker.join();
+                    }
+                    self.model.media_tools_checking = false;
+                    self.model.media_tools_error = result.err();
+                    if refresh && self.model.media_tools_error.is_none() {
+                        self.model.message = "FFmpeg、ffprobe、ffplay 已就绪".into();
+                        if self.model.project_root.is_some() {
+                            self.scan_current_project(context);
+                        }
+                    }
+                }
                 WorkerResult::Scan(generation, root, result)
                     if generation == self.model.scan_generation
                         && self.model.project_root.as_ref() == Some(&root) =>

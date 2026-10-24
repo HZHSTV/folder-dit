@@ -305,11 +305,12 @@ fn handle(mut request: Request, bridge: &Bridge, actions: &mpsc::SyncSender<Nati
                     | "importDatabase"
                     | "exportDatabase"
                     | "exportRange"
+                    | "chooseMediaTools"
             ) {
                 respond_result(request, Err("未知的本地操作".into()));
                 return;
             }
-            let generation = if name == "chooseProject" {
+            let generation = if matches!(name, "chooseProject" | "chooseMediaTools") {
                 None
             } else {
                 let Some(generation) = value["projectGeneration"].as_u64() else {
@@ -361,6 +362,8 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "file_view"
             | "idle_render"
             | "hardware_decode"
+            | "video_acceleration"
+            | "check_media_tools"
             | "preview_width"
             | "toggle_playback"
             | "seek"

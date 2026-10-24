@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 pub(crate) struct AppModel {
+    pub(crate) media_tools_checking: bool,
+    pub(crate) media_tools_error: Option<String>,
     pub(crate) appearance_mode: AppearanceMode,
     pub(crate) appearance_path: Option<PathBuf>,
     pub(crate) appearance_error: Option<String>,
@@ -57,6 +59,8 @@ pub(crate) struct AppModel {
 impl Default for AppModel {
     fn default() -> Self {
         Self {
+            media_tools_checking: false,
+            media_tools_error: None,
             appearance_mode: AppearanceMode::default(),
             appearance_path: None,
             appearance_error: None,

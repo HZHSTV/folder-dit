@@ -2,6 +2,49 @@ use super::*;
 use std::path::Path;
 
 impl Controller {
+    pub(crate) fn set_video_acceleration(
+        &mut self,
+        video: folder::preferences::VideoPreferences,
+    ) -> Result<(), String> {
+        let root = self
+            .model
+            .project_root
+            .as_ref()
+            .ok_or("请先选择项目文件夹")?;
+        if self.model.config_error.is_some() {
+            return Err("项目配置不可用，请先修复配置".into());
+        }
+        if self.export_job.is_some() {
+            return Err("请等待导出完成或取消导出后再更改视频处理方式".into());
+        }
+        if video == self.model.preferences.video
+            && self.model.preferences.proxy.hardware_decode
+                == (video.decode == folder::preferences::AccelerationMode::Hardware)
+        {
+            return Ok(());
+        }
+        let mut config = self.model.preferences.clone();
+        config.video = video;
+        config.proxy.hardware_decode =
+            video.decode == folder::preferences::AccelerationMode::Hardware;
+        config.save(root)?;
+        let cache = config
+            .resolved_proxy_directory(root)
+            .map(|directory| Arc::new(ProxyCache::with_video_preferences(directory, video)));
+        let resume = self.model.is_playing;
+        self.stop_playback();
+        self.stop_idle_proxy();
+        self.clear_buffered_ranges();
+        self.proxy_cache = cache;
+        self.model.preferences = config;
+        self.model.loaded_preview_seconds = None;
+        self.model.preview_error = None;
+        self.model.playback_image = None;
+        self.model.autoplay_pending = resume;
+        self.model.message = "视频处理设置已保存；硬件不可用时自动使用软件".into();
+        Ok(())
+    }
+
     pub(crate) fn set_autoplay(&mut self, enabled: bool) {
         self.model.preferences.autoplay = enabled;
         self.model.autoplay_pending = false;

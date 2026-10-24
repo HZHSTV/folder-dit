@@ -127,6 +127,12 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
             dialog
         };
         let (kind, path) = match action.name.as_str() {
+            "chooseMediaTools" => (
+                "media_tools_location",
+                dialog
+                    .set_title("选择 ffmpeg（同目录需有 ffprobe 与 ffplay）")
+                    .pick_file(),
+            ),
             "chooseProject" => (
                 "open_project",
                 dialog.set_title("选择项目文件夹").pick_folder(),

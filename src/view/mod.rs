@@ -30,6 +30,8 @@ pub(crate) struct FolderApp {
 }
 #[derive(Default)]
 pub(crate) struct ViewState {
+    pub(crate) tools_open: bool,
+    pub(crate) tools_dismissed: bool,
     pub(crate) text_input_focused: bool,
     pub(crate) timeline_slider_id: Option<egui::Id>,
     pub(crate) preview_texture: Option<egui::TextureHandle>,
@@ -43,7 +45,11 @@ fn repaint(context: &egui::Context) -> Repaint {
 impl FolderApp {
     fn new(creation_context: &eframe::CreationContext<'_>) -> Self {
         configure_chinese_font(&creation_context.egui_ctx);
-        Self::default()
+        let mut app = Self::default();
+        let _ = app
+            .controller
+            .check_media_tools(None, false, &repaint(&creation_context.egui_ctx));
+        app
     }
 }
 
@@ -83,6 +89,7 @@ impl eframe::App for FolderApp {
         self.show_tag_rules(context);
         self.show_organize_plan(context);
         self.proxy_location_dialog(context);
+        self.media_tools_dialog(context);
         self.controller.update_selected_proxy(&repaint(context));
         self.controller.update_idle_proxy(&repaint(context));
     }

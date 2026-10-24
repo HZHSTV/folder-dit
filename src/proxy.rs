@@ -1,7 +1,9 @@
 //! Small, reusable video proxies generated only when a playback position needs them.
 
+use crate::preferences::VideoPreferences;
 use crate::proxy_encoder::{self, ProxyEncoder};
 use crate::proxy_process::{self, Files, Limits, Permit};
+use crate::video_decode::VideoDecoder;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
@@ -19,7 +21,7 @@ pub const CHUNK_FRAMES: u64 = (CHUNK_SECONDS * PROXY_FPS) as u64;
 const PROXY_CRF: u8 = 32;
 const PROXY_MAX_RATE_KBPS: u32 = 500;
 const PROXY_BUFFER_KBITS: u32 = 1000;
-const FORMAT_VERSION: &str = "folder-dit-proxy-v4-auto-h264";
+const FORMAT_VERSION: &str = "folder-dit-proxy-v5-video-modes";
 const CACHE_LIMIT: u64 = 512 * 1024 * 1024;
 const IDLE_CHUNK_RESERVE: u64 = 1024 * 1024;
 const EVICTION_AGE: Duration = Duration::from_secs(60);
@@ -73,8 +75,8 @@ pub struct ProxyChunk {
 #[derive(Clone, Debug)]
 pub struct ProxyCache {
     root: PathBuf,
+    video: VideoPreferences,
     revision: Arc<AtomicU64>,
-    hardware_decode: Arc<AtomicBool>,
 }
 
 pub(crate) enum IdleChunkResult {
@@ -97,10 +99,11 @@ struct SourceIdentity {
     length: u64,
     modified: SystemTime,
     size: ProxySize,
+    video: VideoPreferences,
 }
 
 impl SourceIdentity {
-    fn read(source: &Path, size: ProxySize) -> Result<Self, String> {
+    fn read(source: &Path, size: ProxySize, video: VideoPreferences) -> Result<Self, String> {
         let path = source
             .canonicalize()
             .map_err(|error| format!("无法定位代理源文件：{error}"))?;
@@ -115,6 +118,7 @@ impl SourceIdentity {
                 .modified()
                 .map_err(|error| format!("无法读取源文件修改时间：{error}"))?,
             size,
+            video,
         })
     }
 
@@ -134,19 +138,19 @@ impl SourceIdentity {
 
 impl ProxyCache {
     pub fn new(root: PathBuf) -> Self {
+        Self::with_video_preferences(root, VideoPreferences::default())
+    }
+
+    pub fn with_video_preferences(root: PathBuf, video: VideoPreferences) -> Self {
         Self {
             root,
+            video,
             revision: Arc::new(AtomicU64::new(0)),
-            hardware_decode: Arc::new(AtomicBool::new(true)),
         }
     }
 
-    pub fn set_hardware_decode(&self, enabled: bool) {
-        self.hardware_decode.store(enabled, Ordering::Relaxed);
-    }
-
-    pub fn hardware_decode(&self) -> bool {
-        cfg!(target_os = "macos") && self.hardware_decode.load(Ordering::Relaxed)
+    pub fn video_preferences(&self) -> VideoPreferences {
+        self.video
     }
 
     /// A cheap change signal; inspect ranges on a worker when this changes.
@@ -161,7 +165,7 @@ impl ProxyCache {
         source: &Path,
         size: ProxySize,
     ) -> Result<Vec<(f64, f64)>, String> {
-        let identity = SourceIdentity::read(source, size)?;
+        let identity = SourceIdentity::read(source, size, self.video)?;
         let directory = self.root.join(identity.key());
         let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
@@ -187,7 +191,7 @@ impl ProxyCache {
                 intervals.push((start, start + frames as f64 / PROXY_FPS));
             }
         }
-        if SourceIdentity::read(source, size)? != identity {
+        if SourceIdentity::read(source, size, self.video)? != identity {
             return Err("读取缓存范围时源文件发生变化".into());
         }
         intervals.sort_by(|left, right| left.0.total_cmp(&right.0));
@@ -250,7 +254,7 @@ impl ProxyCache {
         {
             return Err("代理尺寸必须是正偶数且不超过 8192".into());
         }
-        let identity = SourceIdentity::read(source, size)?;
+        let identity = SourceIdentity::read(source, size, self.video)?;
         fs::create_dir_all(&self.root).map_err(|error| format!("无法创建代理缓存：{error}"))?;
         let root = self
             .root
@@ -270,7 +274,7 @@ impl ProxyCache {
                 Err(_) => return Err("代理缓存锁已失效".into()),
             }
         };
-        if SourceIdentity::read(source, size)? != identity {
+        if SourceIdentity::read(source, size, self.video)? != identity {
             return Err("源文件在等待代理期间发生变化，请重试".into());
         }
         let lease = lease_for(&path)?;
@@ -305,12 +309,12 @@ impl ProxyCache {
             &temporary.path,
             index,
             size,
-            self.hardware_decode(),
             cancelled,
             process,
+            self.video,
         )?;
         check_cancelled(cancelled)?;
-        if SourceIdentity::read(source, size)? != identity {
+        if SourceIdentity::read(source, size, self.video)? != identity {
             return Err("源文件在代理生成期间发生变化，请重试".into());
         }
         if idle && frames > 0 {
@@ -562,20 +566,20 @@ fn encode_chunk(
     destination: &Path,
     index: u64,
     size: ProxySize,
-    hardware_decode: bool,
     cancelled: &AtomicBool,
     process: &Mutex<Option<Child>>,
+    video: VideoPreferences,
 ) -> Result<u64, String> {
-    let executable = std::env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+    let executable = crate::media_tools::executable("ffmpeg");
     encode_chunk_with_executable(
         source,
         destination,
         index,
         size,
-        hardware_decode,
         cancelled,
         process,
         &executable,
+        video,
     )
 }
 
@@ -584,20 +588,20 @@ fn encode_chunk_with_executable(
     destination: &Path,
     index: u64,
     size: ProxySize,
-    hardware_decode: bool,
     cancelled: &AtomicBool,
     process: &Mutex<Option<Child>>,
     executable: &std::ffi::OsStr,
+    video: VideoPreferences,
 ) -> Result<u64, String> {
     encode_chunk_with_limits(
         source,
         destination,
         index,
         size,
-        hardware_decode,
         cancelled,
         process,
         executable,
+        video,
         Limits::encode,
         |hardware| Permit::acquire(cancelled, hardware),
     )
@@ -608,48 +612,57 @@ fn encode_chunk_with_limits(
     destination: &Path,
     index: u64,
     size: ProxySize,
-    hardware_decode: bool,
     cancelled: &AtomicBool,
     process: &Mutex<Option<Child>>,
     executable: &std::ffi::OsStr,
+    video: VideoPreferences,
     limits: impl Fn(bool) -> Limits,
     acquire: impl Fn(bool) -> Result<Option<Permit>, String>,
 ) -> Result<u64, String> {
-    for encoder in proxy_encoder::candidates(executable, cancelled, process)? {
-        for decode_with_hardware in [true, false]
-            .into_iter()
-            .filter(|enabled| !enabled || hardware_decode)
-        {
-            let Some(permit) = acquire(encoder.is_hardware())? else {
-                break;
+    let mut hardware_busy = false;
+    for encoder in proxy_encoder::candidates_for_mode(executable, cancelled, process, video.encode)?
+    {
+        for &decoder in VideoDecoder::candidates(video.decode) {
+            check_cancelled(cancelled)?;
+            let hardware = encoder.is_hardware() || decoder.is_hardware();
+            if hardware && hardware_busy {
+                continue;
+            }
+            let Some(permit) = acquire(hardware)? else {
+                hardware_busy = true;
+                continue;
             };
             if encoder.is_hardware() && proxy_encoder::has_failed(executable, encoder) {
-                break;
+                continue;
             }
             match encode_chunk_using(
                 source,
                 destination,
                 index,
                 size,
-                decode_with_hardware,
                 cancelled,
                 process,
                 executable,
                 encoder,
+                decoder,
                 permit,
-                limits(encoder.is_hardware()),
+                limits(hardware),
             ) {
                 Ok(frames) => return Ok(frames),
                 Err(error) => {
-                    // A decoding failure should first retry with software
-                    // decoding and the same encoder. Cancellation never retries.
+                    // Cancellation is never a hardware failure and must not start
+                    // another process. Each encoder owns a distinct staging path,
+                    // including an old attempt awaiting deferred reaping.
                     check_cancelled(cancelled)?;
-                    if !decode_with_hardware {
-                        if encoder == ProxyEncoder::Software {
-                            return Err(error);
-                        }
-                        proxy_encoder::mark_failed(executable, encoder);
+                    // Retry with software decoding before blaming the encoder.
+                    // A codec/profile unsupported by D3D11VA is source-specific.
+                    if decoder.is_hardware() {
+                        continue;
                     }
+                    if encoder == ProxyEncoder::Software {
+                        return Err(error);
+                    }
+                    proxy_encoder::mark_failed(executable, encoder);
                 }
             }
         }
@@ -662,11 +675,11 @@ fn encode_chunk_using(
     destination: &Path,
     index: u64,
     size: ProxySize,
-    hardware_decode: bool,
     cancelled: &AtomicBool,
     process: &Mutex<Option<Child>>,
     executable: &std::ffi::OsStr,
     encoder: ProxyEncoder,
+    decoder: VideoDecoder,
     permit: Permit,
     limits: Limits,
 ) -> Result<u64, String> {
@@ -676,9 +689,7 @@ fn encode_chunk_using(
     );
     let files = Files::new(destination)?;
     let mut command = Command::new(executable);
-    if cfg!(target_os = "macos") && hardware_decode {
-        command.args(["-hwaccel", "videotoolbox"]);
-    }
+    decoder.append_args(&mut command);
     command
         .args([
             "-hide_banner",
@@ -721,7 +732,9 @@ fn encode_chunk_using(
         ])
         .arg(&files.output);
     let completed = proxy_process::run(command, files, permit, cancelled, process, limits, || {
-        proxy_encoder::mark_failed(executable, encoder)
+        if !decoder.is_hardware() {
+            proxy_encoder::mark_failed(executable, encoder)
+        }
     })?;
     check_cancelled(cancelled)?;
     let result = (|| {
@@ -756,7 +769,7 @@ fn encode_chunk_using(
         Ok(frames)
     })();
     // Completed retains the hardware permit through validation/quarantine.
-    if result.is_err() && !cancelled.load(Ordering::Acquire) {
+    if result.is_err() && !decoder.is_hardware() && !cancelled.load(Ordering::Acquire) {
         proxy_encoder::mark_failed(executable, encoder);
     }
     result
@@ -824,7 +837,52 @@ mod tests {
     }
 
     fn ffmpeg() -> std::ffi::OsString {
-        std::env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into())
+        crate::media_tools::executable("ffmpeg")
+    }
+
+    #[test]
+    fn independent_video_modes_have_distinct_reusable_validated_chunks() {
+        use crate::preferences::AccelerationMode::{Hardware, Software};
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let source_before = fs::read(fixture.source()).unwrap();
+        let mut paths = std::collections::HashSet::new();
+        for decode in [Software, Hardware] {
+            for encode in [Software, Hardware] {
+                let cache = ProxyCache::with_video_preferences(
+                    fixture.0.join("cache"),
+                    VideoPreferences { decode, encode },
+                );
+                let cancel = AtomicBool::new(false);
+                let process = Mutex::new(None);
+                let first = cache
+                    .ensure_chunk(&fixture.source(), 0, size(), &cancel, &process)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(first.frame_count, CHUNK_FRAMES);
+                assert!(paths.insert(first.path.clone()));
+                assert_eq!(
+                    cache
+                        .ensure_chunk(&fixture.source(), 0, size(), &cancel, &process)
+                        .unwrap()
+                        .unwrap()
+                        .path,
+                    first.path
+                );
+                assert_eq!(
+                    cache.completed_ranges(&fixture.source(), size()).unwrap(),
+                    vec![(0.0, 2.0)]
+                );
+                assert!(process.lock().unwrap().is_none());
+                let pixel = first_pixel(&first.path);
+                assert!(
+                    pixel[0] > 200 && pixel[1] < 30 && pixel[2] < 30,
+                    "{pixel:?}"
+                );
+            }
+        }
+        assert_eq!(fs::read(fixture.source()).unwrap(), source_before);
     }
 
     fn size() -> ProxySize {
@@ -897,10 +955,13 @@ mod tests {
                 &output,
                 index,
                 size(),
-                false,
                 &cancel,
                 &process,
                 executable.as_os_str(),
+                VideoPreferences {
+                    decode: crate::preferences::AccelerationMode::Software,
+                    ..VideoPreferences::default()
+                },
                 Limits::encode,
                 |hardware| admission(&cancel, hardware),
             )
@@ -935,10 +996,13 @@ mod tests {
                 &destination,
                 0,
                 size(),
-                false,
                 &job_cancelled,
                 &job_process,
                 executable.as_os_str(),
+                VideoPreferences {
+                    decode: crate::preferences::AccelerationMode::Software,
+                    ..VideoPreferences::default()
+                },
                 Limits::encode,
                 |hardware| admission(&job_cancelled, hardware),
             )
@@ -1001,10 +1065,13 @@ mod tests {
                     &destination,
                     index,
                     size(),
-                    false,
                     &cancelled,
                     &Mutex::new(None),
                     executable.as_os_str(),
+                    VideoPreferences {
+                        decode: crate::preferences::AccelerationMode::Software,
+                        ..VideoPreferences::default()
+                    },
                     |hardware| {
                         if hardware {
                             Limits {
@@ -1078,10 +1145,13 @@ mod tests {
                             &destination,
                             0,
                             size(),
-                            false,
                             &cancel,
                             &Mutex::new(None),
                             executable.as_os_str(),
+                            VideoPreferences {
+                                decode: crate::preferences::AccelerationMode::Software,
+                                ..VideoPreferences::default()
+                            },
                             Limits::encode,
                             |hardware| admission(&cancel, hardware)
                         )

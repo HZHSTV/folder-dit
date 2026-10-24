@@ -30,6 +30,8 @@ impl Controller {
         let scope = self.selected_proxy_source().zip(self.proxy_cache.clone());
         let Some((source, cache)) = scope.filter(|(source, _)| {
             !self.model.scanning
+                && !self.model.media_tools_checking
+                && self.model.media_tools_error.is_none()
                 && !self.model.show_proxy_location
                 && self.model.config_error.is_none()
                 && self.preview_change_at.is_none()
@@ -113,27 +115,19 @@ impl Controller {
             Err(error) => self.model.message = format!("闲时代理设置保存失败：{error}"),
         }
     }
-    pub(crate) fn set_hardware_decode_enabled(&mut self, enabled: bool) {
-        let Some(root) = &self.model.project_root else {
-            return;
+    pub(crate) fn set_hardware_decode_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        let mut video = self.model.preferences.video;
+        video.decode = if enabled {
+            folder::preferences::AccelerationMode::Hardware
+        } else {
+            folder::preferences::AccelerationMode::Software
         };
-        let mut config = self.model.preferences.clone();
-        config.proxy.hardware_decode = enabled;
-        match config.save(root) {
-            Ok(()) => {
-                self.stop_playback();
-                self.stop_idle_proxy();
-                if let Some(cache) = &self.proxy_cache {
-                    cache.set_hardware_decode(enabled);
-                }
-                self.model.preferences = config;
-                self.model.loaded_preview_seconds = None;
-            }
-            Err(error) => self.model.message = format!("硬件解码设置保存失败：{error}"),
-        }
+        self.set_video_acceleration(video)
     }
     pub(crate) fn update_idle_proxy(&mut self, context: &Repaint) {
         if !self.model.preferences.proxy.idle_render
+            || self.model.media_tools_checking
+            || self.model.media_tools_error.is_some()
             || self.model.scanning
             || self.model.show_proxy_location
             || self.model.config_error.is_some()
