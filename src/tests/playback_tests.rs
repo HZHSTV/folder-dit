@@ -222,6 +222,31 @@ impl Drop for Fixture {
     }
 }
 
+#[test]
+fn video_thumbnail_pixels_match_reported_dimensions() {
+    for filter in [
+        "testsrc2=duration=0.1:size=160x90:rate=24",
+        "testsrc2=duration=0.1:size=90x160:rate=24",
+    ] {
+        let Some(fixture) = Fixture::with_source_filter(filter) else {
+            return;
+        };
+        let thumbnail = load_thumbnail(
+            &fixture.source,
+            folder::MediaType::Video,
+            AccelerationMode::Software,
+        )
+        .unwrap();
+        assert_eq!(thumbnail.size, folder::video_decode::THUMBNAIL_SIZE);
+        assert_eq!(
+            thumbnail.rgba.len(),
+            thumbnail.size[0] * thumbnail.size[1] * 4
+        );
+        assert!(thumbnail.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255));
+        assert!(thumbnail.rgba.chunks_exact(4).any(|pixel| pixel[0] > 0));
+    }
+}
+
 struct PlaybackRun {
     control: Arc<PlaybackControl>,
     receiver: Receiver<PlaybackEvent>,

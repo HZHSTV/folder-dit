@@ -3,6 +3,7 @@
 use super::playback::{CachedDecoder, PlaybackControl, finish_process, seek_frame};
 use folder::preferences::AccelerationMode;
 use folder::proxy::{PROXY_FPS, ProxyCache, ProxySize};
+use folder::video_decode::THUMBNAIL_SIZE;
 use std::sync::atomic::Ordering;
 
 /// Unmultiplied RGBA pixels. The view owns conversion into GUI images/textures.
@@ -17,13 +18,12 @@ pub(crate) fn load_thumbnail(
     media_type: folder::MediaType,
     decode: AccelerationMode,
 ) -> Result<DecodedImage, String> {
-    const WIDTH: usize = 112;
-    const HEIGHT: usize = 63;
+    let [width, height] = THUMBNAIL_SIZE;
     match media_type {
         folder::MediaType::Image => {
             let image = image::open(path)
                 .map_err(|error| format!("图片无法读取：{error}"))?
-                .thumbnail(WIDTH as u32, HEIGHT as u32)
+                .thumbnail(width as u32, height as u32)
                 .to_rgba8();
             Ok(DecodedImage {
                 size: [image.width() as usize, image.height() as usize],
@@ -33,7 +33,7 @@ pub(crate) fn load_thumbnail(
         folder::MediaType::Video => {
             let rgb = folder::video_decode::thumbnail(path, decode)?;
             Ok(DecodedImage {
-                size: [WIDTH, HEIGHT],
+                size: THUMBNAIL_SIZE,
                 rgba: rgb
                     .chunks_exact(3)
                     .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], u8::MAX])

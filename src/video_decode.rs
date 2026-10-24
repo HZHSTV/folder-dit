@@ -8,6 +8,10 @@ use std::process::Command;
 use std::sync::{Mutex, atomic::AtomicBool};
 use std::time::Duration;
 
+/// Shared output dimensions for thumbnail decoding and image presentation.
+pub const THUMBNAIL_SIZE: [usize; 2] = [112, 63];
+const THUMBNAIL_RGB_BYTES: usize = THUMBNAIL_SIZE[0] * THUMBNAIL_SIZE[1] * 3;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VideoDecoder {
     D3d11va,
@@ -96,6 +100,10 @@ impl<'a> FrameReader<'a> {
 
 /// One bounded thumbnail request, with GPU admission shared with encoders.
 pub fn thumbnail(path: &Path, mode: AccelerationMode) -> Result<Vec<u8>, String> {
+    let [width, height] = THUMBNAIL_SIZE;
+    let filter = format!(
+        "scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
+    );
     let cancel = AtomicBool::new(false);
     let process = Mutex::new(None);
     let mut last_error = "无法读取视频缩略图".to_string();
@@ -117,7 +125,7 @@ pub fn thumbnail(path: &Path, mode: AccelerationMode) -> Result<Vec<u8>, String>
                 "-frames:v",
                 "1",
                 "-vf",
-                "scale=112:63:force_original_aspect_ratio=decrease,pad=112:63:(ow-iw)/2:(oh-ih)/2",
+                &filter,
                 "-threads",
                 "2",
                 "-f",
@@ -135,13 +143,13 @@ pub fn thumbnail(path: &Path, mode: AccelerationMode) -> Result<Vec<u8>, String>
             Limits {
                 wall: Duration::from_secs(if decoder.is_hardware() { 5 } else { 30 }),
                 stalled: None,
-                stdout_bytes: 112 * 63 * 3,
+                stdout_bytes: THUMBNAIL_RGB_BYTES,
             },
             || {},
         );
         match result {
             Ok(completed)
-                if completed.status.success() && completed.stdout.len() == 112 * 63 * 3 =>
+                if completed.status.success() && completed.stdout.len() == THUMBNAIL_RGB_BYTES =>
             {
                 return Ok(completed.stdout.clone());
             }
