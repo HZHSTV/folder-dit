@@ -1290,7 +1290,7 @@ dependencies = [
  "chrono",
  "ctrlc",
  "eframe",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "httparse",
  "image",
  "libc",
