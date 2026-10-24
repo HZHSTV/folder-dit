@@ -258,6 +258,192 @@ struct Running<'a> {
     permit: Option<Permit>,
 }
 
+impl<'a> Running<'a> {
+    fn spawn(
+        mut command: Command,
+        files: Files,
+        permit: Permit,
+        cancelled: &AtomicBool,
+        slot: &'a Mutex<Option<Child>>,
+    ) -> Result<Self, String> {
+        command
+            .stdin(Stdio::null())
+            .stdout(
+                File::options()
+                    .write(true)
+                    .open(&files.stdout)
+                    .map_err(|e| e.to_string())?,
+            )
+            .stderr(
+                File::options()
+                    .write(true)
+                    .open(&files.stderr)
+                    .map_err(|e| e.to_string())?,
+            );
+        if slot.lock().map_err(|_| "代理进程锁已失效")?.is_some() {
+            return Err("代理进程仍在运行".into());
+        }
+        check_cancelled(cancelled)?;
+        let child = command
+            .spawn()
+            .map_err(|error| format!("无法启动媒体进程：{error}"))?;
+        let id = child.id();
+        let mut current = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if current.is_some() {
+            drop(current);
+            retire_or_reap(child, files, permit);
+            return Err("代理进程仍在运行".into());
+        }
+        *current = Some(child);
+        Ok(Self {
+            slot,
+            id: Some(id),
+            files: Some(files),
+            permit: Some(permit),
+        })
+    }
+
+    fn poll(&mut self) -> Result<Option<ExitStatus>, String> {
+        let id = self.id.ok_or("代理进程已退出")?;
+        let mut current = self.slot.lock().map_err(|_| "代理进程锁已失效")?;
+        let child = current
+            .as_mut()
+            .filter(|child| child.id() == id)
+            .ok_or("代理进程已被移除")?;
+        let status = child
+            .try_wait()
+            .map_err(|error| format!("无法等待媒体进程：{error}"))?;
+        if status.is_some() {
+            current.take();
+            self.id = None;
+        }
+        Ok(status)
+    }
+}
+
+/// Tail a bounded raw-video file instead of blocking on a child-owned pipe.
+/// A stalled driver or inherited descriptor must not strand playback/cleanup.
+pub(crate) struct FrameOutput<'a> {
+    // Close our read handle before Running removes or retires the files.
+    reader: File,
+    running: Running<'a>,
+    cancelled: &'a AtomicBool,
+    status: Option<ExitStatus>,
+    max_bytes: u64,
+    consumed: u64,
+}
+
+impl<'a> FrameOutput<'a> {
+    pub(crate) fn spawn(
+        command: Command,
+        files: Files,
+        permit: Permit,
+        cancelled: &'a AtomicBool,
+        slot: &'a Mutex<Option<Child>>,
+        max_bytes: u64,
+    ) -> Result<Self, String> {
+        let reader = File::open(&files.stdout).map_err(|e| e.to_string())?;
+        let running = Running::spawn(command, files, permit, cancelled, slot)?;
+        Ok(Self {
+            reader,
+            running,
+            cancelled,
+            status: None,
+            max_bytes,
+            consumed: 0,
+        })
+    }
+
+    fn poll(&mut self) -> Result<(), String> {
+        check_cancelled(self.cancelled)?;
+        if self.status.is_none() {
+            self.status = self.running.poll()?;
+        }
+        let files = self.running.files.as_ref().unwrap();
+        let output_bytes = self.reader.metadata().map_err(|e| e.to_string())?.len();
+        if output_bytes > self.max_bytes {
+            return Err("代理解码输出超过限制".into());
+        }
+        if fs::metadata(&files.stderr)
+            .map_err(|e| e.to_string())?
+            .len()
+            > 64 * 1024
+        {
+            return Err("代理解码日志超过限制".into());
+        }
+        if let Some(status) = self.status {
+            if !status.success() {
+                let stderr = read_bounded(&files.stderr, 64 * 1024)?;
+                return Err(format!(
+                    "代理解码失败：{status} {}",
+                    String::from_utf8_lossy(&stderr).trim()
+                ));
+            }
+            if output_bytes != self.max_bytes {
+                return Err("代理解码提前结束，视频帧不完整".into());
+            }
+            // The complete raw chunk is validated and the child has exited.
+            // Paused playback may retain frames without reserving a GPU/slot.
+            self.running.permit.take();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_frame(
+        &mut self,
+        buffer: &mut [u8],
+        timeout: Duration,
+    ) -> Result<(), String> {
+        let end = self
+            .consumed
+            .checked_add(buffer.len() as u64)
+            .ok_or("代理帧大小无效")?;
+        if end > self.max_bytes {
+            return Err("代理帧超出视频分块范围".into());
+        }
+        let started = Instant::now();
+        let mut filled = 0;
+        while filled < buffer.len() {
+            self.poll()?;
+            let count = self
+                .reader
+                .read(&mut buffer[filled..])
+                .map_err(|e| e.to_string())?;
+            filled += count;
+            if filled == buffer.len() {
+                self.consumed = end;
+                return Ok(());
+            }
+            if count == 0 && self.status.is_some() {
+                return Err("代理解码提前结束，视频帧不完整".into());
+            }
+            // A partial frame does not reset the deadline. Paused playback is
+            // outside this method and does not consume the next frame's budget.
+            if started.elapsed() >= timeout {
+                return Err("代理帧解码超时".into());
+            }
+            if count == 0 {
+                thread::sleep(POLL);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(&mut self, timeout: Duration) -> Result<(), String> {
+        let started = Instant::now();
+        loop {
+            self.poll()?;
+            if self.status.is_some() {
+                return Ok(());
+            }
+            if started.elapsed() >= timeout {
+                return Err("代理解码进程退出超时".into());
+            }
+            thread::sleep(POLL);
+        }
+    }
+}
+
 impl Drop for Running<'_> {
     fn drop(&mut self) {
         let child = self.id.and_then(|id| {
@@ -595,6 +781,131 @@ mod tests {
                 stalled: stalled.map(Duration::from_millis),
                 stdout_bytes: 1024,
             }
+        }
+
+        #[test]
+        fn frame_read_and_decoder_exit_have_bounded_deadlines() {
+            for (script, complete_frame) in [
+                ("printf ab; exec sleep 30", false),
+                ("printf abcd; exec sleep 30", true),
+            ] {
+                let fixture = Fixture::new();
+                let cancel = AtomicBool::new(false);
+                let slot = Mutex::new(None);
+                let started = Instant::now();
+                let mut output =
+                    FrameOutput::spawn(shell(script), fixture.files(), permit(), &cancel, &slot, 4)
+                        .unwrap();
+                let read = output.read_frame(&mut [0; 4], Duration::from_millis(150));
+                let error = if complete_frame {
+                    read.unwrap();
+                    output.finish(Duration::from_millis(150)).unwrap_err()
+                } else {
+                    read.unwrap_err()
+                };
+                assert!(error.contains("超时"), "{error}");
+                drop(output);
+                assert!(started.elapsed() < Duration::from_secs(2));
+                assert!(slot.lock().unwrap().is_none());
+                assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
+            }
+        }
+
+        #[test]
+        fn stalled_frame_read_observes_cancellation_without_pipe_eof() {
+            let fixture = Fixture::new();
+            let cancel = AtomicBool::new(false);
+            let slot = Mutex::new(None);
+            thread::scope(|scope| {
+                let worker = scope.spawn(|| {
+                    let mut output = FrameOutput::spawn(
+                        shell("exec sleep 30"),
+                        fixture.files(),
+                        permit(),
+                        &cancel,
+                        &slot,
+                        4,
+                    )
+                    .unwrap();
+                    output.read_frame(&mut [0; 4], Duration::from_secs(30))
+                });
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while slot.lock().unwrap().is_none() {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(POLL);
+                }
+                let started = Instant::now();
+                cancel.store(true, Ordering::Release);
+                assert!(worker.join().unwrap().unwrap_err().contains("取消"));
+                assert!(started.elapsed() < Duration::from_secs(1));
+            });
+            assert!(slot.lock().unwrap().is_none());
+            assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
+        }
+
+        #[test]
+        fn frame_output_preserves_partial_reads_and_does_not_time_out_while_paused() {
+            let fixture = Fixture::new();
+            let cancel = AtomicBool::new(false);
+            let slot = Mutex::new(None);
+            let mut output = FrameOutput::spawn(
+                shell("printf ab; sleep 0.05; printf cdefgh"),
+                fixture.files(),
+                permit(),
+                &cancel,
+                &slot,
+                8,
+            )
+            .unwrap();
+            let mut frame = [0; 4];
+            output
+                .read_frame(&mut frame, Duration::from_secs(2))
+                .unwrap();
+            assert_eq!(&frame, b"abcd");
+            thread::sleep(Duration::from_millis(100));
+            output
+                .read_frame(&mut frame, Duration::from_millis(50))
+                .unwrap();
+            assert_eq!(&frame, b"efgh");
+            output.finish(Duration::from_secs(1)).unwrap();
+        }
+
+        #[test]
+        fn frame_output_rejects_truncation_and_oversized_output() {
+            for (script, expected) in [("printf ab", "不完整"), ("printf abcdefgh", "超过限制")]
+            {
+                let fixture = Fixture::new();
+                let cancel = AtomicBool::new(false);
+                let slot = Mutex::new(None);
+                let mut output =
+                    FrameOutput::spawn(shell(script), fixture.files(), permit(), &cancel, &slot, 4)
+                        .unwrap();
+                let result = output
+                    .read_frame(&mut [0; 4], Duration::from_secs(2))
+                    .and_then(|_| output.finish(Duration::from_secs(2)));
+                assert!(result.unwrap_err().contains(expected));
+            }
+        }
+
+        #[test]
+        fn inherited_frame_output_handle_does_not_delay_decoder_exit() {
+            let fixture = Fixture::new();
+            let cancel = AtomicBool::new(false);
+            let slot = Mutex::new(None);
+            let pid_file = fixture.0.join("descendant-pid");
+            let mut command = shell("sleep 30 & echo $! > \"$DESCENDANT_PID\"; printf abcd");
+            command.env("DESCENDANT_PID", &pid_file);
+            let mut output =
+                FrameOutput::spawn(command, fixture.files(), permit(), &cancel, &slot, 4).unwrap();
+            let result = output
+                .read_frame(&mut [0; 4], Duration::from_secs(2))
+                .and_then(|_| output.finish(Duration::from_secs(1)));
+            drop(output);
+            if let Ok(pid) = fs::read_to_string(&pid_file) {
+                let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
+            }
+            result.expect("decoder waited for an inherited output handle to close");
+            assert!(slot.lock().unwrap().is_none());
         }
 
         #[test]

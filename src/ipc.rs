@@ -101,6 +101,9 @@ fn run_session(
     let mut session = Session::default();
     session.controller.load_appearance(appearance_path);
     let repaint = Repaint::new(|_| {});
+    session
+        .controller
+        .check_media_tools(None, false, &repaint)?;
     let mut last_state =
         serde_json::to_vec(&serde_json::json!({"event": "state", "state": session.snapshot()}))
             .map_err(|error| error.to_string())?;

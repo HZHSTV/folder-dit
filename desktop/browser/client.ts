@@ -101,6 +101,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
       return result;
     },
     chooseProject: () => action('chooseProject'),
+    chooseMediaTools: () => action('chooseMediaTools'),
     chooseProxyLocation: (useProject) => action('chooseProxyLocation', useProject),
     importDatabase: () => action('importDatabase'),
     exportDatabase: () => action('exportDatabase'),

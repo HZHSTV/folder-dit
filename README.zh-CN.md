@@ -56,7 +56,7 @@ SQLite 通过 `libsqlite3-sys` 的 `bundled` 功能链接，无需单独安装 S
 
 [Desktop CI](.github/workflows/desktop.yml) 在推送、拉取请求及手动触发时运行。它先使用 Node.js 22 安装锁定的前端依赖、检查 TypeScript、构建浏览器资源并测试前端桥接层，再编译 Rust。它配置为在原生 macOS 15 ARM64 和 Windows Server 2025 x86_64 runner 上使用 Rust 1.91.0，在 macOS 检查格式，并在两个平台运行锁定依赖的测试、可选原生 GUI 编译检查（`cargo check --locked --features native-gui`）及 release 构建。跨平台验证应以实际工作流结果为准。浏览器资源嵌入 release 可执行文件，不分发 Node.js。打包前，冒烟测试从临时目录启动各平台的 release 可执行文件，检查内嵌资源下载、认证、请求限制及退出清理。每个任务都安装并检查 `ffmpeg`、`ffprobe` 和 `ffplay`；缺少媒体工具时任务失败。
 
-GitHub Actions 运行成功后，可从产物中下载已签名的 macOS 包 `folder-dit-macos-arm64-signed-notarized`、未签名的 macOS 包 `folder-dit-macos-arm64`，或 Windows 包 `folder-dit-windows-x86_64`。ZIP 包包含 macOS `.app` 或 Windows `.exe` 及运行说明，产物还附有独立的 SHA-256 校验文件。FFmpeg 仍需单独安装。PR、其他分支或标签的构建，以及保持默认 `sign_macos=false` 的手动运行，均生成未签名测试包；这些 macOS 应用未经公证。
+GitHub Actions 运行成功后，可从产物中下载已签名的 macOS 包 `folder-dit-macos-arm64-signed-notarized`、未签名的 macOS 包 `folder-dit-macos-arm64`，或 Windows 包 `folder-dit-windows-x86_64`。ZIP 包包含 macOS `.app` 或 Windows `.exe` 及运行说明，产物还附有独立的 SHA-256 校验文件。FFmpeg 仍需单独安装。打包和产物上传仅在 `main` 上执行。以 `develop` 为目标的 PR 仍执行测试和 release 编译，但不签名或上传安装包；可检出 PR 分支并运行 `npm run build` 生成本地测试构建。在 `main` 上以 `sign_macos=false` 手动运行时生成未签名包。
 
 每次推送到 `main` 后，macOS 构建通过检查即使用 [desktop.yml](.github/workflows/desktop.yml) 签名步骤列出的六个仓库 Secrets，自动完成 Developer ID 签名、Apple 公证和打包。所有者也可从 `main` 手动运行 **Desktop builds** 并设置 `sign_macos=true`，执行同样的流程。公证使用 `APPLE_ID`、`APPLE_TEAM_ID` 和 `APPLE_APP_SPECIFIC_PASSWORD`；启用双重认证后，在 [Apple Account → Sign-In and Security → App-Specific Passwords](https://support.apple.com/en-us/102654) 生成专用密码。必须使用 App 专用密码，不能填入日常登录 Apple 账户的密码。不需要 `.p8`、API Key ID 或 Issuer ID，但仍需仓库 Secrets 和 Actions 权限。签名要求引用准确为 `refs/heads/main`，且事件为 `push`，或为启用 `sign_macos=true` 的 `workflow_dispatch`；其他事件及引用不签名。签名运行成功后，`folder-dit-macos-arm64-signed-notarized` 产物包含 `folder-dit-macos-arm64-signed-notarized.zip` 及校验文件。Windows 仍不签名。所有路径均不会发布 GitHub release 或部署应用。确认签名和公证成功前，应检查实际签名工作流的运行结果，并验证下载后的应用。
 
@@ -84,13 +84,13 @@ GitHub Actions 运行成功后，可从产物中下载已签名的 macOS 包 `fo
 
 ### 视频预览代理
 
-播放使用可复用的 H.264 `.ts` 代理分段，每段最长两秒，帧率为 24 fps。预览优先尝试可用的 H.264 硬件编码器（macOS 使用 VideoToolbox，Windows 尝试 NVENC、QSV 或 AMF），硬件繁忙、编码失败或进度停滞时自动回退到软件编码。编码设有超时限制，并始终支持取消。硬件编码目标为 500 kbps，软件回退使用 CRF 32；两者均设置 500 kbps 的 VBV 最大码率和 1 Mb 缓冲，以减小代理文件。短分段及容器开销可能使实际测得的平均码率高于该值。选中视频后立即在后台准备当前位置的分段，即使关闭自动播放也会提前准备。点击播放会复用正在进行的准备工作，不会重新开始编码。当前分段就绪后，会从播放头开始持续缓冲所选视频的剩余部分，暂停时也会继续，无需等到播放接近下一段时才开始。未缓存的位置仍可能需要等待 FFmpeg 处理，但准备工作会在点击播放之前开始，后续访问则复用已完成的分段。
+播放使用可复用的 H.264 `.ts` 代理分段，每段最长两秒，帧率为 24 fps。选择硬件编码时，预览优先尝试可用的 H.264 硬件编码器（macOS 使用 VideoToolbox，Windows 尝试 NVENC、QSV 或 AMF），硬件繁忙、编码失败或进度停滞时自动回退到软件编码。编码设有超时限制，并始终支持取消。硬件编码目标为 500 kbps，软件回退使用 CRF 32；两者均设置 500 kbps 的 VBV 最大码率和 1 Mb 缓冲，以减小代理文件。短分段及容器开销可能使实际测得的平均码率高于该值。选中视频后立即在后台准备当前位置的分段，即使关闭自动播放也会提前准备。点击播放会复用正在进行的准备工作，不会重新开始编码。当前分段就绪后，会从播放头开始持续缓冲所选视频的剩余部分，暂停时也会继续，无需等到播放接近下一段时才开始。未缓存的位置仍可能需要等待 FFmpeg 处理，但准备工作会在点击播放之前开始，后续访问则复用已完成的分段。
 
 跳转后从新位置重新安排后台准备；切换素材或更改预览分辨率会取消已经不需要的任务。当前播放和预览请求优先于所选视频的后台准备。代理只包含视频，音频由 `ffplay` 从原文件播放。代理分辨率随预览尺寸调整。源路径、文件大小、修改时间或代理分辨率发生变化时，不会复用与之不匹配的缓存分段。
 
 **闲时准备代理** 默认开启，并按项目保存为 `proxy.idle_render`。应用保持打开时，当前桌面会话中连续 60 秒没有键盘或指针输入后，会在所选视频完成缓冲后，逐个为项目中的其他视频准备代理。用户输入或前台预览/播放工作会及时取消当前后台分段；已完成分段会保留，之后再次空闲时继续。缓存达到 512 MiB 预算后，其他视频的闲时准备会暂停，避免反复删除和重建素材库代理。此开关仅控制其他视频的闲时准备；所选视频始终自动向后缓冲。空闲判断依据输入空闲时间，不测量 CPU 负载或电源状态。
 
-**硬件解码** 默认开启，并按项目保存为 `proxy.hardware_decode`。在 macOS 上，FFmpeg 使用 VideoToolbox 解码源视频以生成代理，以及解码已缓存的代理供预览和播放；适用于 Apple Silicon 和支持该功能的 Intel Mac。不支持的编码格式可能回退到软件解码；代理解码失败时应用也会尝试软件解码。此开关在 Windows 上不起作用，不改变代理缓存的格式。
+**视频处理** 中可分别为 **视频解码** 和 **视频编码** 选择 **软件** 或 **硬件优先**，按项目保存为 `video.decode` 和 `video.encode`。Windows 使用 D3D11VA 解码，并依次尝试 NVENC、QSV、AMF 编码；macOS 使用 VideoToolbox。硬件不可用、不支持源格式或繁忙时回退到软件。解码用于视频缩略图、源视频代理生成、静态预览、播放及范围导出；编码用于代理和范围导出。缓存播放和静态预览的硬件单帧读取超过五秒时会改用软件重试；软件单帧读取和解码进程退出等待也有时间限制。暂停时间不计入单帧超时。Windows 默认软件解码，macOS 默认硬件优先解码；两者默认硬件优先编码。切换方式会取消旧预览/缓冲任务并在原位置重新准备，暂停状态保持不变；不同设置使用独立缓存标识。导出期间需先完成或取消导出再切换。旧版 `proxy.hardware_decode` 仍可读取，显式 `video` 设置优先。
 
 时间轴下方的蓝色线条表示已完成的代理范围，**已代理** 显示其总时长和百分比。只计入当前预览分辨率下的完整分段，不计入尚未完成、缺失或已被清理的分段。
 
@@ -102,7 +102,7 @@ GitHub Actions 运行成功后，可从产物中下载已签名的 macOS 包 `fo
 
 暂停时，可用 **左/右方向键** 每次后退/前进一帧 24 fps 预览（`1/24` 秒），微调播放位置后再标记边界。这是按预览时间步进，并非按源视频原生帧索引定位。长按方向键会连续步进，时间线获得焦点时也有效；到达视频开头或结尾时停止越界。播放中、编辑文本或打开对话框时，方向键不会触发跳转。
 
-点击 **导出选中范围…** 或 **分割视频**，在另存为对话框中选择新的 MP4 目标文件。FFmpeg 从原始素材导出所选范围，视频采用 H.264、CRF 18，存在音频时使用 AAC。原视频保持不变，已有目标文件不会被覆盖。导出在后台进行，可通过状态栏取消。
+点击 **导出选中范围…** 或 **分割视频**，在另存为对话框中选择新的 MP4 目标文件。FFmpeg 从原始素材导出所选范围，视频采用 H.264，存在音频时使用 AAC。软件编码使用 CRF 18；硬件导出使用各编码器的画质参数（NVENC CQ 18、QSV global quality 18、AMF QP 18、VideoToolbox quality 70），画质和文件大小不与 CRF 18 等同。原视频保持不变，已有目标文件不会被覆盖。导出在后台进行，可通过状态栏取消。
 
 ### 显示名称
 
@@ -200,15 +200,16 @@ SQLite 还可能生成 WAL 和共享内存辅助文件。最近项目索引保�
   "version": 1,
   "autoplay": true,
   "file_view": "tree",
+  "video": { "decode": "software", "encode": "hardware" },
   "proxy": {
     "directory": ".dit-folder/proxies",
     "idle_render": true,
-    "hardware_decode": true
+    "hardware_decode": false
   }
 }
 ```
 
-`autoplay` 和 `proxy.hardware_decode` 默认开启。可选的 `file_view` 接受 `"tree"` 或 `"list"`，省略时默认为 `"tree"`。代理相对路径从项目根目录解析，而不是从 `.dit-folder` 解析；绝对路径可将代理放到其他位置。选择项目内存储时使用 `<project>/.dit-folder/proxies`，选择自定义文件夹时使用 `<chosen-folder>/.folder-dit-proxies`。更改自动播放、素材视图、闲时准备、硬件解码或代理位置后，设置会保存到此 JSON 文件。只有项目未保存代理位置时，才会显示位置选择提示。
+`autoplay` 默认开启。`video.decode` 和 `video.encode` 接受 `"software"` 或 `"hardware"`，默认值见上文。可选的 `file_view` 接受 `"tree"` 或 `"list"`，省略时默认为 `"tree"`。代理相对路径从项目根目录解析，而不是从 `.dit-folder` 解析；绝对路径可将代理放到其他位置。选择项目内存储时使用 `<project>/.dit-folder/proxies`，选择自定义文件夹时使用 `<chosen-folder>/.folder-dit-proxies`。更改自动播放、素材视图、闲时准备、视频处理方式或代理位置后，设置会保存到此 JSON 文件。只有项目未保存代理位置时，才会显示位置选择提示。
 
 扫描器会跳过 `.dit-folder`、旧版 `dit-config.json`、`.folder-dit-proxies` 目录及配置中的缓存位置，因此生成的元数据和代理分段不会被当作源素材列出。代理可以重新生成，数据库、配置和备份则不属于可随意清理的缓存。配置文件在保存或迁移项目设置时创建，编译程序本身不会创建项目配置。
 
@@ -260,7 +261,13 @@ erDiagram
 
 ### 媒体可执行文件
 
-媒体工具默认通过 `PATH` 查找。必要时可分别使用以下环境变量指定可执行文件：
+启动时检查 `ffmpeg`、`ffprobe` 和 `ffplay`。若工具不可用，**FFmpeg 工具** 对话框提示选择 `ffmpeg` 可执行文件（同目录需有另两个工具），或下载安装脚本。验证成功的位置全局保存在 `~/.folder/media-tools.json`，格式为 `{"version":1,"directory":"绝对路径"}`；不会写入媒体项目。查找顺序为下方环境变量覆盖、已保存目录、`PATH`。无效的已有配置会报错并保留。
+
+Windows 可运行 `powershell -ExecutionPolicy Bypass -File scripts/install-ffmpeg.ps1`。脚本先复用现有工具，再依次尝试已安装的 winget、Scoop、Chocolatey，最后通过 curl（无 curl 时使用 PowerShell）下载 FFmpeg 官网所链接的 Gyan 构建并校验 SHA-256。便携安装位于 `%LOCALAPPDATA%/FolderDIT/ffmpeg`，不修改系统 PATH；`-DirectDownload` 跳过包管理器，`-InstallRoot` 和 `-ConfigPath` 可用于隔离测试。
+
+macOS 可运行 `bash scripts/install-ffmpeg.sh`。脚本先复用现有工具，优先使用已有 Homebrew，再尝试 MacPorts（可能要求管理员密码）；Intel Mac 可通过 curl 下载 FFmpeg 官网所链接的 Evermeet 构建（需要 Python 3）。其下载源没有原生 ARM 完整工具包，Apple Silicon 应使用包管理器或手动选择已有安装。安装后点击 **重新检测**；只有用户主动运行脚本才会安装，应用不会自动执行安装器。浏览器内的脚本下载来自本地内嵌资源。
+
+隔离测试可将 `FOLDER_MEDIA_TOOLS_CONFIG` 设为临时配置文件的绝对路径。环境变量覆盖仍优先，可分别指定工具：
 
 | 环境变量 | 默认可执行文件 | 用途 |
 | --- | --- | --- |

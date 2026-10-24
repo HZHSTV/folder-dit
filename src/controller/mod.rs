@@ -1,6 +1,7 @@
 //! Application orchestration. No egui widgets, textures, or native file dialogs.
 mod actions;
 mod appearance;
+mod media_tools;
 mod navigation;
 mod preview;
 mod project;
@@ -31,6 +32,7 @@ use std::time::{Duration, Instant};
 pub(crate) struct Controller {
     pub(crate) model: AppModel,
     pub(crate) export_job: Option<VideoExportJob>,
+    pub(crate) tools_job: Option<VideoExportJob>,
     pub(crate) playback: Option<PlaybackState>,
     pub(crate) preview_control: Option<Arc<PlaybackControl>>,
     pub(crate) proxy_cache: Option<Arc<ProxyCache>>,
@@ -58,6 +60,7 @@ impl Default for Controller {
         Self {
             model: AppModel::default(),
             export_job: None,
+            tools_job: None,
             playback: None,
             preview_control: None,
             proxy_cache: None,
@@ -99,6 +102,7 @@ pub(crate) struct SelectedProxyScope {
 }
 
 pub(crate) enum WorkerResult {
+    MediaTools(bool, Result<(), String>),
     Scan(
         u64,
         PathBuf,
@@ -129,6 +133,10 @@ pub(crate) struct VideoExportJob {
 
 impl Drop for Controller {
     fn drop(&mut self) {
+        if let Some(job) = self.tools_job.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+            let _ = job.worker.join();
+        }
         self.stop_idle_proxy();
         self.stop_playback();
         if let Some(job) = self.export_job.take() {

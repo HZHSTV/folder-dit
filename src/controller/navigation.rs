@@ -16,9 +16,9 @@ impl Controller {
         }
         let sender = self.worker_sender.clone();
         let repaint = repaint.clone();
-        let hardware_decode = self.model.preferences.proxy.hardware_decode;
+        let decode = self.model.preferences.video.decode;
         thread::spawn(move || {
-            let result = load_thumbnail(&path, media_type, hardware_decode);
+            let result = load_thumbnail(&path, media_type, decode);
             let _ = sender.send(WorkerResult::Thumbnail(path, result));
             repaint.request_repaint();
         });

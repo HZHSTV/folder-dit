@@ -234,6 +234,7 @@ fn ipc_settings_reject_invalid_authoritative_config_without_overwrite() {
     assert!(session.controller.model.config_error.is_some());
     for command in [
         json!({"type": "autoplay", "enabled": true}),
+        json!({"type": "video_acceleration", "decode": "hardware", "encode": "software"}),
         json!({"type": "idle_render", "enabled": false}),
         json!({"type": "hardware_decode", "enabled": false}),
         json!({"type": "file_view", "value": "list"}),
@@ -258,12 +259,72 @@ fn ipc_settings_persist_only_in_temporary_project() {
         json!({"type": "hardware_decode", "enabled": false}),
     )
     .unwrap();
+    assert!(
+        !ProjectConfig::load(&fixture.0)
+            .unwrap()
+            .proxy
+            .hardware_decode
+    );
     execute(&mut session, json!({"type": "file_view", "value": "list"})).unwrap();
+    execute(
+        &mut session,
+        json!({"type": "video_acceleration", "decode": "hardware", "encode": "software"}),
+    )
+    .unwrap();
     let settings = ProjectConfig::load(&fixture.0).unwrap();
     assert!(!settings.autoplay);
     assert!(!settings.proxy.idle_render);
-    assert!(!settings.proxy.hardware_decode);
+    assert!(settings.proxy.hardware_decode);
     assert_eq!(settings.file_view, FileView::List);
+    assert_eq!(
+        settings.video.decode,
+        folder::preferences::AccelerationMode::Hardware
+    );
+    assert_eq!(
+        settings.video.encode,
+        folder::preferences::AccelerationMode::Software
+    );
+    assert_eq!(
+        session.snapshot()["preferences"]["video"],
+        json!({"decode":"hardware", "encode":"software"})
+    );
+}
+
+#[test]
+fn video_mode_changes_cancel_old_workers_and_preserve_selection_and_range() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    session.controller.set_proxy_location(fixture.0.clone());
+    let cache = session.controller.proxy_cache.clone().unwrap();
+    let control = Arc::new(PlaybackControl::default());
+    session.controller.preview_control = Some(Arc::clone(&control));
+    session.controller.model.preview_seconds = 2.0;
+    session.controller.model.split_in = Some(1.0);
+    session.controller.model.split_out = Some(3.0);
+    session.controller.model.is_playing = true;
+    let generation = session.controller.preview_generation;
+    execute(
+        &mut session,
+        json!({"type":"video_acceleration", "decode":"hardware", "encode":"software"}),
+    )
+    .unwrap();
+    assert!(control.stop.load(Ordering::Relaxed));
+    assert!(session.controller.preview_generation > generation);
+    assert!(session.controller.model.autoplay_pending);
+    assert_eq!(session.controller.model.selected, Some(0));
+    assert_eq!(session.controller.model.preview_seconds, 2.0);
+    assert_eq!(session.controller.model.split_in, Some(1.0));
+    assert_eq!(session.controller.model.split_out, Some(3.0));
+    assert!(!Arc::ptr_eq(
+        &cache,
+        session.controller.proxy_cache.as_ref().unwrap()
+    ));
+    for invalid in [
+        json!({"type":"video_acceleration", "decode":"auto", "encode":"hardware"}),
+        json!({"type":"video_acceleration", "decode":"software", "encode":"h264_nvenc"}),
+    ] {
+        assert!(serde_json::from_value::<Command>(invalid).is_err());
+    }
 }
 #[test]
 fn ipc_labels_are_durable_and_leave_source_unchanged() {

@@ -7,6 +7,9 @@ impl FolderApp {
             .timeline_slider_id
             .is_some_and(|id| context.memory(|memory| memory.has_focus(id)));
         if self.view.text_input_focused
+            || self.view.tools_open
+            || (self.controller.model.media_tools_error.is_some() && !self.view.tools_dismissed)
+            || egui::Popup::is_any_open(context)
             || self.controller.model.show_rules
             || self.controller.model.show_proxy_location
             || self.controller.model.show_organize_plan

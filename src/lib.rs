@@ -11,6 +11,7 @@ pub mod appearance;
 pub mod file_ops;
 pub mod idle_proxy;
 pub mod media_identity;
+pub mod media_tools;
 pub mod media_tree;
 pub mod preferences;
 pub mod project_storage;
@@ -19,6 +20,7 @@ pub mod proxy_encoder;
 mod proxy_process;
 pub mod system_idle;
 pub mod tagging;
+pub mod video_decode;
 pub mod video_export;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,7 +218,7 @@ impl std::fmt::Display for ProbeError {
 }
 
 pub fn probe_media(path: &Path) -> Result<MediaMetadata, ProbeError> {
-    let executable = env::var_os("FOLDER_FFPROBE").unwrap_or_else(|| "ffprobe".into());
+    let executable = crate::media_tools::executable("ffprobe");
     let output = Command::new(&executable)
         .args([
             "-v",

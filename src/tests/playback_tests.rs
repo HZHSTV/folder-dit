@@ -222,6 +222,31 @@ impl Drop for Fixture {
     }
 }
 
+#[test]
+fn video_thumbnail_pixels_match_reported_dimensions() {
+    for filter in [
+        "testsrc2=duration=0.1:size=160x90:rate=24",
+        "testsrc2=duration=0.1:size=90x160:rate=24",
+    ] {
+        let Some(fixture) = Fixture::with_source_filter(filter) else {
+            return;
+        };
+        let thumbnail = load_thumbnail(
+            &fixture.source,
+            folder::MediaType::Video,
+            AccelerationMode::Software,
+        )
+        .unwrap();
+        assert_eq!(thumbnail.size, folder::video_decode::THUMBNAIL_SIZE);
+        assert_eq!(
+            thumbnail.rgba.len(),
+            thumbnail.size[0] * thumbnail.size[1] * 4
+        );
+        assert!(thumbnail.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255));
+        assert!(thumbnail.rgba.chunks_exact(4).any(|pixel| pixel[0] > 0));
+    }
+}
+
 struct PlaybackRun {
     control: Arc<PlaybackControl>,
     receiver: Receiver<PlaybackEvent>,
@@ -296,6 +321,30 @@ fn app_playback_frame(app: &FolderApp) -> PlaybackFrame {
             Err(error) => panic!("playback did not produce a frame: {error}"),
         }
     }
+}
+
+#[test]
+fn hardware_decode_playback_preserves_seek_and_cleans_up() {
+    use folder::preferences::{AccelerationMode, VideoPreferences};
+    let Some(mut fixture) = Fixture::new() else {
+        return;
+    };
+    fixture.cache = Arc::new(ProxyCache::with_video_preferences(
+        fixture.directory.join("hardware-cache"),
+        VideoPreferences {
+            decode: AccelerationMode::Hardware,
+            encode: AccelerationMode::Software,
+        },
+    ));
+    let source_before = std::fs::read(&fixture.source).unwrap();
+    let mut playback = fixture.playback(2.5);
+    let first = playback.frame();
+    let second = playback.frame();
+    assert!((first.seconds - 2.5).abs() < 1e-8);
+    assert!((second.seconds - first.seconds - 1.0 / PROXY_FPS).abs() < 1e-8);
+    assert_ne!(first.rgba, second.rgba);
+    playback.stop_and_check();
+    assert_eq!(std::fs::read(&fixture.source).unwrap(), source_before);
 }
 
 #[test]
@@ -667,8 +716,7 @@ fn pause_resume_keeps_decoder_and_paces_frames() {
         .lock()
         .unwrap()
         .as_ref()
-        .unwrap()
-        .id();
+        .map(std::process::Child::id);
     playback.control.pause();
     thread::sleep(Duration::from_millis(50));
     while let Ok(event) = playback.receiver.try_recv() {
@@ -692,17 +740,16 @@ fn pause_resume_keeps_decoder_and_paces_frames() {
         start.elapsed() >= Duration::from_millis(80),
         "frames burst after resume instead of following the playback clock"
     );
-    assert_eq!(
-        playback
-            .control
-            .process
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .id(),
-        process_id
-    );
+    let resumed_process = playback
+        .control
+        .process
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(std::process::Child::id);
+    // A bounded chunk can finish decoding into its temporary frame file while
+    // playback is paused. Reuse those frames; a still-running child stays the same.
+    assert!(resumed_process.is_none() || resumed_process == process_id);
     playback.stop_and_check();
 }
 
