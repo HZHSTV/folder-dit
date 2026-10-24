@@ -89,7 +89,11 @@ fn fingerprint_item(item: &MediaItem) -> Result<MediaFingerprint, String> {
     Ok(MediaFingerprint {
         size_bytes: before.len(),
         hashed_bytes,
-        first_chunk_sha256: format!("{:x}", hasher.finalize()),
+        first_chunk_sha256: hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
     })
 }
 
