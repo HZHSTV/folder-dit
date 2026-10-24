@@ -354,6 +354,7 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "prepare_organization"
             | "execute_organization"
             | "close_organization"
+            | "copy_verification"
             | "appearance"
             | "select"
             | "navigate"

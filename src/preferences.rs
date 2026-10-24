@@ -14,6 +14,7 @@ pub struct ProjectConfig {
     pub version: u32,
     pub autoplay: bool,
     pub file_view: FileView,
+    pub copy_verify_hash: bool,
     pub video: VideoPreferences,
     pub proxy: ProxyPreferences,
 }
@@ -24,6 +25,7 @@ impl Default for ProjectConfig {
             version: 1,
             autoplay: true,
             file_view: FileView::default(),
+            copy_verify_hash: true,
             video: VideoPreferences::default(),
             proxy: ProxyPreferences::default(),
         }
@@ -396,6 +398,7 @@ mod tests {
         let fixture = Fixture::new();
         let config = ProjectConfig::load(&fixture.0).unwrap();
         assert!(config.autoplay);
+        assert!(config.copy_verify_hash);
         assert!(config.proxy.idle_render);
         assert_eq!(config.proxy.hardware_decode, cfg!(target_os = "macos"));
         assert_eq!(config.version, 1);
@@ -412,6 +415,7 @@ mod tests {
         let fixture = Fixture::new();
         let mut config = ProjectConfig {
             autoplay: false,
+            copy_verify_hash: false,
             file_view: FileView::List,
             proxy: ProxyPreferences {
                 directory: Some(PathBuf::from(".folder-dit-proxies")),
@@ -426,6 +430,7 @@ mod tests {
         let serialized: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(fixture.path()).unwrap()).unwrap();
         assert_eq!(serialized["file_view"], "list");
+        assert_eq!(serialized["copy_verify_hash"], false);
         assert_eq!(serialized["proxy"]["idle_render"], false);
         assert_eq!(serialized["proxy"]["hardware_decode"], false);
         assert_eq!(

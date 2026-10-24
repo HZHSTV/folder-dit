@@ -2,6 +2,22 @@ use super::*;
 use std::path::Path;
 
 impl Controller {
+    pub(crate) fn set_copy_verification(&mut self, enabled: bool) -> Result<(), String> {
+        let root = self
+            .model
+            .project_root
+            .as_ref()
+            .ok_or("请先选择项目文件夹")?;
+        if self.model.config_error.is_some() {
+            return Err("项目配置不可用，请先修复配置".into());
+        }
+        let mut config = self.model.preferences.clone();
+        config.copy_verify_hash = enabled;
+        config.save(root)?;
+        self.model.preferences = config;
+        Ok(())
+    }
+
     pub(crate) fn set_video_acceleration(
         &mut self,
         video: folder::preferences::VideoPreferences,

@@ -240,6 +240,9 @@ impl Controller {
         let mut moved = 0_usize;
         let mut failed = 0_usize;
         let mut first_error = None;
+        let copy_options = folder::file_ops::CopyOptions {
+            verify_hash: self.model.preferences.copy_verify_hash,
+        };
         for operation in reviewed_plan {
             let old_relative = operation
                 .source
@@ -293,9 +296,10 @@ impl Controller {
                 failed += 1;
                 continue;
             }
-            if let Err(error) = folder::file_ops::move_file_without_overwrite(
+            if let Err(error) = folder::file_ops::move_file_without_overwrite_with_options(
                 &operation.source,
                 &operation.destination,
+                copy_options,
             ) {
                 let _ = TagStore::update_directory_operation(
                     &database,
@@ -310,9 +314,10 @@ impl Controller {
             let mut next = self.model.tags.clone();
             next.relocate_media_record(&old_relative, new_relative);
             if !self.commit_tags(next) {
-                match folder::file_ops::move_file_without_overwrite(
+                match folder::file_ops::move_file_without_overwrite_with_options(
                     &operation.destination,
                     &operation.source,
+                    copy_options,
                 ) {
                     Ok(()) => {
                         first_error.get_or_insert_with(|| {

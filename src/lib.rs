@@ -413,11 +413,16 @@ impl MediaScanner {
             let temporary_export = entry.file_name().to_str().is_some_and(|name| {
                 name.starts_with(".folder-dit-export-") && name.ends_with(".tmp.mp4")
             });
+            let temporary_copy = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(".folder-fastcopy-"));
             // Reserved application artifacts must never become source media.
             if entry.file_name() == ".dit-folder"
                 || entry.file_name() == ".folder-dit-proxies"
                 || entry.file_name() == "dit-config.json"
                 || temporary_export
+                || temporary_copy
             {
                 continue;
             }
@@ -549,7 +554,12 @@ mod tests {
         let root = temporary_directory();
         fs::write(root.join("source.jpg"), b"image").unwrap();
         fs::write(root.join(".folder-dit-export-fixture.tmp.mp4"), b"partial").unwrap();
-        for directory in [".folder-dit-proxies", ".dit-folder", "custom cache"] {
+        for directory in [
+            ".folder-dit-proxies",
+            ".dit-folder",
+            ".folder-fastcopy-interrupted",
+            "custom cache",
+        ] {
             fs::create_dir(root.join(directory)).unwrap();
             fs::write(root.join(directory).join("proxy.mp4"), b"proxy").unwrap();
         }

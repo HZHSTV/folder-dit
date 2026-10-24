@@ -2,6 +2,23 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(windows)]
+mod fastcopy;
+mod verification;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyOptions {
+    /// Hash all copied content and read it back before a move may remove its
+    /// source. Disabling this does not disable size or no-overwrite checks.
+    pub verify_hash: bool,
+}
+
+impl Default for CopyOptions {
+    fn default() -> Self {
+        Self { verify_hash: true }
+    }
+}
+
 /// Converts an offset-bearing FFprobe creation time to the system local date.
 pub fn media_date_from_capture_time(value: &str) -> Option<String> {
     Some(
@@ -85,56 +102,121 @@ pub fn is_valid_manual_date(value: &str) -> bool {
 }
 
 pub fn move_file_without_overwrite(source: &Path, destination: &Path) -> std::io::Result<()> {
+    move_file_without_overwrite_with_options(source, destination, CopyOptions::default())
+}
+
+pub fn move_file_without_overwrite_with_options(
+    source: &Path,
+    destination: &Path,
+    options: CopyOptions,
+) -> std::io::Result<()> {
     if let Err(link_error) = fs::hard_link(source, destination) {
         if link_error.kind() == std::io::ErrorKind::AlreadyExists {
             return Err(link_error);
         }
-        let mut destination_created = false;
-        let copy_result = (|| {
-            use std::io::{Read, Write};
-
-            let source_metadata = fs::metadata(source)?;
-            let mut input = fs::File::open(source)?;
-            let mut output = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(destination)?;
-            destination_created = true;
-            let mut buffer = [0_u8; 1024 * 1024];
-            loop {
-                let count = input.read(&mut buffer)?;
-                if count == 0 {
-                    break;
-                }
-                output.write_all(&buffer[..count])?;
-            }
-            output.set_permissions(source_metadata.permissions())?;
-            let mut times = std::fs::FileTimes::new();
-            if let Ok(modified) = source_metadata.modified() {
-                times = times.set_modified(modified);
-            }
-            if let Ok(accessed) = source_metadata.accessed() {
-                times = times.set_accessed(accessed);
-            }
-            output.set_times(times)?;
-            output.sync_all()?;
-            if output.metadata()?.len() != source_metadata.len() {
-                return Err(std::io::Error::other("复制后的文件大小与原文件不一致"));
-            }
-            Ok::<(), std::io::Error>(())
-        })();
-        if let Err(error) = copy_result {
-            if destination_created {
-                let _ = fs::remove_file(destination);
-            }
-            return Err(error);
-        }
+        copy_file_without_overwrite_with_options(source, destination, options)?;
     }
     if let Err(error) = fs::remove_file(source) {
         let _ = fs::remove_file(destination);
         return Err(error);
     }
     Ok(())
+}
+
+/// Copy file data without replacing a destination or removing the source.
+/// Windows uses an installed FastCopy when available; other systems and
+/// machines without FastCopy retain the built-in copy implementation.
+/// Full-content hash verification is enabled by default.
+pub fn copy_file_without_overwrite(source: &Path, destination: &Path) -> std::io::Result<()> {
+    copy_file_without_overwrite_with_options(source, destination, CopyOptions::default())
+}
+
+pub fn copy_file_without_overwrite_with_options(
+    source: &Path,
+    destination: &Path,
+    options: CopyOptions,
+) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if let Some(executable) = fastcopy::detect() {
+        return fastcopy::copy(source, destination, &executable, options);
+    }
+    copy_file_native(source, destination, options)
+}
+
+fn copy_file_native(
+    source: &Path,
+    destination: &Path,
+    options: CopyOptions,
+) -> std::io::Result<()> {
+    copy_file_native_with_verifier(source, destination, options, verification::verify)
+}
+
+fn copy_file_native_with_verifier(
+    source: &Path,
+    destination: &Path,
+    options: CopyOptions,
+    verify: impl FnOnce(&Path, &[u8; 32], u64) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+
+    let mut destination_created = false;
+    let result = (|| {
+        let mut source_options = fs::OpenOptions::new();
+        source_options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            source_options.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
+        }
+        let mut input = source_options.open(source)?;
+        let source_metadata = input.metadata()?;
+        if !source_metadata.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "只能复制文件",
+            ));
+        }
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)?;
+        destination_created = true;
+        let mut hash = options.verify_hash.then(Sha256::new);
+        let mut buffer = [0_u8; 1024 * 1024];
+        loop {
+            let count = input.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            output.write_all(&buffer[..count])?;
+            if let Some(hash) = hash.as_mut() {
+                hash.update(&buffer[..count]);
+            }
+        }
+        let mut times = fs::FileTimes::new();
+        if let Ok(modified) = source_metadata.modified() {
+            times = times.set_modified(modified);
+        }
+        if let Ok(accessed) = source_metadata.accessed() {
+            times = times.set_accessed(accessed);
+        }
+        output.set_times(times)?;
+        output.sync_all()?;
+        if output.metadata()?.len() != source_metadata.len() {
+            return Err(std::io::Error::other("复制后的文件大小与原文件不一致"));
+        }
+        drop(output);
+        if let Some(hash) = hash {
+            verify(destination, &hash.finalize().into(), source_metadata.len())?;
+        }
+        fs::set_permissions(destination, source_metadata.permissions())?;
+        Ok(())
+    })();
+    if result.is_err() && destination_created {
+        let _ = fs::remove_file(destination);
+    }
+    result
 }
 
 /// Publish a completed temporary file on the same filesystem without replacing
@@ -271,6 +353,133 @@ mod tests {
     use super::*;
     use chrono::{DateTime, FixedOffset, Local, Utc};
     use std::time::Duration;
+
+    pub(super) struct CopyFixture(pub(super) std::path::PathBuf);
+
+    impl CopyFixture {
+        pub(super) fn new() -> Self {
+            let mut random = [0; 16];
+            getrandom::fill(&mut random).unwrap();
+            let directory = std::env::temp_dir()
+                .join(format!("folder-copy-{:032x}", u128::from_le_bytes(random)));
+            fs::create_dir(&directory).unwrap();
+            Self(directory)
+        }
+    }
+
+    impl Drop for CopyFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn native_copy_preserves_data_and_time_without_removing_source() {
+        let fixture = CopyFixture::new();
+        let source = fixture.0.join("素材 original.mp4");
+        let destination = fixture.0.join("renamed.mp4");
+        let data = vec![91; 1024 * 1024 + 123];
+        fs::write(&source, &data).unwrap();
+        let modified = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        copy_file_native(&source, &destination, CopyOptions::default()).unwrap();
+        assert_eq!(fs::read(&source).unwrap(), data);
+        assert_eq!(fs::read(&destination).unwrap(), data);
+        assert_eq!(
+            fs::metadata(&destination).unwrap().modified().unwrap(),
+            modified
+        );
+        assert_eq!(
+            copy_file_native(&source, &destination, CopyOptions::default())
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&destination).unwrap(), data);
+    }
+
+    #[test]
+    fn moves_refuse_collisions_and_remove_source_only_on_success() {
+        let fixture = CopyFixture::new();
+        let source = fixture.0.join("original.mp4");
+        let destination = fixture.0.join("destination.mp4");
+        fs::write(&source, b"source").unwrap();
+        fs::write(&destination, b"existing").unwrap();
+        assert!(move_file_without_overwrite(&source, &destination).is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"source");
+        assert_eq!(fs::read(&destination).unwrap(), b"existing");
+        fs::remove_file(&destination).unwrap();
+        move_file_without_overwrite(&source, &destination).unwrap();
+        assert!(!source.exists());
+        assert_eq!(fs::read(&destination).unwrap(), b"source");
+    }
+
+    #[test]
+    fn verified_native_copy_covers_empty_and_partial_sectors() {
+        let fixture = CopyFixture::new();
+        for length in [0, 1, 4095, 4096, 4097, 1024 * 1024 + 123] {
+            let source = fixture.0.join(format!("source-{length}"));
+            let destination = fixture.0.join(format!("destination-{length}"));
+            let data = vec![37; length];
+            fs::write(&source, &data).unwrap();
+            copy_file_native(&source, &destination, CopyOptions::default()).unwrap();
+            assert_eq!(fs::read(destination).unwrap(), data);
+            assert_eq!(fs::read(source).unwrap(), data);
+        }
+    }
+
+    #[test]
+    fn native_hash_detects_same_size_corruption_and_cleans_only_its_output() {
+        use std::io::{Seek, SeekFrom, Write};
+        let fixture = CopyFixture::new();
+        let source = fixture.0.join("source");
+        let destination = fixture.0.join("destination");
+        let data = vec![37; 1024 * 1024 + 123];
+        fs::write(&source, &data).unwrap();
+        let result = copy_file_native_with_verifier(
+            &source,
+            &destination,
+            CopyOptions::default(),
+            |path, hash, length| {
+                let mut file = fs::OpenOptions::new().write(true).open(path)?;
+                file.seek(SeekFrom::Start(length - 1))?;
+                file.write_all(&[99])?;
+                file.sync_all()?;
+                drop(file);
+                verification::verify(path, hash, length)
+            },
+        );
+        assert!(result.unwrap_err().to_string().contains("哈希校验失败"));
+        assert_eq!(fs::read(&source).unwrap(), data);
+        assert!(!destination.exists());
+    }
+
+    #[test]
+    fn disabling_native_hash_skips_readback_but_still_refuses_overwrites() {
+        let fixture = CopyFixture::new();
+        let source = fixture.0.join("source");
+        let destination = fixture.0.join("destination");
+        fs::write(&source, b"preserved original").unwrap();
+        let options = CopyOptions { verify_hash: false };
+        copy_file_native_with_verifier(&source, &destination, options, |_, _, _| {
+            panic!("hash disabled")
+        })
+        .unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"preserved original");
+        fs::write(&source, b"different content").unwrap();
+        assert_eq!(
+            copy_file_native(&source, &destination, options)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&destination).unwrap(), b"preserved original");
+    }
 
     #[test]
     fn capture_time_converts_source_offsets_across_midnight() {
