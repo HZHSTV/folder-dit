@@ -89,7 +89,7 @@
 - 谨慎修改依赖，并同步更新 `Cargo.lock`。不要宣称尚未确认的最低支持 Rust 版本或跨平台验证结果。
 
 
-- `src/video_decode.rs` 统一 Windows D3D11VA/macOS VideoToolbox 输入选项及有超时限制的缩略图解码。`src/media_tools.rs` 依次解析可执行文件覆盖、全局保存目录和 PATH；启动检查和原生选择结果的验证在控制器工作线程中运行。保留无效的工具配置；测试使用 `FOLDER_MEDIA_TOOLS_CONFIG` 隔离 `~/.folder/media-tools.json`。安装脚本优先现有包管理器，再回退到发布者下载；脚本内嵌为本地资源，只有用户主动运行时才安装。
+- `src/video_decode.rs` 统一 Windows D3D11VA/macOS VideoToolbox 输入选项、有超时限制的缩略图解码及缓存帧读取。帧读取使用有大小限制的临时原始帧文件及共享进程池/硬件许可；不得恢复阻塞式管道读取或无限期等待解码器退出。单帧和退出等待期限为硬件五秒、软件 30 秒，暂停时间不计入。超时后回退到软件时保留已交付帧数；取消不得启动回退。延迟清理的子进程继续占有文件和许可。`src/media_tools.rs` 依次解析可执行文件覆盖、全局保存目录和 PATH；启动检查和原生选择结果的验证在控制器工作线程中运行。保留无效的工具配置；测试使用 `FOLDER_MEDIA_TOOLS_CONFIG` 隔离 `~/.folder/media-tools.json`。安装脚本优先现有包管理器，再回退到发布者下载；脚本内嵌为本地资源，只有用户主动运行时才安装。
 
 ## 当前实现边界
 

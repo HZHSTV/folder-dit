@@ -95,7 +95,7 @@ pub(crate) fn extract_video_frame(
     }
     let chunk = chunk.ok_or("此位置没有可预览的视频帧")?;
     let target = frame.min(chunk.frame_count.saturating_sub(1));
-    let mut decoder = CachedDecoder::new(&chunk, control, cache.video_preferences().decode)?;
+    let mut decoder = CachedDecoder::new(&chunk, control, cache.video_preferences().decode, size)?;
     let result = (|| {
         let mut rgba = vec![0; size.width * size.height * 4];
         for _ in 0..=target {

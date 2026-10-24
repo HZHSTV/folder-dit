@@ -691,8 +691,7 @@ fn pause_resume_keeps_decoder_and_paces_frames() {
         .lock()
         .unwrap()
         .as_ref()
-        .unwrap()
-        .id();
+        .map(std::process::Child::id);
     playback.control.pause();
     thread::sleep(Duration::from_millis(50));
     while let Ok(event) = playback.receiver.try_recv() {
@@ -716,17 +715,16 @@ fn pause_resume_keeps_decoder_and_paces_frames() {
         start.elapsed() >= Duration::from_millis(80),
         "frames burst after resume instead of following the playback clock"
     );
-    assert_eq!(
-        playback
-            .control
-            .process
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .id(),
-        process_id
-    );
+    let resumed_process = playback
+        .control
+        .process
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(std::process::Child::id);
+    // A bounded chunk can finish decoding into its temporary frame file while
+    // playback is paused. Reuse those frames; a still-running child stays the same.
+    assert!(resumed_process.is_none() || resumed_process == process_id);
     playback.stop_and_check();
 }
 

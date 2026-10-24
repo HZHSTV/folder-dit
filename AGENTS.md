@@ -89,7 +89,7 @@
 - Keep dependency changes deliberate and update `Cargo.lock` with them. Do not claim an MSRV or cross-platform validation that has not been established.
 
 
-- `src/video_decode.rs` centralizes Windows D3D11VA/macOS VideoToolbox input options and bounded thumbnails. `src/media_tools.rs` resolves executable overrides, saved global directory, and PATH; startup checks and native chooser validation stay on controller workers. Preserve invalid tool config. `FOLDER_MEDIA_TOOLS_CONFIG` isolates `~/.folder/media-tools.json` in tests. Keep installer scripts package-manager-first, with publisher downloads as fallback; bundle scripts as local assets and run installers only when the user explicitly runs them.
+- `src/video_decode.rs` centralizes Windows D3D11VA/macOS VideoToolbox input options, bounded thumbnails, and cached frame readers. Frame readers use bounded temporary raw files and the shared process pool/hardware permit; never restore blocking pipe reads or unbounded decoder waits. Frame/exit deadlines are five seconds for hardware and 30 for software; pause time is excluded. On timeout, preserve the delivered-frame count through software fallback; cancellation must not start fallback. Deferred children retain their files and permits. `src/media_tools.rs` resolves executable overrides, saved global directory, and PATH; startup checks and native chooser validation stay on controller workers. Preserve invalid tool config. `FOLDER_MEDIA_TOOLS_CONFIG` isolates `~/.folder/media-tools.json` in tests. Keep installer scripts package-manager-first, with publisher downloads as fallback; bundle scripts as local assets and run installers only when the user explicitly runs them.
 
 ## Current implementation boundaries
 

@@ -1,7 +1,8 @@
 //! Input-side FFmpeg options. Keep frames in system memory for the existing
 //! scale/pad filters and RGBA views; do not request GPU-only output surfaces.
 use crate::preferences::AccelerationMode;
-use crate::proxy_process::{self, Files, Limits, Permit};
+use crate::proxy::{CHUNK_FRAMES, ProxySize};
+use crate::proxy_process::{self, Files, FrameOutput, Limits, Permit};
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Mutex, atomic::AtomicBool};
@@ -12,6 +13,85 @@ pub enum VideoDecoder {
     D3d11va,
     VideoToolbox,
     Software,
+}
+
+/// Cancellable, bounded frame delivery with the same admission and deferred
+/// cleanup as encoders. No pipe reader or unbounded Child::wait is left behind.
+pub struct FrameReader<'a> {
+    output: FrameOutput<'a>,
+    frame_bytes: usize,
+    timeout: Duration,
+}
+
+impl<'a> FrameReader<'a> {
+    /// None means hardware contention; the caller can immediately use software.
+    pub fn open(
+        path: &Path,
+        size: ProxySize,
+        frames: u64,
+        decoder: VideoDecoder,
+        cancelled: &'a AtomicBool,
+        process: &'a Mutex<Option<std::process::Child>>,
+    ) -> Result<Option<Self>, String> {
+        let frame_bytes = size
+            .width
+            .checked_mul(size.height)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or("代理帧大小无效")?;
+        if frame_bytes == 0 || frames == 0 || frames > CHUNK_FRAMES {
+            return Err("代理视频分块无效".into());
+        }
+        let max_bytes = (frame_bytes as u64)
+            .checked_mul(frames)
+            .ok_or("代理分块大小无效")?;
+        let Some(permit) = Permit::acquire(cancelled, decoder.is_hardware())? else {
+            return Ok(None);
+        };
+        let mut command = Command::new(crate::media_tools::executable("ffmpeg"));
+        decoder.append_args(&mut command);
+        command
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-threads",
+                "2",
+                "-i",
+            ])
+            .arg(path)
+            .args([
+                "-map",
+                "0:v:0",
+                "-an",
+                "-sn",
+                "-dn",
+                "-fps_mode",
+                "passthrough",
+                "-threads",
+                "2",
+                "-frames:v",
+            ])
+            .arg(frames.to_string())
+            .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
+        let files = Files::new(&std::env::temp_dir().join("folder-frames"))?;
+        Ok(Some(Self {
+            output: FrameOutput::spawn(command, files, permit, cancelled, process, max_bytes)?,
+            frame_bytes,
+            timeout: Duration::from_secs(if decoder.is_hardware() { 5 } else { 30 }),
+        }))
+    }
+
+    pub fn read_frame(&mut self, rgba: &mut [u8]) -> Result<(), String> {
+        if rgba.len() != self.frame_bytes {
+            return Err("代理帧大小不匹配".into());
+        }
+        self.output.read_frame(rgba, self.timeout)
+    }
+
+    pub fn finish(&mut self) -> Result<(), String> {
+        self.output.finish(self.timeout)
+    }
 }
 
 /// One bounded thumbnail request, with GPU admission shared with encoders.
