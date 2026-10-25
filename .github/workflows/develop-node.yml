@@ -1,0 +1,49 @@
+name: Develop frontend checks
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - '.github/workflows/develop-node.yml'
+      - 'desktop/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'build.rs'
+      - 'src/browser.rs'
+      - 'src/browser/**'
+      - 'src/ipc.rs'
+      - 'src/ipc/**'
+      - 'src/model.rs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: develop-frontend-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: typecheck / build / test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install locked frontend dependencies
+        run: npm ci
+
+      - name: Typecheck and build browser assets
+        run: npm run build:ui
+
+      - name: Test frontend bridge
+        run: npm test

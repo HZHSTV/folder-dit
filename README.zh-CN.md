@@ -54,17 +54,19 @@ SQLite 通过 `libsqlite3-sys` 的 `bundled` 功能链接，无需单独安装 S
 
 ### 自动测试构建
 
-[Desktop CI](.github/workflows/desktop.yml) 在推送、拉取请求及手动触发时运行。它先使用 Node.js 22 安装锁定的前端依赖、检查 TypeScript、构建浏览器资源并测试前端桥接层，再编译 Rust。它配置为在原生 macOS 15 ARM64 和 Windows Server 2025 x86_64 runner 上使用 Rust 1.91.0，在 macOS 检查格式，并在两个平台运行锁定依赖的测试、可选原生 GUI 编译检查（`cargo check --locked --features native-gui`）及 release 构建。跨平台验证应以实际工作流结果为准。浏览器资源嵌入 release 可执行文件，不分发 Node.js。打包前，冒烟测试从临时目录启动各平台的 release 可执行文件，检查内嵌资源下载、认证、请求限制及退出清理。每个任务都安装并检查 `ffmpeg`、`ffprobe` 和 `ffplay`；缺少媒体工具时任务失败。
+[Desktop CI](.github/workflows/desktop.yml) 在推送到 `main`、来源不是本仓库 `develop` 分支的拉取请求及手动触发时运行。它先测试打包和签名保护逻辑，再使用 Node.js 22 安装锁定的前端依赖、检查 TypeScript、构建浏览器资源并测试前端桥接层，之后编译 Rust。在原生 macOS 15 ARM64 和 Windows Server 2025 x86_64 runner 上，Rust 1.91.0 运行锁定依赖的测试及 `cargo clippy --locked --all-targets --all-features -- -D warnings`。Rust 依赖及其编译产物按平台分别缓存。推送和拉取请求不构建 release 可执行文件。每个任务都安装并检查 `ffmpeg`、`ffprobe` 和 `ffplay`；缺少媒体工具时任务失败。跨平台验证应以实际工作流结果为准。从 `main` 手动触发时，还会用当前浏览器资源构建 release 可执行文件、运行内嵌宿主冒烟测试并打包可下载的构建。后续推送不会取消手动运行。Node.js 仅为构建工具，不随应用分发。
 
-GitHub Actions 运行成功后，可从产物中下载已签名的 macOS 包 `folder-dit-macos-arm64-signed-notarized`、未签名的 macOS 包 `folder-dit-macos-arm64`，或 Windows 包 `folder-dit-windows-x86_64`。ZIP 包包含 macOS `.app` 或 Windows `.exe` 及运行说明，产物还附有独立的 SHA-256 校验文件。FFmpeg 仍需单独安装。打包和产物上传仅在 `main` 上执行。以 `develop` 为目标的 PR 仍执行测试和 release 编译，但不签名或上传安装包；可检出 PR 分支并运行 `npm run build` 生成本地测试构建。在 `main` 上以 `sign_macos=false` 手动运行时生成未签名包。
+推送到 `develop` 时运行 [Develop Rust checks](.github/workflows/develop-rust.yml)：一个 Ubuntu 24.04 任务使用独立 Rust 缓存和经过验证的 FFmpeg 工具，执行锁定依赖的 Rust 测试及默认特性的 Clippy。不安装 Node.js，不构建浏览器资源、release 可执行文件或安装包，也不上传二进制。当前端、包文件、浏览器宿主或 IPC/模型桥接文件变化时，[Develop frontend checks](.github/workflows/develop-node.yml) 还会在单个 Ubuntu runner 上使用 npm 缓存执行 `npm ci`、`npm run build:ui` 和 `npm test`，不构建 Rust 可执行文件或可下载产物。来源为本仓库 `develop` 分支的拉取请求跳过 Desktop 构建任务，避免重复执行跨平台检查。
 
-每次推送到 `main` 后，macOS 构建通过检查即使用 [desktop.yml](.github/workflows/desktop.yml) 签名步骤列出的六个仓库 Secrets，自动完成 Developer ID 签名、Apple 公证和打包。所有者也可从 `main` 手动运行 **Desktop builds** 并设置 `sign_macos=true`，执行同样的流程。公证使用 `APPLE_ID`、`APPLE_TEAM_ID` 和 `APPLE_APP_SPECIFIC_PASSWORD`；启用双重认证后，在 [Apple Account → Sign-In and Security → App-Specific Passwords](https://support.apple.com/en-us/102654) 生成专用密码。必须使用 App 专用密码，不能填入日常登录 Apple 账户的密码。不需要 `.p8`、API Key ID 或 Issuer ID，但仍需仓库 Secrets 和 Actions 权限。签名要求引用准确为 `refs/heads/main`，且事件为 `push`，或为启用 `sign_macos=true` 的 `workflow_dispatch`；其他事件及引用不签名。签名运行成功后，`folder-dit-macos-arm64-signed-notarized` 产物包含 `folder-dit-macos-arm64-signed-notarized.zip` 及校验文件。Windows 仍不签名。所有路径均不会发布 GitHub release 或部署应用。确认签名和公证成功前，应检查实际签名工作流的运行结果，并验证下载后的应用。
+从 `main` 手动运行 **Desktop builds** 成功后，可从产物中下载已签名的 macOS 包 `folder-dit-macos-arm64-signed-notarized`、未签名的 macOS 包 `folder-dit-macos-arm64`，或 Windows 包 `folder-dit-windows-x86_64`。ZIP 包包含 macOS `.app` 或 Windows `.exe` 及运行说明，产物还附有独立的 SHA-256 校验文件。FFmpeg 仍需单独安装。保持默认 `sign_macos=false` 的手动运行生成未签名测试包；这些 macOS 应用未经公证。推送和拉取请求运行不生成安装包。
+
+所有者可从 `main` 手动运行 **Desktop builds** 并设置 `sign_macos=true`，使用 [desktop.yml](.github/workflows/desktop.yml) 签名步骤列出的六个仓库 Secrets 完成 Developer ID 签名、Apple 公证和打包。公证使用 `APPLE_ID`、`APPLE_TEAM_ID` 和 `APPLE_APP_SPECIFIC_PASSWORD`；启用双重认证后，在 [Apple Account → Sign-In and Security → App-Specific Passwords](https://support.apple.com/en-us/102654) 生成专用密码。必须使用 App 专用密码，不能填入日常登录 Apple 账户的密码。不需要 `.p8`、API Key ID 或 Issuer ID，但仍需仓库 Secrets 和 Actions 权限。签名要求引用准确为 `refs/heads/main`，且事件为启用 `sign_macos=true` 的 `workflow_dispatch`；其他事件及引用不签名。签名运行成功后，`folder-dit-macos-arm64-signed-notarized` 产物包含 `folder-dit-macos-arm64-signed-notarized.zip` 及校验文件。Windows 仍不签名。所有路径均不会发布 GitHub release 或部署应用。确认签名和公证成功前，应检查实际签名工作流的运行结果，并验证下载后的应用。
 
 ### 依赖维护
 
 [Dependabot](.github/dependabot.yml) 每周一按 America/New_York 时区的 09:00 检查 npm、Cargo（含传递依赖）及 GitHub Actions，并自动向默认分支提出依赖更新 PR。同一生态的次版本及补丁更新合并成组；主版本更新分别提出 PR。配置进入默认分支后生效。更新需要审核并通过 CI；未配置自动合并。
 
-[Dependency audit](.github/workflows/dependency-audit.yml) 在每个 PR、推送到 `main`、每日定时及手动运行时执行。它使用 `npm audit` 和固定版本的 `cargo-audit` 0.22.2 检查完整的 npm 与 Cargo 锁文件，包含开发依赖。已知漏洞会使对应任务失败；RustSec 提示性警告仍显示在结果中。工作流仅拥有仓库读取权限，只检查依赖元数据，不运行应用代码。Desktop CI 继续在 macOS 和 Windows 上构建并测试依赖更新 PR。
+[Dependency audit](.github/workflows/dependency-audit.yml) 在每个 PR、推送到 `main`、手动运行及每周五 UTC 00:00 定时时执行 `npm audit`。RustSec 任务只在该每周定时触发时运行，安装固定版本的预编译 `cargo-audit` 0.22.2 二进制文件，审计完整的 Cargo 锁文件。两项审计都包含开发依赖；Cargo 锁文件还包含可选 Rust 依赖。已知漏洞会使对应任务失败；RustSec 提示性警告仍显示在结果中。工作流仅拥有仓库读取权限，只检查依赖元数据，不运行应用代码。Desktop CI 继续在 macOS 和 Windows 上对依赖更新 PR 运行测试及 Clippy。
 
 ## 使用桌面应用
 
