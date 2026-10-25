@@ -229,9 +229,7 @@ fn copy_with_cancellable(
     }
     // FastCopy may have copied a read-only attribute. Clear it on our staging
     // file only, flush the data, then restore the source permissions and times.
-    let mut writable = copied.permissions();
-    writable.set_readonly(false);
-    fs::set_permissions(&staging.file, writable)?;
+    clear_readonly_attribute(&staging.file, copied.permissions())?;
     let output = OpenOptions::new().write(true).open(&staging.file)?;
     let mut times = fs::FileTimes::new();
     if let Ok(modified) = metadata.modified() {
@@ -474,15 +472,21 @@ impl Drop for Staging {
                 if let Ok(metadata) = fs::symlink_metadata(entry.path())
                     && metadata.is_file()
                 {
-                    let mut permissions = metadata.permissions();
-                    permissions.set_readonly(false);
-                    let _ = fs::set_permissions(entry.path(), permissions);
+                    let _ = clear_readonly_attribute(&entry.path(), metadata.permissions());
                     let _ = fs::remove_file(entry.path());
                 }
             }
         }
         let _ = fs::remove_dir(&self.directory);
     }
+}
+
+// This module is Windows-only: clearing the read-only attribute does not widen
+// Unix write permissions. Callers only pass owned staging or test fixture files.
+#[allow(clippy::permissions_set_readonly_false)]
+fn clear_readonly_attribute(path: &Path, mut permissions: fs::Permissions) -> io::Result<()> {
+    permissions.set_readonly(false);
+    fs::set_permissions(path, permissions)
 }
 
 fn wide(value: &OsStr) -> io::Result<Vec<u16>> {

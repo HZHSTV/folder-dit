@@ -287,7 +287,9 @@ fn probe_encoders(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::sync::mpsc;
+    #[cfg(unix)]
     use std::time::Instant;
 
     const LISTING: &[u8] = b"Encoders:\n V....D h264_videotoolbox hardware\n V....D h264_nvenc NVIDIA\n V..... h264_qsv Intel\n V....D h264_amf AMD\n V....D libx264 software\n A..... aac audio\n";

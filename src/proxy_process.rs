@@ -803,13 +803,13 @@ pub(crate) fn run(
     result
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn isolated_admission() -> impl Fn(&AtomicBool, bool) -> Result<Option<Permit>, String> {
     let admit = isolated_typed_admission(ADMISSION_TIMEOUT);
     move |cancelled, hardware| admit(cancelled, hardware).map_err(|error| error.to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn isolated_typed_admission(
     timeout: Duration,
 ) -> impl Fn(&AtomicBool, bool) -> Result<Option<Permit>, AdmissionError> {

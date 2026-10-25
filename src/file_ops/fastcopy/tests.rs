@@ -335,9 +335,7 @@ fn fastcopy_preserves_readonly_sources_and_cleans_failed_output() {
     assert!(!failed.exists());
     assert_no_staging(&fixture.0);
     for path in [&source, &destination] {
-        let mut permissions = fs::metadata(path).unwrap().permissions();
-        permissions.set_readonly(false);
-        fs::set_permissions(path, permissions).unwrap();
+        clear_readonly_attribute(path, fs::metadata(path).unwrap().permissions()).unwrap();
     }
 }
 
