@@ -15,6 +15,7 @@ type ThumbnailResult = Result<DecodedImage, ThumbnailError>;
 pub(super) struct ThumbnailWork {
     epoch: u64,
     queue: VecDeque<ThumbnailRequest>,
+    failed_retries: VecDeque<ThumbnailRequest>,
     active: Vec<ThumbnailJob>,
     sources: ThumbnailSources,
 }
@@ -200,6 +201,7 @@ impl Controller {
         }
 
         if !self.model.scanning && !self.organization_running() {
+            self.admit_failed_thumbnail_retries();
             while self.thumbnail_work.active.len() < MAX_ACTIVE {
                 let Some(index) = self
                     .thumbnail_work
@@ -235,6 +237,7 @@ impl Controller {
                 .thumbnail_work
                 .queue
                 .iter()
+                .chain(self.thumbnail_work.failed_retries.iter())
                 .map(|request| request.ready_at)
                 .min()
         {
@@ -245,6 +248,7 @@ impl Controller {
     pub(super) fn cancel_thumbnails(&mut self) {
         self.thumbnail_work.epoch = self.thumbnail_work.epoch.wrapping_add(1);
         self.thumbnail_work.queue.clear();
+        self.thumbnail_work.failed_retries.clear();
         self.pending_thumbnails.clear();
         for job in &self.thumbnail_work.active {
             job.cancel.store(true, Ordering::Release);
@@ -265,6 +269,15 @@ impl Controller {
             })
             .cloned()
             .collect();
+        let failed_retries: Vec<_> = self
+            .thumbnail_work
+            .failed_retries
+            .iter()
+            .filter(|request| {
+                self.thumbnail_scope_matches(request) && self.thumbnail_source_exists(request)
+            })
+            .cloned()
+            .collect();
         self.cancel_thumbnails();
         for mut request in requests {
             if self.pending_thumbnails.insert(request.path.clone()) {
@@ -274,6 +287,61 @@ impl Controller {
                 request.ready_at = Instant::now();
                 self.thumbnail_work.queue.push_back(request);
             }
+        }
+        for mut request in failed_retries {
+            request.decode = self.model.preferences.video.decode;
+            request.epoch = self.thumbnail_work.epoch;
+            self.thumbnail_work.failed_retries.push_back(request);
+        }
+    }
+
+    pub(super) fn restart_thumbnails_for_decode_change(&mut self) {
+        // Unadmitted retries remain in failed_thumbnails, so rebuild them once
+        // for this mode. The browser will not repeat its accepted requests.
+        self.thumbnail_work.failed_retries.clear();
+        self.restart_thumbnails();
+        self.thumbnail_work.failed_retries = self
+            .model
+            .items
+            .iter()
+            .filter(|item| {
+                item.media_type == folder::MediaType::Video
+                    && self.failed_thumbnails.contains(&item.absolute_path)
+            })
+            .map(|item| ThumbnailRequest {
+                path: item.absolute_path.clone(),
+                media_type: item.media_type,
+                decode: self.model.preferences.video.decode,
+                root: self.model.project_root.clone(),
+                generation: self.model.scan_generation,
+                epoch: self.thumbnail_work.epoch,
+                retries: 0,
+                ready_at: Instant::now(),
+            })
+            .collect();
+        self.admit_failed_thumbnail_retries();
+    }
+
+    fn admit_failed_thumbnail_retries(&mut self) {
+        if self.model.scanning || self.organization_running() {
+            return;
+        }
+        // A project may have more failures than the pending limit. Preserve
+        // that acknowledged demand without exceeding the normal worker queue.
+        while self.pending_thumbnails.len() < MAX_PENDING {
+            let Some(request) = self.thumbnail_work.failed_retries.pop_front() else {
+                break;
+            };
+            if !self.thumbnail_scope_matches(&request)
+                || !self.thumbnail_source_exists(&request)
+                || self.model.thumbnails.contains_key(&request.path)
+                || self.pending_thumbnails.contains(&request.path)
+            {
+                continue;
+            }
+            self.failed_thumbnails.remove(&request.path);
+            self.pending_thumbnails.insert(request.path.clone());
+            self.thumbnail_work.queue.push_back(request);
         }
     }
 
@@ -586,6 +654,144 @@ mod tests {
             panic!("new decoder already completed")
         });
         assert_eq!(controller.model.thumbnails.values().next(), Some(&image(2)));
+    }
+
+    #[test]
+    fn decode_mode_change_recovers_failed_videos_without_new_view_requests() {
+        let mut controller = fixture(4);
+        controller.model.preferences.video.decode = AccelerationMode::Hardware;
+        controller.model.items[1].media_type = folder::MediaType::Image;
+        let failed_video = controller.model.items[0].absolute_path.clone();
+        let failed_image = controller.model.items[1].absolute_path.clone();
+        let delivered_video = controller.model.items[2].absolute_path.clone();
+        let old_worker = controller.model.items[3].absolute_path.clone();
+        assert!(request(&mut controller, 0));
+        controller.poll_thumbnails_with(&Repaint::default(), Instant::now(), |_, _, _| {
+            finished(Err(ThumbnailError::Failed("hardware failed".into())))
+        });
+        controller.poll_thumbnails_with(&Repaint::default(), Instant::now(), |_, _, _| {
+            panic!("permanent failure must wait for a mode change")
+        });
+        assert!(controller.failed_thumbnails.contains(&failed_video));
+        controller.failed_thumbnails.insert(failed_image.clone());
+        // IPC keeps this empty marker after sending the pixels to the browser.
+        let delivered = DecodedImage {
+            size: [1, 1],
+            rgba: Vec::new(),
+        };
+        controller
+            .model
+            .thumbnails
+            .insert(delivered_video.clone(), delivered.clone());
+        assert!(request(&mut controller, 3));
+        controller.poll_thumbnails_with(&Repaint::default(), Instant::now(), |_, _, _| {
+            finished(Err(ThumbnailError::Failed("late hardware failure".into())))
+        });
+
+        controller.model.preferences.video.decode = AccelerationMode::Software;
+        controller.restart_thumbnails_for_decode_change();
+        assert!(!controller.failed_thumbnails.contains(&failed_video));
+        assert!(controller.pending_thumbnails.contains(&failed_video));
+        assert!(controller.pending_thumbnails.contains(&old_worker));
+        let mut retried = Vec::new();
+        controller.poll_thumbnails_with(&Repaint::default(), Instant::now(), |request, _, _| {
+            assert_eq!(request.decode, AccelerationMode::Software);
+            retried.push(request.path.clone());
+            finished(Ok(image(9)))
+        });
+        assert_eq!(retried.len(), 2);
+        assert!(retried.contains(&failed_video));
+        assert!(retried.contains(&old_worker));
+        controller.poll_thumbnails_with(&Repaint::default(), Instant::now(), |_, _, _| {
+            panic!("new decoder already completed")
+        });
+        assert_eq!(controller.model.thumbnails[&failed_video], image(9));
+        assert_eq!(controller.model.thumbnails[&old_worker], image(9));
+        assert_eq!(controller.model.thumbnails[&delivered_video], delivered);
+        assert_eq!(controller.failed_thumbnails, HashSet::from([failed_image]));
+        assert!(controller.pending_thumbnails.is_empty());
+    }
+
+    #[test]
+    fn failed_video_retries_preserve_bounds_and_survive_restarts() {
+        let count = MAX_PENDING + 6;
+        let mut controller = fixture(count);
+        controller.failed_thumbnails = controller
+            .model
+            .items
+            .iter()
+            .map(|item| item.absolute_path.clone())
+            .collect();
+        controller.model.preferences.video.decode = AccelerationMode::Software;
+        controller.restart_thumbnails_for_decode_change();
+        assert_eq!(controller.pending_thumbnails.len(), MAX_PENDING);
+        assert_eq!(controller.thumbnail_work.failed_retries.len(), 6);
+        // Organization can restart work, and another mode change can follow
+        // before capacity returns. Neither transition may lose accepted demand.
+        controller.restart_thumbnails();
+        controller.model.preferences.video.decode = AccelerationMode::Hardware;
+        controller.restart_thumbnails_for_decode_change();
+        assert_eq!(controller.pending_thumbnails.len(), MAX_PENDING);
+        assert_eq!(controller.thumbnail_work.failed_retries.len(), 6);
+
+        let failed_again = controller.model.items[0].absolute_path.clone();
+        let mut attempted = HashSet::new();
+        for _ in 0..=count.div_ceil(MAX_ACTIVE) {
+            controller.poll_thumbnails_with(
+                &Repaint::default(),
+                Instant::now(),
+                |request, _, _| {
+                    assert_eq!(request.decode, AccelerationMode::Hardware);
+                    assert!(attempted.insert(request.path.clone()), "duplicate retry");
+                    if request.path == failed_again {
+                        finished(Err(ThumbnailError::Failed("still invalid".into())))
+                    } else {
+                        finished(Ok(image(5)))
+                    }
+                },
+            );
+            assert!(controller.pending_thumbnails.len() <= MAX_PENDING);
+            assert!(controller.thumbnail_work.active.len() <= MAX_ACTIVE);
+        }
+        assert_eq!(attempted.len(), count);
+        assert_eq!(controller.model.thumbnails.len(), count - 1);
+        assert_eq!(controller.failed_thumbnails, HashSet::from([failed_again]));
+        assert!(controller.pending_thumbnails.is_empty());
+        assert!(controller.thumbnail_work.failed_retries.is_empty());
+    }
+
+    #[test]
+    fn removed_pending_sources_wake_the_remaining_failed_retry() {
+        let mut controller = fixture(MAX_PENDING + 1);
+        controller.failed_thumbnails = controller
+            .model
+            .items
+            .iter()
+            .map(|item| item.absolute_path.clone())
+            .collect();
+        controller.restart_thumbnails_for_decode_change();
+        let remaining = controller.model.items.pop().unwrap();
+        controller.model.items = vec![remaining.clone()];
+        let delays = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&delays);
+        let repaint = Repaint::new(move |delay| recorded.lock().unwrap().push(delay));
+        controller.poll_thumbnails_with(&repaint, Instant::now(), |_, _, _| {
+            panic!("removed sources must not start workers")
+        });
+        assert!(controller.pending_thumbnails.is_empty());
+        assert_eq!(controller.thumbnail_work.failed_retries.len(), 1);
+        assert_eq!(delays.lock().unwrap().last(), Some(&Duration::ZERO));
+        controller.poll_thumbnails_with(&repaint, Instant::now(), |request, _, _| {
+            assert_eq!(request.path, remaining.absolute_path);
+            finished(Ok(image(7)))
+        });
+        controller.poll_thumbnails_with(&repaint, Instant::now(), |_, _, _| {
+            panic!("remaining retry already completed")
+        });
+        assert_eq!(
+            controller.model.thumbnails[&remaining.absolute_path],
+            image(7)
+        );
     }
 
     #[test]

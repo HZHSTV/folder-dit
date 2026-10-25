@@ -320,6 +320,15 @@ fn organize_with_io(
         };
         let result = operation.state.and_then(|()| {
             check_cancelled(cancelled)?;
+            let cache = input.preferences.resolved_proxy_directory(&input.root);
+            // A planned ancestor may have become a symlink since validation.
+            // Reject escapes before creating any destination directories.
+            validate_organization_paths(
+                &input.root,
+                &operation.source,
+                &operation.destination,
+                cache.as_deref(),
+            )?;
             if let Some(parent) = operation.destination.parent() {
                 std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }
@@ -328,10 +337,7 @@ fn organize_with_io(
                 &input.root,
                 &operation.source,
                 &operation.destination,
-                input
-                    .preferences
-                    .resolved_proxy_directory(&input.root)
-                    .as_deref(),
+                cache.as_deref(),
             )?;
             if let Some(item) = input
                 .items
@@ -867,6 +873,87 @@ mod execution_tests {
             fs::read(fixture.0.join("Category/0.jpg")).unwrap(),
             b"keep this destination"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn changed_parent_symlink_cannot_create_directories_outside_the_project() {
+        let fixture = Fixture::new();
+        let outside = Fixture::new();
+        let mut controller = fixture.controller();
+        let mut rule = empty_rule(TagTree::Category, None);
+        rule.name = "Redirect".into();
+        let parent = controller.model.tags.upsert(rule).unwrap();
+        let mut rule = empty_rule(TagTree::Category, Some(parent));
+        rule.name = "Nested".into();
+        let category = controller.model.tags.upsert(rule).unwrap();
+        controller
+            .model
+            .tags
+            .apply(Path::new("imports/1.jpg"), parent)
+            .unwrap();
+        controller
+            .model
+            .tags
+            .apply(Path::new("imports/1.jpg"), category)
+            .unwrap();
+        controller
+            .model
+            .tags
+            .save_sqlite_refresh(controller.model.tag_path.as_ref().unwrap())
+            .unwrap();
+        let redirect = fixture.0.join("Redirect");
+        fs::create_dir(&redirect).unwrap();
+        controller.prepare_organization();
+        assert!(
+            controller
+                .model
+                .organize_plan
+                .iter()
+                .all(|item| item.state.is_ok())
+        );
+        assert_eq!(
+            controller.model.organize_plan[1].destination,
+            redirect.join("Nested/1.jpg")
+        );
+
+        let mut calls = 0;
+        let outcome = organize(
+            input(&controller),
+            &AtomicBool::new(false),
+            |source, destination, options, cancelled| {
+                calls += 1;
+                folder::file_ops::move_file_without_overwrite_cancellable(
+                    source,
+                    destination,
+                    options,
+                    cancelled,
+                )?;
+                // The worker has already validated the whole plan. Simulate
+                // an external change before it starts the second operation.
+                fs::remove_dir(&redirect)?;
+                std::os::unix::fs::symlink(&outside.0, &redirect)
+            },
+        );
+        assert_eq!(calls, 1);
+        assert!(outcome.report.contains("移动 1 个，失败 1 个"));
+        assert!(outcome.report.contains("目标目录指向项目目录外"));
+        assert!(!outside.0.join("Nested").exists());
+        assert_eq!(
+            fs::read(fixture.0.join("imports/1.jpg")).unwrap(),
+            b"source 1"
+        );
+        let tags = outcome.tags.unwrap();
+        assert_eq!(
+            tags.display_label(Path::new("imports/1.jpg")),
+            Some("label 1")
+        );
+        assert_eq!(
+            tags.display_label(Path::new("Category/0.jpg")),
+            Some("label 0")
+        );
+        // The direct worker invocation bypassed the controller completion path.
+        controller.model.tags = tags;
     }
 
     #[test]

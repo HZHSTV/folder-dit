@@ -78,6 +78,49 @@ fn controller_persists_settings_and_tag_actions_without_a_view() {
 }
 
 #[test]
+fn decoder_setting_change_retries_failed_video_thumbnails_only() {
+    let fixture = Fixture::new();
+    let mut controller = Controller::default();
+    controller.model.project_root = Some(fixture.0.clone());
+    controller.model.preferences.video.decode = folder::preferences::AccelerationMode::Hardware;
+    controller.model.preferences.video.encode = folder::preferences::AccelerationMode::Hardware;
+    controller.model.items = [
+        ("video.mp4", folder::MediaType::Video),
+        ("image.jpg", folder::MediaType::Image),
+    ]
+    .into_iter()
+    .map(|(name, media_type)| folder::MediaItem {
+        relative_path: PathBuf::from(name),
+        absolute_path: fixture.0.join(name),
+        media_type,
+        status: folder::MediaStatus::Ready,
+        size: 1,
+        modified: None,
+        metadata: None,
+        probe_error: None,
+    })
+    .collect();
+    let video = fixture.0.join("video.mp4");
+    let image = fixture.0.join("image.jpg");
+    controller.failed_thumbnails.insert(video.clone());
+    controller.failed_thumbnails.insert(image.clone());
+
+    let mut settings = controller.model.preferences.video;
+    settings.encode = folder::preferences::AccelerationMode::Software;
+    controller.set_video_acceleration(settings).unwrap();
+    assert!(controller.pending_thumbnails.is_empty());
+    assert!(controller.failed_thumbnails.contains(&video));
+
+    settings.decode = folder::preferences::AccelerationMode::Software;
+    controller.set_video_acceleration(settings).unwrap();
+    assert!(controller.pending_thumbnails.contains(&video));
+    assert!(!controller.failed_thumbnails.contains(&video));
+    assert!(controller.failed_thumbnails.contains(&image));
+    assert!(!controller.pending_thumbnails.contains(&image));
+    assert_eq!(ProjectConfig::load(&fixture.0).unwrap().video, settings);
+}
+
+#[test]
 fn organization_moves_categorized_files_without_overwriting_or_losing_metadata() {
     let fixture = Fixture::new();
     for directory in ["imports", "other", "Nature/Close", "uncategorized"] {

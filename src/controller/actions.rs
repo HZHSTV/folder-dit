@@ -57,7 +57,7 @@ impl Controller {
         self.proxy_cache = cache;
         self.model.preferences = config;
         if decode_changed {
-            self.restart_thumbnails();
+            self.restart_thumbnails_for_decode_change();
         }
         self.model.loaded_preview_seconds = None;
         self.model.preview_error = None;
