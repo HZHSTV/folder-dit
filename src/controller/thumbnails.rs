@@ -3,7 +3,7 @@ use super::*;
 use crate::services::media::load_thumbnail_with_cancel;
 use folder::preferences::AccelerationMode;
 use folder::video_decode::ThumbnailError;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 const MAX_ACTIVE: usize = 4;
 const MAX_PENDING: usize = 512;
@@ -16,6 +16,22 @@ pub(super) struct ThumbnailWork {
     epoch: u64,
     queue: VecDeque<ThumbnailRequest>,
     active: Vec<ThumbnailJob>,
+    sources: ThumbnailSources,
+}
+
+#[derive(Default)]
+struct ThumbnailSources {
+    scope: Option<ThumbnailSourceScope>,
+    indices: HashMap<PathBuf, usize>,
+    #[cfg(test)]
+    builds: usize,
+}
+
+#[derive(PartialEq, Eq)]
+struct ThumbnailSourceScope {
+    root: Option<PathBuf>,
+    generation: u64,
+    count: usize,
 }
 
 #[derive(Clone)]
@@ -79,10 +95,42 @@ impl Controller {
     }
 
     fn thumbnail_source_exists(&self, request: &ThumbnailRequest) -> bool {
-        self.model
+        self.thumbnail_work
+            .sources
+            .indices
+            .get(&request.path)
+            .and_then(|&index| self.model.items.get(index))
+            .is_some_and(|item| {
+                item.absolute_path == request.path && item.media_type == request.media_type
+            })
+    }
+
+    fn refresh_thumbnail_sources(&mut self) {
+        // A scan increments its generation before replacing items. Build only
+        // after it finishes, so that generation always indexes the new list.
+        if self.model.scanning {
+            return;
+        }
+        let scope = ThumbnailSourceScope {
+            root: self.model.project_root.clone(),
+            generation: self.model.scan_generation,
+            count: self.model.items.len(),
+        };
+        if self.thumbnail_work.sources.scope.as_ref() == Some(&scope) {
+            return;
+        }
+        self.thumbnail_work.sources.indices = self
+            .model
             .items
             .iter()
-            .any(|item| item.absolute_path == request.path && item.media_type == request.media_type)
+            .enumerate()
+            .map(|(index, item)| (item.absolute_path.clone(), index))
+            .collect();
+        self.thumbnail_work.sources.scope = Some(scope);
+        #[cfg(test)]
+        {
+            self.thumbnail_work.sources.builds += 1;
+        }
     }
 
     pub(super) fn poll_thumbnails(&mut self, repaint: &Repaint) {
@@ -108,6 +156,7 @@ impl Controller {
             Repaint,
         ) -> thread::JoinHandle<ThumbnailResult>,
     ) {
+        self.refresh_thumbnail_sources();
         let mut index = 0;
         while index < self.thumbnail_work.active.len() {
             if !self.thumbnail_work.active[index].worker.is_finished() {
@@ -205,6 +254,7 @@ impl Controller {
     }
 
     pub(super) fn restart_thumbnails(&mut self) {
+        self.refresh_thumbnail_sources();
         let requests: Vec<_> = self
             .thumbnail_work
             .queue
@@ -300,6 +350,90 @@ mod tests {
             assert!(Instant::now() < deadline, "fixture worker did not finish");
             thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    fn source_request(controller: &Controller, index: usize) -> ThumbnailRequest {
+        let item = &controller.model.items[index];
+        ThumbnailRequest {
+            path: item.absolute_path.clone(),
+            media_type: item.media_type,
+            decode: controller.model.preferences.video.decode,
+            root: controller.model.project_root.clone(),
+            generation: controller.model.scan_generation,
+            epoch: controller.thumbnail_work.epoch,
+            retries: 0,
+            ready_at: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn large_project_reuses_source_index_across_requests_and_selection_changes() {
+        let mut controller = fixture(10_000);
+        controller.refresh_thumbnail_sources();
+        for index in 0..controller.model.items.len() {
+            controller.model.selected = Some(index);
+            controller.refresh_thumbnail_sources();
+            let request = source_request(&controller, index);
+            assert!(controller.thumbnail_source_exists(&request));
+            assert_eq!(
+                controller.thumbnail_work.sources.indices[&request.path],
+                index
+            );
+        }
+        assert_eq!(controller.thumbnail_work.sources.builds, 1);
+        // Path and type are still checked against the indexed item itself.
+        // Unexpected in-place edits cannot turn a stale index into acceptance.
+        let request = source_request(&controller, 0);
+        controller.model.items[0].media_type = folder::MediaType::Image;
+        assert!(!controller.thumbnail_source_exists(&request));
+        controller.model.items[0].media_type = request.media_type;
+        controller.model.items[0].absolute_path = PathBuf::from("different.mp4");
+        assert!(!controller.thumbnail_source_exists(&request));
+        assert_eq!(controller.thumbnail_work.sources.builds, 1);
+    }
+
+    #[test]
+    fn source_index_waits_for_completed_scan_and_rebuilds_for_project_changes() {
+        let mut controller = fixture(2);
+        controller.refresh_thumbnail_sources();
+        let old = source_request(&controller, 1);
+        controller.model.scanning = true;
+        controller.model.scan_generation += 1;
+        controller.cancel_thumbnails();
+        controller.refresh_thumbnail_sources();
+        assert_eq!(controller.thumbnail_work.sources.builds, 1);
+        for item in &mut controller.model.items {
+            item.absolute_path = item.absolute_path.with_extension("mov");
+        }
+        controller.model.scanning = false;
+        controller.refresh_thumbnail_sources();
+        assert_eq!(controller.thumbnail_work.sources.builds, 2);
+        assert!(!controller.thumbnail_source_exists(&old));
+        assert!(controller.thumbnail_source_exists(&source_request(&controller, 1)));
+        controller.model.project_root = Some(PathBuf::from("another-project"));
+        controller.refresh_thumbnail_sources();
+        assert_eq!(controller.thumbnail_work.sources.builds, 3);
+    }
+
+    #[test]
+    fn removal_reindexes_shifted_items_before_accepting_worker_results() {
+        let mut controller = fixture(3);
+        let removed = controller.model.items[0].absolute_path.clone();
+        let retained = controller.model.items[2].absolute_path.clone();
+        assert!(request(&mut controller, 0));
+        assert!(request(&mut controller, 2));
+        controller.poll_thumbnails_with(&Repaint::default(), Instant::now(), |_, _, _| {
+            finished(Ok(image(4)))
+        });
+        controller.model.items.remove(0);
+        controller.poll_thumbnails_with(&Repaint::default(), Instant::now(), |_, _, _| {
+            panic!("completed requests must not be restarted")
+        });
+        assert_eq!(controller.thumbnail_work.sources.builds, 2);
+        assert_eq!(controller.thumbnail_work.sources.indices[&retained], 1);
+        assert!(!controller.model.thumbnails.contains_key(&removed));
+        assert_eq!(controller.model.thumbnails.get(&retained), Some(&image(4)));
+        assert!(controller.pending_thumbnails.is_empty());
     }
 
     #[test]

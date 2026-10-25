@@ -261,7 +261,6 @@ fn copy_file_native_with_verifier(
         if let Ok(accessed) = source_metadata.accessed() {
             times = times.set_accessed(accessed);
         }
-        output.set_times(times)?;
         output.sync_all()?;
         check_copy_cancelled(cancelled)?;
         if output.metadata()?.len() != source_metadata.len() {
@@ -271,6 +270,13 @@ fn copy_file_native_with_verifier(
         if let Some(hash) = hash {
             verify(destination, &hash, source_metadata.len(), cancelled)?;
         }
+        check_copy_cancelled(cancelled)?;
+        // Verification reads can update atime. Restore captured source times
+        // only after that read handle closes, before applying read-only flags.
+        let output = fs::OpenOptions::new().write(true).open(destination)?;
+        output.set_times(times)?;
+        output.sync_all()?;
+        drop(output);
         check_copy_cancelled(cancelled)?;
         fs::set_permissions(destination, source_metadata.permissions())?;
         check_copy_cancelled(cancelled)?;
@@ -551,6 +557,47 @@ mod tests {
         assert!(result.unwrap_err().to_string().contains("哈希校验失败"));
         assert_eq!(fs::read(&source).unwrap(), data);
         assert!(!destination.exists());
+    }
+
+    #[test]
+    fn native_copy_restores_source_times_after_hash_readback() {
+        let fixture = CopyFixture::new();
+        let source = fixture.0.join("source");
+        let destination = fixture.0.join("destination");
+        let data = vec![23; 1024 * 1024 + 19];
+        fs::write(&source, &data).unwrap();
+        let source_file = fs::OpenOptions::new().write(true).open(&source).unwrap();
+        source_file
+            .set_times(
+                fs::FileTimes::new()
+                    .set_accessed(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+                    .set_modified(UNIX_EPOCH + Duration::from_secs(1_500_000_000)),
+            )
+            .unwrap();
+        drop(source_file);
+        // Compare the filesystem's captured values to allow its timestamp precision.
+        let captured = fs::metadata(&source).unwrap();
+        copy_file_native_with_verifier(
+            &source,
+            &destination,
+            CopyOptions::default(),
+            &AtomicBool::new(false),
+            |path, hash, length, cancelled| {
+                verification::verify(path, hash, length, cancelled)?;
+                fs::OpenOptions::new().write(true).open(path)?.set_times(
+                    fs::FileTimes::new()
+                        .set_accessed(UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+                        .set_modified(UNIX_EPOCH + Duration::from_secs(1_800_000_000)),
+                )
+            },
+        )
+        .unwrap();
+        // Read metadata before content, since reading content can update atime.
+        let copied = fs::metadata(&destination).unwrap();
+        assert_eq!(copied.accessed().unwrap(), captured.accessed().unwrap());
+        assert_eq!(copied.modified().unwrap(), captured.modified().unwrap());
+        assert_eq!(fs::read(&destination).unwrap(), data);
+        assert_eq!(fs::read(&source).unwrap(), data);
     }
 
     #[test]
