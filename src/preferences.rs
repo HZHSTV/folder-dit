@@ -168,27 +168,26 @@ impl ProjectConfig {
     }
 
     fn from_contents(contents: &str, project_root: &Path) -> Result<Self, String> {
-        let shape: serde_json::Value = serde_json::from_str(&contents)
+        let shape: serde_json::Value = serde_json::from_str(contents)
             .map_err(|error| format!("{CONFIG_FILENAME} 格式无效：{error}"))?;
         if !shape.is_object() || shape.get("proxy").is_some_and(|proxy| !proxy.is_object()) {
             return Err(format!("{CONFIG_FILENAME} 及 proxy 设置必须是 JSON 对象"));
         }
-        let mut config: Self = serde_json::from_str(&contents)
+        let mut config: Self = serde_json::from_str(contents)
             .map_err(|error| format!("{CONFIG_FILENAME} 格式无效：{error}"))?;
         // Preserve the macOS checkbox introduced before the separate mode
         // selectors. Explicit new video settings take precedence.
-        if shape.get("video").is_none() {
-            if let Some(enabled) = shape
+        if shape.get("video").is_none()
+            && let Some(enabled) = shape
                 .get("proxy")
                 .and_then(|proxy| proxy.get("hardware_decode"))
                 .and_then(serde_json::Value::as_bool)
-            {
-                config.video.decode = if enabled {
-                    AccelerationMode::Hardware
-                } else {
-                    AccelerationMode::Software
-                };
-            }
+        {
+            config.video.decode = if enabled {
+                AccelerationMode::Hardware
+            } else {
+                AccelerationMode::Software
+            };
         }
         config.validate(project_root)?;
         Ok(config)

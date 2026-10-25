@@ -380,27 +380,29 @@ fn semantic_validation_rejects_missing_root_ownership_and_cycles() {
 #[test]
 fn parent_insert_order_does_not_change_tree_membership() {
     let fixture = Fixture::new();
-    let mut store = TagStore::default();
-    store.rules = vec![
-        TagRule {
-            id: 1,
-            tree: TagTree::Category,
-            parent: Some(9),
-            name: "child".into(),
-            shortcut: None,
-            order: 0,
-            ignore_short_media: None,
-        },
-        TagRule {
-            id: 9,
-            tree: TagTree::Category,
-            parent: None,
-            name: "root".into(),
-            shortcut: None,
-            order: 0,
-            ignore_short_media: None,
-        },
-    ];
+    let mut store = TagStore {
+        rules: vec![
+            TagRule {
+                id: 1,
+                tree: TagTree::Category,
+                parent: Some(9),
+                name: "child".into(),
+                shortcut: None,
+                order: 0,
+                ignore_short_media: None,
+            },
+            TagRule {
+                id: 9,
+                tree: TagTree::Category,
+                parent: None,
+                name: "root".into(),
+                shortcut: None,
+                order: 0,
+                ignore_short_media: None,
+            },
+        ],
+        ..Default::default()
+    };
     store.marks.insert(
         "clip.mov".into(),
         TagMark {

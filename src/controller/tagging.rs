@@ -102,24 +102,24 @@ impl Controller {
         for item in items {
             let mut folders = Vec::new();
             let mut categorized = false;
-            if let Some(mark) = self.model.tags.marks.get(&item.relative_path) {
-                if !mark.category.is_empty() {
-                    categorized = true;
-                    folders.extend(
-                        self.model
-                            .tags
-                            .path_names(&mark.category)
-                            .iter()
-                            .map(|name| safe_filename_component(name)),
-                    );
-                    folders.extend(
-                        self.model
-                            .tags
-                            .path_names(&mark.shot)
-                            .iter()
-                            .map(|name| safe_filename_component(name)),
-                    );
-                }
+            if let Some(mark) = self.model.tags.marks.get(&item.relative_path)
+                && !mark.category.is_empty()
+            {
+                categorized = true;
+                folders.extend(
+                    self.model
+                        .tags
+                        .path_names(&mark.category)
+                        .iter()
+                        .map(|name| safe_filename_component(name)),
+                );
+                folders.extend(
+                    self.model
+                        .tags
+                        .path_names(&mark.shot)
+                        .iter()
+                        .map(|name| safe_filename_component(name)),
+                );
             }
             let mut requested = if categorized {
                 root.clone()

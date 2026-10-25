@@ -153,10 +153,10 @@ impl Session {
         if identity != self.preview_identity {
             // Clear a previous frame even when revisiting the same index before
             // another source produced an image. Keep this pending on backpressure.
-            if let Some((generation, index)) = identity {
-                if !send_image(writer, "preview", generation, index, None)? {
-                    return Ok(());
-                }
+            if let Some((generation, index)) = identity
+                && !send_image(writer, "preview", generation, index, None)?
+            {
+                return Ok(());
             }
             self.preview_identity = identity;
             self.preview_visible = false;
@@ -240,7 +240,9 @@ fn jpeg_data_url(image: &crate::services::media::DecodedImage) -> Result<String,
     }
     let rgb: Vec<u8> = image
         .rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|pixel| pixel[..3].iter().copied())
         .collect();
     let mut bytes = Vec::new();

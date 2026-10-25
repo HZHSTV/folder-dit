@@ -58,8 +58,8 @@ pub fn video_timeline(
             if let (Some(left), Some(right)) = (
                 position(start.clamp(0.0, duration.max(0.0))),
                 position(end.clamp(0.0, duration.max(0.0))),
-            ) {
-                if left < right {
+            )
+                && left < right {
                     painter.rect_filled(
                         Rect::from_min_max(
                             Pos2::new(left, buffered_track.top()),
@@ -69,20 +69,19 @@ pub fn video_timeline(
                         Color32::from_rgb(102, 172, 191),
                     );
                 }
-            }
         }
         if response.has_focus() {
             painter.rect_stroke(
                 response.rect,
                 2.0,
-                Stroke::new(1.0, Color32::from_gray(110)),
+                Stroke::new(1.0_f32, Color32::from_gray(110)),
                 egui::StrokeKind::Middle,
             );
         }
         let in_x = in_point.and_then(position);
         let out_x = out_point.and_then(position);
-        if let (Some(left), Some(right)) = (in_x, out_x) {
-            if left < right {
+        if let (Some(left), Some(right)) = (in_x, out_x)
+            && left < right {
                 painter.rect_filled(
                     Rect::from_min_max(
                         Pos2::new(left, track.top()),
@@ -92,7 +91,6 @@ pub fn video_timeline(
                     Color32::from_rgb(135, 144, 155),
                 );
             }
-        }
         let close = in_x
             .zip(out_x)
             .is_some_and(|(left, right)| (right - left).abs() < 36.0);
@@ -103,12 +101,12 @@ pub fn video_timeline(
                 let bottom = track.bottom() + 2.0;
                 painter.line_segment(
                     [Pos2::new(x, top), Pos2::new(x, bottom)],
-                    Stroke::new(2.0, MARKER),
+                    Stroke::new(2.0_f32, MARKER),
                 );
                 for y in [top, bottom] {
                     painter.line_segment(
                         [Pos2::new(x, y), Pos2::new(x + inward * 6.0, y)],
-                        Stroke::new(2.0, MARKER),
+                        Stroke::new(2.0_f32, MARKER),
                     );
                 }
                 if !close {
@@ -145,7 +143,7 @@ pub fn video_timeline(
             let top = track.top() - 5.0;
             painter.line_segment(
                 [Pos2::new(x, top), Pos2::new(x, track.bottom() + 4.0)],
-                Stroke::new(1.5, PLAYHEAD),
+                Stroke::new(1.5_f32, PLAYHEAD),
             );
             painter.add(Shape::convex_polygon(
                 vec![

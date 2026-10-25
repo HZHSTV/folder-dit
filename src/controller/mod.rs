@@ -143,10 +143,10 @@ impl Drop for Controller {
             job.cancel.store(true, Ordering::Relaxed);
             let _ = job.worker.join();
         }
-        if let Some(path) = &self.model.tag_path {
-            if let Err(error) = self.model.tags.save_sqlite(path) {
-                eprintln!("退出前保存项目数据库失败：{error}");
-            }
+        if let Some(path) = &self.model.tag_path
+            && let Err(error) = self.model.tags.save_sqlite(path)
+        {
+            eprintln!("退出前保存项目数据库失败：{error}");
         }
     }
 }

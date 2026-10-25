@@ -256,42 +256,42 @@ pub fn reconcile_media_identities(
                     .get(&path)
                     .is_none_or(|mark| mark.category.is_empty() && mark.shot.is_empty())
         });
-        if !known.contains(&path) || empty_placeholder {
-            if let Some(candidates) = old_by_fingerprint.get(fingerprint) {
-                let missing_candidates: Vec<_> = candidates
-                    .iter()
-                    .filter(|old| !present.contains(*old))
-                    .collect();
-                if !missing_candidates.is_empty() {
-                    let unique_current = current_by_fingerprint
-                        .get(fingerprint)
-                        .is_some_and(|paths| paths.len() == 1);
-                    if candidates.len() == 1
-                        && unique_current
-                        && !uncertain_sizes.contains(&fingerprint.size_bytes)
-                    {
-                        let old = missing_candidates[0];
-                        if empty_placeholder {
-                            // Retire the placeholder ID before the durable old
-                            // ID takes its path in the same save transaction.
-                            store.forget_media(&path);
-                        }
-                        store.relocate_media_record(old, path.clone());
-                        report.relocated += 1;
-                        report.changed = true;
-                        report.relocations.push((old.clone(), path.clone()));
-                        report.messages.push(format!(
-                            "已关联移动素材：{} → {}",
-                            old.display(),
-                            path.display()
-                        ));
-                    } else {
-                        report.ambiguous += 1;
-                        report.messages.push(format!(
-                            "{}：首段指纹存在多个或无法确认的匹配，未转移标签",
-                            path.display()
-                        ));
+        if (!known.contains(&path) || empty_placeholder)
+            && let Some(candidates) = old_by_fingerprint.get(fingerprint)
+        {
+            let missing_candidates: Vec<_> = candidates
+                .iter()
+                .filter(|old| !present.contains(*old))
+                .collect();
+            if !missing_candidates.is_empty() {
+                let unique_current = current_by_fingerprint
+                    .get(fingerprint)
+                    .is_some_and(|paths| paths.len() == 1);
+                if candidates.len() == 1
+                    && unique_current
+                    && !uncertain_sizes.contains(&fingerprint.size_bytes)
+                {
+                    let old = missing_candidates[0];
+                    if empty_placeholder {
+                        // Retire the placeholder ID before the durable old
+                        // ID takes its path in the same save transaction.
+                        store.forget_media(&path);
                     }
+                    store.relocate_media_record(old, path.clone());
+                    report.relocated += 1;
+                    report.changed = true;
+                    report.relocations.push((old.clone(), path.clone()));
+                    report.messages.push(format!(
+                        "已关联移动素材：{} → {}",
+                        old.display(),
+                        path.display()
+                    ));
+                } else {
+                    report.ambiguous += 1;
+                    report.messages.push(format!(
+                        "{}：首段指纹存在多个或无法确认的匹配，未转移标签",
+                        path.display()
+                    ));
                 }
             }
         }
@@ -579,7 +579,10 @@ mod tests {
         let old = fixture.file("old.mov", b"original content");
         let database = fixture.0.join("metadata.sqlite3");
         let mut store = TagStore::default();
-        reconcile_media_identities(&mut store, &scan_media_identities(&[old.clone()]));
+        reconcile_media_identities(
+            &mut store,
+            &scan_media_identities(std::slice::from_ref(&old)),
+        );
         store
             .display_labels
             .insert(old.relative_path.clone(), "原素材标签".into());

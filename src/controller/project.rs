@@ -121,9 +121,11 @@ impl Controller {
         let sender = self.worker_sender.clone();
         let context = context.clone();
         thread::spawn(move || {
-            let mut options = ScanOptions::default();
-            options.probe_video = false;
-            options.include_unknown = false;
+            let options = ScanOptions {
+                probe_video: false,
+                include_unknown: false,
+                ..Default::default()
+            };
             let result = MediaScanner::new(options).scan(&root).map(|report| {
                 let identities = scan_media_identities(&report.items);
                 (report, identities)
@@ -290,10 +292,9 @@ impl Controller {
                         .items
                         .iter_mut()
                         .find(|item| item.absolute_path == path)
+                        && let Err(error) = result
                     {
-                        if let Err(error) = result {
-                            item.probe_error = Some(format!("图片无法读取：{error}"));
-                        }
+                        item.probe_error = Some(format!("图片无法读取：{error}"));
                     }
                 }
                 WorkerResult::Thumbnail(path, result) => {
@@ -336,23 +337,22 @@ impl Controller {
                         }
                     }
                 }
-                WorkerResult::ProxyRanges(generation, source, revision, result) => {
+                WorkerResult::ProxyRanges(generation, source, revision, result)
                     if generation == self.buffered_generation
                         && self.buffered_request == Some((generation, revision))
                         && !self.model.scanning
-                        && self.buffered_scope_matches(&source)
-                    {
-                        self.buffered_request = None;
-                        self.buffered_revision = Some(revision);
-                        match result {
-                            Ok(ranges) => {
-                                self.model.buffered_ranges = ranges;
-                                self.model.buffered_error = None;
-                            }
-                            Err(error) => {
-                                self.model.buffered_ranges.clear();
-                                self.model.buffered_error = Some(error);
-                            }
+                        && self.buffered_scope_matches(&source) =>
+                {
+                    self.buffered_request = None;
+                    self.buffered_revision = Some(revision);
+                    match result {
+                        Ok(ranges) => {
+                            self.model.buffered_ranges = ranges;
+                            self.model.buffered_error = None;
+                        }
+                        Err(error) => {
+                            self.model.buffered_ranges.clear();
+                            self.model.buffered_error = Some(error);
                         }
                     }
                 }

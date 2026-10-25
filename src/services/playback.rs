@@ -68,10 +68,10 @@ impl PlaybackControl {
         for slot in [&self.process, &self.encoder] {
             // The stop flag is durable; workers observe it before spawning and
             // while supervising a child. Never block the GUI on their slots.
-            if let Ok(mut process) = slot.try_lock() {
-                if let Some(child) = process.as_mut() {
-                    let _ = child.kill();
-                }
+            if let Ok(mut process) = slot.try_lock()
+                && let Some(child) = process.as_mut()
+            {
+                let _ = child.kill();
             }
         }
         self.stop_audio();
@@ -91,11 +91,11 @@ impl PlaybackControl {
     }
 
     pub(crate) fn stop_audio(&self) {
-        if let Ok(mut audio) = self.audio.lock() {
-            if let Some(mut child) = audio.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+        if let Ok(mut audio) = self.audio.lock()
+            && let Some(mut child) = audio.take()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
@@ -320,16 +320,27 @@ impl PlaybackControl {
     }
 }
 
+pub(crate) struct ProxyDecoderInput {
+    pub(crate) path: PathBuf,
+    pub(crate) offset_seconds: f64,
+    pub(crate) has_audio: bool,
+    pub(crate) proxy_size: ProxySize,
+    pub(crate) cache: Arc<ProxyCache>,
+}
+
 pub(crate) fn run_proxy_decoder(
-    path: PathBuf,
-    offset_seconds: f64,
-    has_audio: bool,
-    proxy_size: ProxySize,
+    input: ProxyDecoderInput,
     control: Arc<PlaybackControl>,
     sender: SyncSender<PlaybackEvent>,
     repaint: impl Fn() + Send + 'static,
-    cache: Arc<ProxyCache>,
 ) {
+    let ProxyDecoderInput {
+        path,
+        offset_seconds,
+        has_audio,
+        proxy_size,
+        cache,
+    } = input;
     let mut prefetch: Option<thread::JoinHandle<Result<Option<ProxyChunk>, String>>> = None;
     let result = (|| -> Result<(), String> {
         let (mut index, mut skip) = seek_frame(offset_seconds)?;
@@ -403,11 +414,9 @@ pub(crate) fn run_proxy_decoder(
                     size: proxy_size,
                 })) {
                     Ok(()) => {
-                        if audio_enabled {
-                            if let Err(error) = control.start_audio(&path, seconds) {
-                                audio_enabled = false;
-                                let _ = sender.try_send(PlaybackEvent::Warning(error));
-                            }
+                        if audio_enabled && let Err(error) = control.start_audio(&path, seconds) {
+                            audio_enabled = false;
+                            let _ = sender.try_send(PlaybackEvent::Warning(error));
                         }
                         repaint();
                     }
@@ -432,11 +441,11 @@ pub(crate) fn run_proxy_decoder(
         let _ = worker.join();
     }
     let _ = finish_process(&control.encoder, true);
-    if let Err(error) = result {
-        if !cancelled {
-            let _ = sender.try_send(PlaybackEvent::Error(error));
-            repaint();
-        }
+    if let Err(error) = result
+        && !cancelled
+    {
+        let _ = sender.try_send(PlaybackEvent::Error(error));
+        repaint();
     }
 }
 

@@ -109,11 +109,10 @@ impl FolderApp {
                         }
                     },
                 );
-                if video != self.controller.model.preferences.video {
-                    if let Err(error) = self.controller.set_video_acceleration(video) {
+                if video != self.controller.model.preferences.video
+                    && let Err(error) = self.controller.set_video_acceleration(video) {
                         self.controller.model.message = error;
                     }
-                }
                 ui.label("项目：");
                 self.view.text_input_focused = ui
                     .add_sized(

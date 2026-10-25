@@ -14,13 +14,11 @@ impl FolderApp {
             ui.add_enabled_ui(!self.controller.model.media_tools_checking && self.controller.export_job.is_none(), |ui| {
                 if ui.button("选择 ffmpeg…").clicked() {
                     self.controller.stop_playback();
-                    if let Some(path) = rfd::FileDialog::new().set_title("选择 ffmpeg（同目录需有 ffprobe 与 ffplay）").pick_file() {
-                        if let Err(error) = self.controller.check_media_tools(Some(path), true, &repaint(context)) { self.controller.model.message = error; }
-                    }
+                    if let Some(path) = rfd::FileDialog::new().set_title("选择 ffmpeg（同目录需有 ffprobe 与 ffplay）").pick_file()
+                        && let Err(error) = self.controller.check_media_tools(Some(path), true, &repaint(context)) { self.controller.model.message = error; }
                 }
-                if ui.button("重新检测").clicked() {
-                    if let Err(error) = self.controller.check_media_tools(None, true, &repaint(context)) { self.controller.model.message = error; }
-                }
+                if ui.button("重新检测").clicked()
+                    && let Err(error) = self.controller.check_media_tools(None, true, &repaint(context)) { self.controller.model.message = error; }
             });
             if self.controller.model.media_tools_checking { ui.spinner(); }
             ui.label("尚未安装？Windows 可运行项目中的 scripts/install-ffmpeg.ps1，macOS 可运行 bash scripts/install-ffmpeg.sh。");
@@ -166,11 +164,10 @@ impl FolderApp {
                 ui.add_space(6.0);
                 ui.label(format!("计划 {} 项：可移动 {}，已在目标位置 {}，预检受阻 {}", self.controller.model.organize_plan.len(), ready, unchanged, blocked));
                 let mut verify_hash = self.controller.model.preferences.copy_verify_hash;
-                if ui.add_enabled(self.controller.model.config_error.is_none(), egui::Checkbox::new(&mut verify_hash, "复制后校验文件内容（哈希）")).changed() {
-                    if let Err(error) = self.controller.set_copy_verification(verify_hash) {
+                if ui.add_enabled(self.controller.model.config_error.is_none(), egui::Checkbox::new(&mut verify_hash, "复制后校验文件内容（哈希）")).changed()
+                    && let Err(error) = self.controller.set_copy_verification(verify_hash) {
                         self.controller.model.message = error;
                     }
-                }
                 ui.add(egui::Label::new("需要复制文件数据时生效。校验会增加读取时间；关闭后仍检查文件大小。此设置保存在当前项目。").wrap());
                 ui.separator();
                 egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {

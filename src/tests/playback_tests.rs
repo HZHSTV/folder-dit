@@ -179,14 +179,16 @@ impl Fixture {
         let cache = Arc::clone(&self.cache);
         let worker = thread::spawn(move || {
             run_proxy_decoder(
-                source,
-                seconds,
-                false,
-                TEST_SIZE,
+                ProxyDecoderInput {
+                    path: source,
+                    offset_seconds: seconds,
+                    has_audio: false,
+                    proxy_size: TEST_SIZE,
+                    cache,
+                },
                 worker_control,
                 sender,
                 || {},
-                cache,
             )
         });
         PlaybackRun {
@@ -242,8 +244,9 @@ fn video_thumbnail_pixels_match_reported_dimensions() {
             thumbnail.rgba.len(),
             thumbnail.size[0] * thumbnail.size[1] * 4
         );
-        assert!(thumbnail.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255));
-        assert!(thumbnail.rgba.chunks_exact(4).any(|pixel| pixel[0] > 0));
+        let (pixels, _) = thumbnail.rgba.as_chunks::<4>();
+        assert!(pixels.iter().all(|pixel| pixel[3] == 255));
+        assert!(pixels.iter().any(|pixel| pixel[0] > 0));
     }
 }
 
@@ -295,7 +298,7 @@ impl Drop for PlaybackRun {
 fn wait_for_still(app: &mut FolderApp, context: &egui::Context) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while app.controller.preview_request.is_some() {
-        app.controller.poll_workers(&repaint(&context));
+        app.controller.poll_workers(&repaint(context));
         assert!(Instant::now() < deadline, "still preview did not finish");
         thread::sleep(Duration::from_millis(5));
     }
@@ -417,8 +420,8 @@ fn foreground_selection_prepares_current_chunk_immediately_and_resizing_refreshe
 fn wait_for_selected_buffer(app: &mut FolderApp, context: &egui::Context) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        app.controller.poll_workers(&repaint(&context));
-        app.controller.update_selected_proxy(&repaint(&context));
+        app.controller.poll_workers(&repaint(context));
+        app.controller.update_selected_proxy(&repaint(context));
         match app.controller.selected_proxy.as_ref().unwrap().status() {
             IdleProxyStatus::Complete => break,
             IdleProxyStatus::Error { message, .. } => panic!("{message}"),

@@ -25,12 +25,12 @@ impl Controller {
         } else {
             self.model.split_out = Some(position);
         }
-        if let (Some(start), Some(end)) = (self.model.split_in, self.model.split_out) {
-            if start > end {
-                std::mem::swap(&mut self.model.split_in, &mut self.model.split_out);
-                self.model.message = format!("已自动交换入点和出点：{end:.3} → {start:.3} 秒");
-                return;
-            }
+        if let (Some(start), Some(end)) = (self.model.split_in, self.model.split_out)
+            && start > end
+        {
+            std::mem::swap(&mut self.model.split_in, &mut self.model.split_out);
+            self.model.message = format!("已自动交换入点和出点：{end:.3} → {start:.3} 秒");
+            return;
         }
         self.model.message = format!(
             "已标记{}：{position:.3} 秒",
@@ -307,14 +307,16 @@ impl Controller {
         let worker_context = context.clone();
         thread::spawn(move || {
             run_proxy_decoder(
-                worker_path,
-                offset_seconds,
-                has_audio,
-                proxy_size,
+                ProxyDecoderInput {
+                    path: worker_path,
+                    offset_seconds,
+                    has_audio,
+                    proxy_size,
+                    cache,
+                },
                 thread_control,
                 sender,
                 move || worker_context.request_repaint(),
-                cache,
             )
         });
         self.playback = Some(PlaybackState { control, receiver });

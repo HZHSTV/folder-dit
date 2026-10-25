@@ -29,11 +29,10 @@ impl FolderApp {
                         modifiers,
                         ..
                     } = event
+                        && modifiers.is_none()
                     {
-                        if modifiers.is_none() {
-                            toggle |= !repeat;
-                            return false;
-                        }
+                        toggle |= !repeat;
+                        return false;
                     }
                     true
                 });
@@ -54,11 +53,10 @@ impl FolderApp {
                         modifiers,
                         ..
                     } = event
+                        && modifiers.is_none()
                     {
-                        if modifiers.is_none() {
-                            steps.push(*key == egui::Key::ArrowRight);
-                            return false;
-                        }
+                        steps.push(*key == egui::Key::ArrowRight);
+                        return false;
                     }
                     true
                 });

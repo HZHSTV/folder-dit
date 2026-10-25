@@ -35,7 +35,9 @@ pub(crate) fn load_thumbnail(
             Ok(DecodedImage {
                 size: THUMBNAIL_SIZE,
                 rgba: rgb
-                    .chunks_exact(3)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
                     .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], u8::MAX])
                     .collect(),
             })

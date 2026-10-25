@@ -247,8 +247,8 @@ impl ProxyCache {
         check_cancelled(cancelled)?;
         if size.width == 0
             || size.height == 0
-            || size.width % 2 != 0
-            || size.height % 2 != 0
+            || !size.width.is_multiple_of(2)
+            || !size.height.is_multiple_of(2)
             || size.width > 8192
             || size.height > 8192
         {
@@ -349,7 +349,7 @@ impl ProxyCache {
         // Readers require this marker; an interrupted encode is never a cache hit.
         let marker_temporary = TemporaryOutput::new(&marker_path);
         let mut file = File::create(&marker_temporary.path).map_err(|error| error.to_string())?;
-        write!(file, "{marker}{frames}\n").map_err(|error| error.to_string())?;
+        writeln!(file, "{marker}{frames}").map_err(|error| error.to_string())?;
         file.sync_all().map_err(|error| error.to_string())?;
         check_cancelled(cancelled)?;
         fs::rename(&marker_temporary.path, &marker_path).map_err(|error| error.to_string())?;
@@ -571,54 +571,46 @@ fn encode_chunk(
     video: VideoPreferences,
 ) -> Result<u64, String> {
     let executable = crate::media_tools::executable("ffmpeg");
-    encode_chunk_with_executable(
-        source,
-        destination,
-        index,
-        size,
-        cancelled,
-        process,
-        &executable,
-        video,
-    )
-}
-
-fn encode_chunk_with_executable(
-    source: &Path,
-    destination: &Path,
-    index: u64,
-    size: ProxySize,
-    cancelled: &AtomicBool,
-    process: &Mutex<Option<Child>>,
-    executable: &std::ffi::OsStr,
-    video: VideoPreferences,
-) -> Result<u64, String> {
     encode_chunk_with_limits(
-        source,
-        destination,
-        index,
-        size,
-        cancelled,
-        process,
-        executable,
-        video,
+        EncodeRequest {
+            source,
+            destination,
+            index,
+            size,
+            cancelled,
+            process,
+            executable: &executable,
+            video,
+        },
         Limits::encode,
         |hardware| Permit::acquire(cancelled, hardware),
     )
 }
 
-fn encode_chunk_with_limits(
-    source: &Path,
-    destination: &Path,
+#[derive(Clone, Copy)]
+struct EncodeRequest<'a> {
+    source: &'a Path,
+    destination: &'a Path,
     index: u64,
     size: ProxySize,
-    cancelled: &AtomicBool,
-    process: &Mutex<Option<Child>>,
-    executable: &std::ffi::OsStr,
+    cancelled: &'a AtomicBool,
+    process: &'a Mutex<Option<Child>>,
+    executable: &'a std::ffi::OsStr,
     video: VideoPreferences,
+}
+
+fn encode_chunk_with_limits(
+    request: EncodeRequest<'_>,
     limits: impl Fn(bool) -> Limits,
     acquire: impl Fn(bool) -> Result<Option<Permit>, String>,
 ) -> Result<u64, String> {
+    let EncodeRequest {
+        cancelled,
+        process,
+        executable,
+        video,
+        ..
+    } = request;
     let mut hardware_busy = false;
     for encoder in proxy_encoder::candidates_for_mode(executable, cancelled, process, video.encode)?
     {
@@ -635,19 +627,7 @@ fn encode_chunk_with_limits(
             if encoder.is_hardware() && proxy_encoder::has_failed(executable, encoder) {
                 continue;
             }
-            match encode_chunk_using(
-                source,
-                destination,
-                index,
-                size,
-                cancelled,
-                process,
-                executable,
-                encoder,
-                decoder,
-                permit,
-                limits(hardware),
-            ) {
+            match encode_chunk_using(request, encoder, decoder, permit, limits(hardware)) {
                 Ok(frames) => return Ok(frames),
                 Err(error) => {
                     // Cancellation is never a hardware failure and must not start
@@ -671,18 +651,22 @@ fn encode_chunk_with_limits(
 }
 
 fn encode_chunk_using(
-    source: &Path,
-    destination: &Path,
-    index: u64,
-    size: ProxySize,
-    cancelled: &AtomicBool,
-    process: &Mutex<Option<Child>>,
-    executable: &std::ffi::OsStr,
+    request: EncodeRequest<'_>,
     encoder: ProxyEncoder,
     decoder: VideoDecoder,
     permit: Permit,
     limits: Limits,
 ) -> Result<u64, String> {
+    let EncodeRequest {
+        source,
+        destination,
+        index,
+        size,
+        cancelled,
+        process,
+        executable,
+        ..
+    } = request;
     let filter = format!(
         "fps={PROXY_FPS},scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS",
         size.width, size.height, size.width, size.height
@@ -951,16 +935,18 @@ mod tests {
         for index in 0..2 {
             let output = fixture.0.join(format!("fallback-{index}.ts"));
             let frames = encode_chunk_with_limits(
-                &fixture.source(),
-                &output,
-                index,
-                size(),
-                &cancel,
-                &process,
-                executable.as_os_str(),
-                VideoPreferences {
-                    decode: crate::preferences::AccelerationMode::Software,
-                    ..VideoPreferences::default()
+                EncodeRequest {
+                    source: &fixture.source(),
+                    destination: &output,
+                    index,
+                    size: size(),
+                    cancelled: &cancel,
+                    process: &process,
+                    executable: executable.as_os_str(),
+                    video: VideoPreferences {
+                        decode: crate::preferences::AccelerationMode::Software,
+                        ..VideoPreferences::default()
+                    },
                 },
                 Limits::encode,
                 |hardware| admission(&cancel, hardware),
@@ -992,16 +978,18 @@ mod tests {
         let admission = proxy_process::isolated_admission();
         let worker = thread::spawn(move || {
             encode_chunk_with_limits(
-                &source,
-                &destination,
-                0,
-                size(),
-                &job_cancelled,
-                &job_process,
-                executable.as_os_str(),
-                VideoPreferences {
-                    decode: crate::preferences::AccelerationMode::Software,
-                    ..VideoPreferences::default()
+                EncodeRequest {
+                    source: &source,
+                    destination: &destination,
+                    index: 0,
+                    size: size(),
+                    cancelled: &job_cancelled,
+                    process: &job_process,
+                    executable: executable.as_os_str(),
+                    video: VideoPreferences {
+                        decode: crate::preferences::AccelerationMode::Software,
+                        ..VideoPreferences::default()
+                    },
                 },
                 Limits::encode,
                 |hardware| admission(&job_cancelled, hardware),
@@ -1061,16 +1049,18 @@ mod tests {
             workers.push(thread::spawn(move || {
                 let cancelled = AtomicBool::new(false);
                 let frames = encode_chunk_with_limits(
-                    &source,
-                    &destination,
-                    index,
-                    size(),
-                    &cancelled,
-                    &Mutex::new(None),
-                    executable.as_os_str(),
-                    VideoPreferences {
-                        decode: crate::preferences::AccelerationMode::Software,
-                        ..VideoPreferences::default()
+                    EncodeRequest {
+                        source: &source,
+                        destination: &destination,
+                        index,
+                        size: size(),
+                        cancelled: &cancelled,
+                        process: &Mutex::new(None),
+                        executable: executable.as_os_str(),
+                        video: VideoPreferences {
+                            decode: crate::preferences::AccelerationMode::Software,
+                            ..VideoPreferences::default()
+                        },
                     },
                     |hardware| {
                         if hardware {
@@ -1141,16 +1131,18 @@ mod tests {
                     let cancel = AtomicBool::new(false);
                     assert_eq!(
                         encode_chunk_with_limits(
-                            &source,
-                            &destination,
-                            0,
-                            size(),
-                            &cancel,
-                            &Mutex::new(None),
-                            executable.as_os_str(),
-                            VideoPreferences {
-                                decode: crate::preferences::AccelerationMode::Software,
-                                ..VideoPreferences::default()
+                            EncodeRequest {
+                                source: &source,
+                                destination: &destination,
+                                index: 0,
+                                size: size(),
+                                cancelled: &cancel,
+                                process: &Mutex::new(None),
+                                executable: executable.as_os_str(),
+                                video: VideoPreferences {
+                                    decode: crate::preferences::AccelerationMode::Software,
+                                    ..VideoPreferences::default()
+                                },
                             },
                             Limits::encode,
                             |hardware| admission(&cancel, hardware)

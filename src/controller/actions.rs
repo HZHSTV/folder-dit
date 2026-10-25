@@ -71,22 +71,21 @@ impl Controller {
             }
             self.model.is_playing = false;
         }
-        if let Some(root) = &self.model.project_root {
-            if let Err(error) = self.model.preferences.save(root) {
-                self.model.message = format!("播放设置保存失败：{error}");
-            }
+        if let Some(root) = &self.model.project_root
+            && let Err(error) = self.model.preferences.save(root)
+        {
+            self.model.message = format!("播放设置保存失败：{error}");
         }
     }
 
     pub(crate) fn set_file_view(&mut self, file_view: FileView) {
         self.model.preferences.file_view = file_view;
         self.model.scroll_to_selected = true;
-        if self.model.config_error.is_none() {
-            if let Some(root) = &self.model.project_root {
-                if let Err(error) = self.model.preferences.save(root) {
-                    self.model.message = format!("视图设置保存失败：{error}");
-                }
-            }
+        if self.model.config_error.is_none()
+            && let Some(root) = &self.model.project_root
+            && let Err(error) = self.model.preferences.save(root)
+        {
+            self.model.message = format!("视图设置保存失败：{error}");
         }
     }
 

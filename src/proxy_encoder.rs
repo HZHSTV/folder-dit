@@ -181,10 +181,10 @@ pub fn mark_failed(executable: &OsStr, encoder: ProxyEncoder) {
     if !encoder.is_hardware() {
         return;
     }
-    if let Ok(state) = state_for(executable) {
-        if let Ok(mut state) = state.lock() {
-            state.failed.insert(encoder);
-        }
+    if let Ok(state) = state_for(executable)
+        && let Ok(mut state) = state.lock()
+    {
+        state.failed.insert(encoder);
     }
 }
 

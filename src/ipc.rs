@@ -161,11 +161,9 @@ fn run_session(
                 &serde_json::json!({"event": "state", "state": session.snapshot()}),
             )
             .map_err(|error| error.to_string())?;
-            if snapshot || state != last_state {
-                if enqueue_optional(writer, state.clone())? {
-                    last_state = state;
-                    published_selection = (session.generation, session.controller.model.selected);
-                }
+            if (snapshot || state != last_state) && enqueue_optional(writer, state.clone())? {
+                last_state = state;
+                published_selection = (session.generation, session.controller.model.selected);
             }
             state_at = Instant::now();
         }

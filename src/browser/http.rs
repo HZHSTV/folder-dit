@@ -146,10 +146,10 @@ fn read_request(mut stream: TcpStream) -> Result<Request, String> {
                 return Err("Headers too large".into());
             }
         }
-        if let Some((_, _, _, end, body_length)) = &parsed {
-            if bytes.len() >= end + body_length {
-                break;
-            }
+        if let Some((_, _, _, end, body_length)) = &parsed
+            && bytes.len() >= end + body_length
+        {
+            break;
         }
     }
     let (method, url, headers, end, body_length) = parsed.unwrap();

@@ -16,10 +16,10 @@ impl FolderApp {
                         self.controller.set_file_view(file_view);
                     }
                 });
-                if self.controller.model.preferences.file_view == FileView::Tree {
-                    if let Some(root) = &self.controller.model.project_root {
-                        ui.strong(root.file_name().unwrap_or_default().to_string_lossy());
-                    }
+                if self.controller.model.preferences.file_view == FileView::Tree
+                    && let Some(root) = &self.controller.model.project_root
+                {
+                    ui.strong(root.file_name().unwrap_or_default().to_string_lossy());
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
