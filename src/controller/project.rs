@@ -265,15 +265,9 @@ impl Controller {
                                     first
                                 ));
                             }
-                            if let Some(report) = self.model.organization_report.clone() {
-                                self.model.message = format!("{report}；{}", self.model.message);
-                            }
                         }
                         Err(error) => {
                             self.model.message = format!("扫描失败：{error}");
-                            if let Some(report) = self.model.organization_report.clone() {
-                                self.model.message = format!("{report}；{}", self.model.message);
-                            }
                         }
                     }
                 }
