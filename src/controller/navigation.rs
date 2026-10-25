@@ -1,29 +1,6 @@
 use super::*;
 
 impl Controller {
-    pub(crate) fn request_thumbnail(
-        &mut self,
-        path: PathBuf,
-        media_type: folder::MediaType,
-        repaint: &Repaint,
-    ) {
-        if self.model.thumbnails.contains_key(&path)
-            || self.pending_thumbnails.contains(&path)
-            || self.failed_thumbnails.contains(&path)
-            || !self.pending_thumbnails.insert(path.clone())
-        {
-            return;
-        }
-        let sender = self.worker_sender.clone();
-        let repaint = repaint.clone();
-        let decode = self.model.preferences.video.decode;
-        thread::spawn(move || {
-            let result = load_thumbnail(&path, media_type, decode);
-            let _ = sender.send(WorkerResult::Thumbnail(path, result));
-            repaint.request_repaint();
-        });
-    }
-
     pub(crate) fn select_media(&mut self, index: usize, repaint: &Repaint) {
         if index < self.model.items.len() {
             self.model.selected = Some(index);

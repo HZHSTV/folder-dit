@@ -314,9 +314,9 @@ impl Session {
                     return Ok(());
                 }
                 for index in indices {
-                    if self.thumbnail_queue.len() >= 512 {
-                        break;
-                    }
+                    // Valid indices and deduplication bound this queue by the
+                    // loaded project. Keep every acknowledged request until
+                    // the controller's bounded worker queue accepts it.
                     if !self.thumbnail_queue.contains(&index) {
                         self.thumbnail_queue.push_back(index);
                     }

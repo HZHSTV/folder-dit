@@ -116,6 +116,7 @@ impl Controller {
         self.clear_buffered_ranges();
         self.model.scanning = true;
         self.model.scan_generation = self.model.scan_generation.wrapping_add(1);
+        self.cancel_thumbnails();
         let generation = self.model.scan_generation;
         self.model.message = "正在扫描项目文件夹并读取文件指纹…".to_string();
         let sender = self.worker_sender.clone();
@@ -297,17 +298,6 @@ impl Controller {
                         item.probe_error = Some(format!("图片无法读取：{error}"));
                     }
                 }
-                WorkerResult::Thumbnail(path, result) => {
-                    self.pending_thumbnails.remove(&path);
-                    match result {
-                        Ok(image) => {
-                            self.model.thumbnails.insert(path, image);
-                        }
-                        Err(_) => {
-                            self.failed_thumbnails.insert(path);
-                        }
-                    }
-                }
                 WorkerResult::Preview(generation, path, position, result) => {
                     if generation == self.preview_generation
                         && self.preview_request.as_ref() == Some(&(path.clone(), position))
@@ -359,5 +349,6 @@ impl Controller {
                 _ => {}
             }
         }
+        self.poll_thumbnails(context);
     }
 }

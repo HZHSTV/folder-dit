@@ -7,10 +7,11 @@ mod preview;
 mod project;
 mod proxy;
 mod tagging;
+mod thumbnails;
 
 use crate::model::*;
 use crate::presentation::Repaint;
-use crate::services::media::{DecodedImage, load_preview_image, load_thumbnail};
+use crate::services::media::{DecodedImage, load_preview_image};
 use crate::services::playback::*;
 use folder::idle_proxy::{IdleProxyStatus, IdleProxyWorker};
 use folder::media_identity::{
@@ -49,6 +50,7 @@ pub(crate) struct Controller {
     pub(crate) pending_probes: HashSet<PathBuf>,
     pub(crate) pending_thumbnails: HashSet<PathBuf>,
     pub(crate) failed_thumbnails: HashSet<PathBuf>,
+    thumbnail_work: thumbnails::ThumbnailWork,
     pub(crate) preview_request: Option<(PathBuf, u64)>,
     pub(crate) preview_generation: u64,
     pub(crate) preview_change_at: Option<Instant>,
@@ -77,6 +79,7 @@ impl Default for Controller {
             pending_probes: HashSet::new(),
             pending_thumbnails: HashSet::new(),
             failed_thumbnails: HashSet::new(),
+            thumbnail_work: thumbnails::ThumbnailWork::default(),
             preview_request: None,
             preview_generation: 0,
             preview_change_at: None,
@@ -122,7 +125,6 @@ pub(crate) enum WorkerResult {
         u64,
         Result<Vec<(f64, f64)>, String>,
     ),
-    Thumbnail(PathBuf, Result<DecodedImage, String>),
     VideoExport(PathBuf, Result<(), String>),
 }
 
@@ -133,6 +135,7 @@ pub(crate) struct VideoExportJob {
 
 impl Drop for Controller {
     fn drop(&mut self) {
+        self.cancel_thumbnails();
         if let Some(job) = self.tools_job.take() {
             job.cancel.store(true, Ordering::Relaxed);
             let _ = job.worker.join();
@@ -143,6 +146,7 @@ impl Drop for Controller {
             job.cancel.store(true, Ordering::Relaxed);
             let _ = job.worker.join();
         }
+        self.drain_thumbnails();
         if let Some(path) = &self.model.tag_path
             && let Err(error) = self.model.tags.save_sqlite(path)
         {

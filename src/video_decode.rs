@@ -2,7 +2,7 @@
 //! scale/pad filters and RGBA views; do not request GPU-only output surfaces.
 use crate::preferences::AccelerationMode;
 use crate::proxy::{CHUNK_FRAMES, ProxySize};
-use crate::proxy_process::{self, Files, FrameOutput, Limits, Permit};
+use crate::proxy_process::{self, AdmissionError, Files, FrameOutput, Limits, Permit};
 use std::path::Path;
 use std::process::Command;
 use std::sync::{
@@ -246,47 +246,109 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result<(), String> {
     }
 }
 
-/// One bounded thumbnail request, with GPU admission shared with encoders.
+/// A busy process pool is temporary and must not mark the media unreadable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThumbnailError {
+    Busy,
+    Cancelled,
+    Failed(String),
+}
+
+impl std::fmt::Display for ThumbnailError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy => formatter.write_str("视频处理资源繁忙，请稍后重试"),
+            Self::Cancelled => formatter.write_str("缩略图解码已取消"),
+            Self::Failed(error) => formatter.write_str(error),
+        }
+    }
+}
+
+impl std::error::Error for ThumbnailError {}
+
+impl From<AdmissionError> for ThumbnailError {
+    fn from(error: AdmissionError) -> Self {
+        match error {
+            AdmissionError::Busy => Self::Busy,
+            AdmissionError::Cancelled => Self::Cancelled,
+            AdmissionError::Failed(error) => Self::Failed(error),
+        }
+    }
+}
+
+/// Compatibility wrapper for callers that do not schedule cancellable retries.
 pub fn thumbnail(path: &Path, mode: AccelerationMode) -> Result<Vec<u8>, String> {
+    thumbnail_with_cancel(path, mode, &AtomicBool::new(false)).map_err(|error| error.to_string())
+}
+
+/// One bounded thumbnail request, with GPU admission shared with encoders.
+pub fn thumbnail_with_cancel(
+    path: &Path,
+    mode: AccelerationMode,
+    cancelled: &AtomicBool,
+) -> Result<Vec<u8>, ThumbnailError> {
     let [width, height] = THUMBNAIL_SIZE;
     let filter = format!(
         "scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
     );
-    let cancel = AtomicBool::new(false);
+    thumbnail_with_backend(
+        VideoDecoder::candidates(mode),
+        cancelled,
+        |hardware| Permit::acquire_typed(cancelled, hardware),
+        |decoder| {
+            let mut command = Command::new(crate::media_tools::executable("ffmpeg"));
+            decoder.append_args(&mut command);
+            command
+                .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+                .arg(path)
+                .args([
+                    "-map",
+                    "0:v:0",
+                    "-an",
+                    "-sn",
+                    "-dn",
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    &filter,
+                    "-threads",
+                    "2",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-",
+                ]);
+            command
+        },
+    )
+}
+
+fn thumbnail_with_backend(
+    decoders: &[VideoDecoder],
+    cancelled: &AtomicBool,
+    acquire: impl Fn(bool) -> Result<Option<Permit>, AdmissionError>,
+    command: impl Fn(VideoDecoder) -> Command,
+) -> Result<Vec<u8>, ThumbnailError> {
     let process = Mutex::new(None);
     let mut last_error = "无法读取视频缩略图".to_string();
-    for &decoder in VideoDecoder::candidates(mode) {
-        let Some(permit) = Permit::acquire(&cancel, decoder.is_hardware())? else {
+    for &decoder in decoders {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(ThumbnailError::Cancelled);
+        }
+        let Some(permit) = acquire(decoder.is_hardware())? else {
+            // A reserved GPU can still leave a process slot for software.
             continue;
         };
-        let mut command = Command::new(crate::media_tools::executable("ffmpeg"));
-        decoder.append_args(&mut command);
-        command
-            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
-            .arg(path)
-            .args([
-                "-map",
-                "0:v:0",
-                "-an",
-                "-sn",
-                "-dn",
-                "-frames:v",
-                "1",
-                "-vf",
-                &filter,
-                "-threads",
-                "2",
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "rgb24",
-                "-",
-            ]);
+        if cancelled.load(Ordering::Acquire) {
+            return Err(ThumbnailError::Cancelled);
+        }
         let result = proxy_process::run(
-            command,
-            Files::new(&std::env::temp_dir().join("folder-thumbnail"))?,
+            command(decoder),
+            Files::new(&std::env::temp_dir().join("folder-thumbnail"))
+                .map_err(ThumbnailError::Failed)?,
             permit,
-            &cancel,
+            cancelled,
             &process,
             Limits {
                 wall: Duration::from_secs(if decoder.is_hardware() { 5 } else { 30 }),
@@ -295,11 +357,14 @@ pub fn thumbnail(path: &Path, mode: AccelerationMode) -> Result<Vec<u8>, String>
             },
             || {},
         );
+        if cancelled.load(Ordering::Acquire) {
+            return Err(ThumbnailError::Cancelled);
+        }
         match result {
             Ok(completed)
                 if completed.status.success() && completed.stdout.len() == THUMBNAIL_RGB_BYTES =>
             {
-                return Ok(completed.stdout.clone());
+                return Ok(completed.stdout);
             }
             Ok(completed) => {
                 last_error = format!(
@@ -310,7 +375,10 @@ pub fn thumbnail(path: &Path, mode: AccelerationMode) -> Result<Vec<u8>, String>
             Err(error) => last_error = error,
         }
     }
-    Err(last_error)
+    if cancelled.load(Ordering::Acquire) {
+        return Err(ThumbnailError::Cancelled);
+    }
+    Err(ThumbnailError::Failed(last_error))
 }
 
 impl VideoDecoder {
@@ -354,6 +422,151 @@ mod tests {
         let candidates = VideoDecoder::candidates(AccelerationMode::Hardware);
         assert_eq!(candidates.last(), Some(&VideoDecoder::Software));
         assert_eq!(candidates.contains(&VideoDecoder::D3d11va), cfg!(windows));
+    }
+
+    #[test]
+    fn cancelled_thumbnail_request_does_not_need_media_or_processes() {
+        assert_eq!(
+            thumbnail_with_cancel(
+                Path::new("missing-thumbnail-source"),
+                AccelerationMode::Hardware,
+                &AtomicBool::new(true),
+            )
+            .unwrap_err(),
+            ThumbnailError::Cancelled
+        );
+    }
+
+    #[cfg(unix)]
+    mod thumbnails {
+        use super::*;
+        use std::fs;
+        use std::sync::atomic::AtomicUsize;
+        use std::thread;
+        use std::time::Instant;
+
+        fn copy_pixels(path: &Path) -> Command {
+            let mut command = Command::new("sh");
+            command.args(["-c", "cat \"$PIXELS\""]).env("PIXELS", path);
+            command
+        }
+
+        #[test]
+        fn saturated_pool_is_retryable_and_distinct_from_decode_failure() {
+            let source = Files::new(&std::env::temp_dir().join("thumbnail-fixture")).unwrap();
+            let pixels = vec![127; THUMBNAIL_RGB_BYTES];
+            fs::write(&source.output, &pixels).unwrap();
+            let cancel = AtomicBool::new(false);
+            let admission = proxy_process::isolated_typed_admission(Duration::from_millis(200));
+            let mut held: Vec<_> = (0..8)
+                .map(|_| admission(&cancel, false).unwrap().unwrap())
+                .collect();
+            let attempts = AtomicUsize::new(0);
+            let request = || {
+                thumbnail_with_backend(
+                    &[VideoDecoder::Software],
+                    &cancel,
+                    |hardware| admission(&cancel, hardware),
+                    |_| {
+                        attempts.fetch_add(1, Ordering::Relaxed);
+                        copy_pixels(&source.output)
+                    },
+                )
+            };
+            assert_eq!(request().unwrap_err(), ThumbnailError::Busy);
+            assert_eq!(attempts.load(Ordering::Relaxed), 0);
+            cancel.store(true, Ordering::Release);
+            assert_eq!(request().unwrap_err(), ThumbnailError::Cancelled);
+            assert_eq!(attempts.load(Ordering::Relaxed), 0);
+            cancel.store(false, Ordering::Release);
+            drop(held.pop());
+            assert_eq!(request().unwrap(), pixels);
+            assert_eq!(attempts.load(Ordering::Relaxed), 1);
+
+            let failed = thumbnail_with_backend(
+                &[VideoDecoder::Software],
+                &cancel,
+                |hardware| admission(&cancel, hardware),
+                |_| {
+                    let mut command = Command::new("sh");
+                    command.args(["-c", "printf 'unsupported media' >&2; exit 7"]);
+                    command
+                },
+            );
+            assert!(
+                matches!(failed, Err(ThumbnailError::Failed(error)) if error.contains("unsupported media"))
+            );
+            assert_eq!(request().unwrap(), pixels);
+        }
+
+        #[test]
+        fn busy_hardware_uses_software_without_poisoning_later_requests() {
+            let source = Files::new(&std::env::temp_dir().join("thumbnail-fixture")).unwrap();
+            let pixels = vec![43; THUMBNAIL_RGB_BYTES];
+            fs::write(&source.output, &pixels).unwrap();
+            let cancel = AtomicBool::new(false);
+            let admission = proxy_process::isolated_typed_admission(Duration::from_millis(200));
+            let hardware = admission(&cancel, true).unwrap().unwrap();
+            let attempts = Mutex::new(Vec::new());
+            let request = || {
+                thumbnail_with_backend(
+                    &[VideoDecoder::VideoToolbox, VideoDecoder::Software],
+                    &cancel,
+                    |hardware| admission(&cancel, hardware),
+                    |decoder| {
+                        attempts.lock().unwrap().push(decoder);
+                        copy_pixels(&source.output)
+                    },
+                )
+            };
+            assert_eq!(request().unwrap(), pixels);
+            assert_eq!(*attempts.lock().unwrap(), [VideoDecoder::Software]);
+            drop(hardware);
+            assert_eq!(request().unwrap(), pixels);
+            assert_eq!(
+                *attempts.lock().unwrap(),
+                [VideoDecoder::Software, VideoDecoder::VideoToolbox]
+            );
+        }
+
+        #[test]
+        fn cancelling_active_thumbnail_stops_without_software_fallback() {
+            let fixture = Files::new(&std::env::temp_dir().join("thumbnail-cancel")).unwrap();
+            let cancel = AtomicBool::new(false);
+            let admission = proxy_process::isolated_typed_admission(Duration::from_secs(5));
+            let attempts = AtomicUsize::new(0);
+            thread::scope(|scope| {
+                let worker = scope.spawn(|| {
+                    thumbnail_with_backend(
+                        &[VideoDecoder::VideoToolbox, VideoDecoder::Software],
+                        &cancel,
+                        |hardware| admission(&cancel, hardware),
+                        |_| {
+                            attempts.fetch_add(1, Ordering::Relaxed);
+                            let mut command = Command::new("sh");
+                            command
+                                .args(["-c", "printf ready > \"$READY\"; exec sleep 30"])
+                                .env("READY", &fixture.output);
+                            command
+                        },
+                    )
+                });
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while fs::metadata(&fixture.output).unwrap().len() == 0 && Instant::now() < deadline
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                let started = fs::metadata(&fixture.output).unwrap().len() > 0;
+                cancel.store(true, Ordering::Release);
+                let result = worker.join().unwrap();
+                assert!(started, "thumbnail child never started");
+                assert_eq!(result.unwrap_err(), ThumbnailError::Cancelled);
+                assert_eq!(attempts.load(Ordering::Relaxed), 1);
+            });
+            // Cancellation returned the isolated hardware/process reservation.
+            cancel.store(false, Ordering::Release);
+            assert!(admission(&cancel, true).unwrap().is_some());
+        }
     }
 
     #[cfg(unix)]
