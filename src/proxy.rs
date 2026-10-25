@@ -1278,8 +1278,23 @@ mod tests {
         }
         assert!(worker.join().unwrap().unwrap_err().contains("取消"));
         assert!(process.lock().unwrap().is_none());
-        for directory in fs::read_dir(fixture.0.join("cache")).unwrap() {
-            assert_eq!(fs::read_dir(directory.unwrap().path()).unwrap().count(), 0);
+        // Cancellation may hand a slow-exiting child to the background reaper.
+        // Its staging files stay owned until exit, after the worker has returned.
+        let cleanup_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let remaining: Vec<_> = fs::read_dir(fixture.0.join("cache"))
+                .unwrap()
+                .flat_map(|directory| fs::read_dir(directory.unwrap().path()).unwrap())
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            if remaining.is_empty() {
+                break;
+            }
+            assert!(
+                Instant::now() < cleanup_deadline,
+                "cancelled encoder files were not reaped: {remaining:?}"
+            );
+            thread::sleep(Duration::from_millis(20));
         }
         assert!(chunk(&fixture, 0).is_some());
     }

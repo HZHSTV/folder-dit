@@ -1071,6 +1071,60 @@ mod tests {
         }
 
         #[test]
+        fn background_reaper_releases_deferred_child_resources_after_exit() {
+            let fixture = Fixture::new();
+            let pool = Pool::start().unwrap();
+            let cancel = AtomicBool::new(false);
+            let permit =
+                Permit::acquire_from(Arc::clone(&pool), &cancel, true, Duration::from_secs(1))
+                    .unwrap()
+                    .unwrap();
+            let files = fixture.files();
+            let paths = [
+                files.output.clone(),
+                files.stdout.clone(),
+                files.stderr.clone(),
+            ];
+            let mut child = shell("read -r release")
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            // EOF releases the child even if an assertion panics. Keep it alive
+            // deterministically while checking ownership, without a sleep race.
+            let release = child.stdin.take().unwrap();
+            defer(child, files, permit);
+            assert!(paths.iter().all(|path| path.exists()));
+            assert_eq!(pool.active.load(Ordering::Acquire), 1);
+            assert!(pool.hardware_busy.load(Ordering::Acquire));
+            assert!(pool.retired_hardware.load(Ordering::Acquire));
+            drop(release);
+
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let remaining: Vec<_> = paths.iter().filter(|path| path.exists()).collect();
+                let active = pool.active.load(Ordering::Acquire);
+                let hardware_busy = pool.hardware_busy.load(Ordering::Acquire);
+                let retired_hardware = pool.retired_hardware.load(Ordering::Acquire);
+                let retired = pool.retired.lock().unwrap().len();
+                if remaining.is_empty()
+                    && active == 0
+                    && !hardware_busy
+                    && !retired_hardware
+                    && retired == 0
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "background reaper did not release resources: paths={remaining:?}, \
+                     active={active}, hardware_busy={hardware_busy}, \
+                     retired_hardware={retired_hardware}, retired={retired}"
+                );
+                thread::sleep(POLL);
+            }
+        }
+
+        #[test]
         fn cancellation_wins_over_timeout_and_does_not_mark_hardware_failed() {
             let fixture = Fixture::new();
             let cancel = Arc::new(AtomicBool::new(false));
