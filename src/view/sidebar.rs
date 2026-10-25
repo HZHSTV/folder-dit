@@ -7,6 +7,9 @@ impl FolderApp {
             .resizable(true)
             .default_width(390.0)
             .show(context, |ui| {
+                if self.controller.organization_running() {
+                    ui.disable();
+                }
                 ui.horizontal(|ui| {
                     ui.heading("素材区");
                     let mut file_view = self.controller.model.preferences.file_view;
@@ -16,10 +19,10 @@ impl FolderApp {
                         self.controller.set_file_view(file_view);
                     }
                 });
-                if self.controller.model.preferences.file_view == FileView::Tree {
-                    if let Some(root) = &self.controller.model.project_root {
-                        ui.strong(root.file_name().unwrap_or_default().to_string_lossy());
-                    }
+                if self.controller.model.preferences.file_view == FileView::Tree
+                    && let Some(root) = &self.controller.model.project_root
+                {
+                    ui.strong(root.file_name().unwrap_or_default().to_string_lossy());
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {

@@ -390,10 +390,10 @@ pub(super) fn validate_media(store: &TagStore) -> Result<(), String> {
     }
     let mut ids = HashSet::new();
     for record in store.media_records.values() {
-        if let Some(id) = record.id {
-            if id <= 0 || !ids.insert(id) {
-                return Err("素材 ID 无效或重复".into());
-            }
+        if let Some(id) = record.id
+            && (id <= 0 || !ids.insert(id))
+        {
+            return Err("素材 ID 无效或重复".into());
         }
         match (
             record.size_bytes,
@@ -452,17 +452,17 @@ fn write_store(db: Db, store: &TagStore, trust_ids: bool) -> Result<(), String> 
                     db,
                     &format!("SELECT relative_path FROM media WHERE id={id}"),
                 )?;
-                if let Some(row) = rows.first() {
-                    if cell(row, 0)? != path.to_str().ok_or("素材路径无效")? {
-                        let staged = format!(".dit-folder-id-staging-{id}-{}", std::process::id());
-                        execute(
-                            db,
-                            &format!(
-                                "UPDATE media SET relative_path={} WHERE id={id}",
-                                sql_text(&staged)?
-                            ),
-                        )?;
-                    }
+                if let Some(row) = rows.first()
+                    && cell(row, 0)? != path.to_str().ok_or("素材路径无效")?
+                {
+                    let staged = format!(".dit-folder-id-staging-{id}-{}", std::process::id());
+                    execute(
+                        db,
+                        &format!(
+                            "UPDATE media SET relative_path={} WHERE id={id}",
+                            sql_text(&staged)?
+                        ),
+                    )?;
                 }
             }
         }

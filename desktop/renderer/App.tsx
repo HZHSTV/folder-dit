@@ -11,7 +11,7 @@ import {
   Tooltip,
 } from "antd";
 import zhCN from "antd/locale/zh_CN";
-import type { AppearanceMode } from "../shared/protocol";
+import type { AccelerationMode, AppearanceMode } from "../shared/protocol";
 import {
   DatabaseOutlined,
   FolderOpenOutlined,
@@ -43,14 +43,20 @@ export function App() {
   const [nativeBusy, setNativeBusy] = useState(false);
   const [databaseMenuOpen, setDatabaseMenuOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [videoOpen, setVideoOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [toolsDismissed, setToolsDismissed] = useState(false);
+  const [videoDraft, setVideoDraft] = useState<{ decode: AccelerationMode; encode: AccelerationMode }>({ decode: "software", encode: "hardware" });
   const [closed, setClosed] = useState(false);
+  const [copySettingsBusy, setCopySettingsBusy] = useState(false);
   const appearance = state?.appearance.mode ?? "auto";
   const appearanceTheme = useAppearance(appearance);
   const proxyOpen = Boolean(state?.proxyLocationNeeded);
   const organizeOpen = state?.organizePlan !== null && state?.organizePlan !== undefined;
+  const toolsVisible = toolsOpen || Boolean(state?.mediaTools.error && !toolsDismissed);
   const localDialogOpen =
-    rulesOpen || proxyOpen || organizeOpen || databaseMenuOpen || appearanceOpen;
-  const dialogOpen = localDialogOpen || nativeBusy || closed;
+    rulesOpen || proxyOpen || organizeOpen || databaseMenuOpen || appearanceOpen || videoOpen || toolsVisible;
+  const dialogOpen = localDialogOpen || nativeBusy || closed || Boolean(state?.organizing);
   useKeyboard(state, dialogOpen, send);
   useEffect(() => {
     // Native pickers own their backend dialog guard; restore local modal state
@@ -61,6 +67,7 @@ export function App() {
   }, [localDialogOpen, nativeBusy, closed, Boolean(state), send]);
   useEffect(() => {
     setRulesOpen(false);
+    setVideoOpen(false);
   }, [state?.projectGeneration]);
   async function native(action: () => Promise<void>) {
     setNativeBusy(true);
@@ -70,7 +77,7 @@ export function App() {
       setNativeBusy(false);
     }
   }
-  const projectReady = Boolean(state?.projectRoot && !nativeBusy && !closed);
+  const projectReady = Boolean(state?.projectRoot && !nativeBusy && !closed && !state.organizing);
   const tagReady = projectReady && !state?.tagError;
   const configReady = projectReady && !state?.configError;
   const selected = state?.items.find((item) => item.index === state.selected);
@@ -129,7 +136,7 @@ export function App() {
             </label>
             <Button
               icon={<FolderOpenOutlined />}
-              disabled={nativeBusy || closed}
+              disabled={nativeBusy || closed || state?.organizing}
               onClick={() => {
                 void native(() => window.folder.chooseProject());
               }}
@@ -211,6 +218,16 @@ export function App() {
             </Dropdown>
           </div>
           <div className="preferences">
+            <Button disabled={!state || nativeBusy || closed || state.exporting || state.organizing} onClick={() => setToolsOpen(true)}>FFmpeg 工具</Button>
+            <Button
+              disabled={!configReady || state?.exporting}
+              onClick={() => {
+                if (state) setVideoDraft(state.preferences.video);
+                setVideoOpen(true);
+              }}
+            >
+              视频处理
+            </Button>
             <Checkbox
               disabled={!configReady}
               checked={state?.preferences.autoplay ?? true}
@@ -232,17 +249,6 @@ export function App() {
                 }}
               >
                 闲时准备代理
-              </Checkbox>
-            </Tooltip>
-            <Tooltip title="macOS 使用 VideoToolbox 解码视频和代理；不支持的格式由 FFmpeg 回退到软件解码。设置保存在此项目。">
-              <Checkbox
-                disabled={!configReady || !state?.preferences.hardwareDecodeAvailable}
-                checked={state?.preferences.hardwareDecode ?? true}
-                onChange={(event) => {
-                  void send({ type: "hardware_decode", enabled: event.target.checked });
-                }}
-              >
-                硬件解码
               </Checkbox>
             </Tooltip>
             <Button
@@ -292,6 +298,17 @@ export function App() {
             description={state.appearance.error}
           />
         )}
+        {state?.organizationReport && (
+          <Alert
+            key={state.organizationReport}
+            className="app-alert"
+            type="info"
+            showIcon
+            closable
+            title="目录整理结果"
+            description={state.organizationReport}
+          />
+        )}
         {closed ? (
           <main className="welcome">
             <span className="welcome-icon">
@@ -336,7 +353,7 @@ export function App() {
             </div>
           </main>
         ) : (
-          <main className="workspace">
+          <main className="workspace" inert={state.organizing} aria-busy={state.organizing}>
             <Library
               key={state.projectGeneration}
               state={state}
@@ -367,6 +384,14 @@ export function App() {
             {closed ? "本地服务已停止" : state?.message || "正在连接…"}
           </span>
           {state?.scanning && <Spin size="small" />}
+          {state?.organizing && (
+            <>
+              <Spin size="small" />
+              <Button size="small" danger onClick={() => { void send({ type: "cancel_organization" }); }}>
+                取消整理
+              </Button>
+            </>
+          )}
           {state?.exporting && (
             <>
               <Spin size="small" />
@@ -410,15 +435,33 @@ export function App() {
             <Button
               key="execute"
               type="primary"
-              disabled={movable === 0 || Boolean(state?.scanning)}
+              disabled={movable === 0 || Boolean(state?.scanning || state?.organizing) || copySettingsBusy}
               onClick={() => { void send({ type: "execute_organization" }); }}
             >
               执行可移动项
             </Button>,
           ]}
         >
-          <p>目标目录按分类层级、镜头类别层级依次生成；未分类素材保留在原位置。同名文件会追加序号，不会覆盖。</p>
+          <p>目标目录按分类层级、镜头类别层级依次生成；未分类素材保留在原位置。同名文件会追加序号，不会覆盖。整理在后台执行，可在状态栏取消；已完成的移动会保留。</p>
           <p>计划 {organizePlan.length} 项：可移动 {movable}，预检受阻 {blocked}，无需移动 {organizePlan.length - movable - blocked}。</p>
+          <p>
+            <Checkbox
+              checked={state?.preferences.copyVerifyHash ?? true}
+              disabled={!configReady || copySettingsBusy}
+              onChange={async (event) => {
+                setCopySettingsBusy(true);
+                try {
+                  await send({ type: "copy_verification", enabled: event.target.checked });
+                } finally {
+                  setCopySettingsBusy(false);
+                }
+              }}
+            >
+              复制后校验文件内容（哈希）
+            </Checkbox>
+            <br />
+            <span>需要复制文件数据时生效。校验会增加读取时间；关闭后仍检查文件大小。此设置保存在当前项目。</span>
+          </p>
           <div className="organize-plan-list" role="table" aria-label="目录整理计划">
             <div className="organize-plan-row organize-plan-heading" role="row">
               <span role="columnheader">当前路径</span><span role="columnheader">目标路径</span><span role="columnheader">状态</span>
@@ -435,8 +478,55 @@ export function App() {
           </div>
         </Modal>
         <Modal
+          title="FFmpeg 视频工具"
+          open={toolsVisible}
+          onCancel={() => { setToolsOpen(false); setToolsDismissed(true); }}
+          footer={<Button onClick={() => { setToolsOpen(false); setToolsDismissed(true); }}>关闭</Button>}
+        >
+          <p>视频预览、导出和音频播放需要 FFmpeg、ffprobe 与 ffplay。</p>
+          {state?.mediaTools.checking ? <Spin tip="正在检查视频工具…"><div style={{ height: 48 }} /></Spin> : state?.mediaTools.error ? <Alert type="warning" title="视频工具尚未就绪" description={<span style={{ whiteSpace: "pre-wrap" }}>{state.mediaTools.error}</span>} /> : <Alert type="success" title="视频工具已就绪" />}
+          <p>已安装？选择 ffmpeg 可执行文件。它所在的目录需同时包含 ffprobe 和 ffplay；位置会保存到本机。</p>
+          <div className="button-row">
+            <Button disabled={nativeBusy || state?.mediaTools.checking || state?.exporting} onClick={() => { void native(() => window.folder.chooseMediaTools()); }}>选择 ffmpeg…</Button>
+            <Button disabled={nativeBusy || state?.mediaTools.checking || state?.exporting} onClick={() => { void send({ type: "check_media_tools" }); }}>重新检测</Button>
+          </div>
+          <p>尚未安装？下载安装脚本，运行后点击“重新检测”。脚本会安装工具并保存位置。</p>
+          <Button href={state?.mediaTools.platform === "windows" ? "/install-ffmpeg.ps1" : "/install-ffmpeg.sh"} download>下载安装脚本</Button>
+          <p className="muted">{state?.mediaTools.platform === "windows" ? "Windows：在下载目录打开 PowerShell，运行 powershell -ExecutionPolicy Bypass -File .\\install-ffmpeg.ps1。优先使用已安装的 winget、Scoop 或 Chocolatey，再尝试发布者下载。" : "macOS：在下载目录打开终端，运行 bash ./install-ffmpeg.sh。优先使用 Homebrew 或 MacPorts；Intel Mac 可回退到发布者下载，Apple Silicon 需要原生安装。"}</p>
+        </Modal>
+        <Modal
+          title="视频处理"
+          open={videoOpen}
+          onCancel={() => setVideoOpen(false)}
+          okText="保存"
+          cancelText="取消"
+          okButtonProps={{ disabled: !configReady || state?.exporting }}
+          onOk={() => {
+            void run(async () => {
+              await window.folder.command({ type: "video_acceleration", ...videoDraft });
+              setVideoOpen(false);
+            });
+          }}
+        >
+          <p>分别选择视频解码与编码方式，设置保存在当前项目。</p>
+          {([ ["decode", "视频解码"], ["encode", "视频编码"] ] as const).map(([key, label]) => (
+            <label key={key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBlock: 16 }}>
+              <span>{label}</span>
+              <Select<AccelerationMode>
+                aria-label={label}
+                style={{ width: 200 }}
+                value={videoDraft[key]}
+                options={[{ value: "software", label: "软件" }, { value: "hardware", label: "硬件优先" }]}
+                onChange={(value) => setVideoDraft((previous) => ({ ...previous, [key]: value }))}
+              />
+            </label>
+          ))}
+          <p className="muted">Windows 硬件解码使用 D3D11VA，硬件编码支持 NVIDIA、Intel 和 AMD；macOS 使用 VideoToolbox。硬件不可用或繁忙时自动回退到软件。</p>
+          <p className="muted">适用于缩略图、预览、代理与范围导出。切换时会重新准备预览；硬件导出的画质与文件大小可能和软件不同。</p>
+        </Modal>
+        <Modal
           title="代理缓存位置"
-          open={proxyOpen}
+          open={proxyOpen && !toolsVisible}
           onCancel={() => {
             void send({ type: "close_proxy_dialog" });
           }}

@@ -3,6 +3,7 @@
  */
 export type TagTree = 'category' | 'shot';
 export type AppearanceMode = 'auto' | 'light' | 'dark';
+export type AccelerationMode = 'software' | 'hardware';
 export interface TagRule {
   id: number;
   tree: TagTree;
@@ -41,6 +42,7 @@ export interface OrganizeMove {
   error: string | null;
 }
 export interface AppState {
+  mediaTools: { checking: boolean; error: string | null; platform: string };
   appearance: { mode: AppearanceMode; error: string | null };
   projectRoot: string | null;
   projectGeneration: number;
@@ -51,11 +53,13 @@ export interface AppState {
   scanning: boolean;
   organizePlan: OrganizeMove[] | null;
   exporting: boolean;
+  organizing: boolean;
+  organizationReport: string | null;
   tagError: string | null;
   configError: string | null;
   proxyLocationNeeded: boolean;
   proxyStatus: string | null;
-  preferences: { autoplay: boolean; fileView: 'tree' | 'list'; idleRender: boolean; hardwareDecode: boolean; hardwareDecodeAvailable: boolean };
+  preferences: { autoplay: boolean; fileView: 'tree' | 'list'; copyVerifyHash: boolean; idleRender: boolean; hardwareDecode: boolean; hardwareDecodeAvailable: boolean; video: { decode: AccelerationMode; encode: AccelerationMode } };
   filters: { query: string; tagQuery: string; dateFrom: string; dateTo: string };
   preview: {
     seconds: number;
@@ -70,11 +74,14 @@ export interface AppState {
   rules: TagRule[];
 }
 export type Command =
+  | { type: 'check_media_tools' }
   | { type: 'appearance'; mode: AppearanceMode }
   | { type: 'refresh' }
   | { type: 'prepare_organization' }
   | { type: 'execute_organization' }
+  | { type: 'cancel_organization' }
   | { type: 'close_organization' }
+  | { type: 'copy_verification'; enabled: boolean }
   | { type: 'select'; index: number }
   | { type: 'navigate'; forward: boolean }
   | { type: 'filters'; query: string; tagQuery: string; dateFrom: string; dateTo: string }
@@ -82,6 +89,7 @@ export type Command =
   | { type: 'file_view'; value: 'tree' | 'list' }
   | { type: 'idle_render'; enabled: boolean }
   | { type: 'hardware_decode'; enabled: boolean }
+  | { type: 'video_acceleration'; decode: AccelerationMode; encode: AccelerationMode }
   | { type: 'preview_width'; width: number }
   | { type: 'toggle_playback' }
   | { type: 'seek'; seconds: number }
@@ -105,6 +113,7 @@ export type Command =
   | { type: 'open_proxy_dialog' }
   | { type: 'close_proxy_dialog' };
 export type BackendCommand = Command
+  | { type: 'media_tools_location'; path: string }
   | { type: 'open_project'; path: string }
   | { type: 'proxy_location'; path: string }
   | { type: 'import_database'; path: string }
@@ -124,6 +133,7 @@ export type BackendEvent =
   | ImageEvent
   | { id: number; ok: boolean; error?: string };
 export interface DesktopAPI {
+  chooseMediaTools(): Promise<void>;
   command(command: Command): Promise<void>;
   chooseProject(): Promise<void>;
   chooseProxyLocation(useProject: boolean): Promise<void>;

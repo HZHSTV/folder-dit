@@ -1,12 +1,18 @@
-//! Accurate local range export. Video is reencoded as H.264 CRF 18 and the first
-//! audio stream, when present, as AAC. Boundaries have source-frame/audio-packet
+//! Accurate local range export. Video is reencoded as H.264 (software CRF 18 or
+//! hardware-specific quality) and the first audio stream, when present, as AAC.
+//! Boundaries have source-frame/audio-packet
 //! precision; this is not a lossless stream-copy operation.
 
 use crate::MediaMetadata;
+use crate::preferences::{AccelerationMode, VideoPreferences};
+use crate::proxy_encoder::{self, ProxyEncoder};
+use crate::proxy_process::{self, Files, Limits, Permit};
+use crate::video_decode::VideoDecoder;
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -23,6 +29,27 @@ pub fn export_video_range(
     start_seconds: f64,
     end_seconds: f64,
     cancel: &AtomicBool,
+) -> Result<(), String> {
+    export_video_range_with_preferences(
+        source,
+        destination,
+        start_seconds,
+        end_seconds,
+        cancel,
+        VideoPreferences {
+            decode: AccelerationMode::Software,
+            encode: AccelerationMode::Software,
+        },
+    )
+}
+
+pub fn export_video_range_with_preferences(
+    source: &Path,
+    destination: &Path,
+    start_seconds: f64,
+    end_seconds: f64,
+    cancel: &AtomicBool,
+    video: VideoPreferences,
 ) -> Result<(), String> {
     check_cancelled(cancel)?;
     if !start_seconds.is_finite()
@@ -74,79 +101,20 @@ pub fn export_video_range(
     }
     check_cancelled(cancel)?;
     let temporary = TemporaryOutput::create(&parent)?;
-    let executable = std::env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
-    let mut command = Command::new(executable);
-    // Accurate input seeking decodes and discards the span from the preceding
-    // keyframe to the requested time when transcoding (FFmpeg -ss documentation).
-    command
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-y",
-            "-ss",
-        ])
-        .arg(format!("{start_seconds:.9}"))
-        .args(["-accurate_seek", "-i"])
-        .arg(&source)
-        .arg("-t")
-        .arg(format!("{:.9}", end_seconds - start_seconds))
-        .args([
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0?",
-            "-sn",
-            "-dn",
-            "-map_chapters",
-            "-1",
-            "-vf",
-            "pad=ceil(iw/2)*2:ceil(ih/2)*2",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "medium",
-            "-crf",
-            "18",
-            "-threads",
-            "2",
-            "-pix_fmt",
-            "yuv420p",
-            "-fps_mode",
-            "vfr",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-movflags",
-            "+faststart",
-            "-abort_on",
-            "empty_output_stream",
-            "-f",
-            "mp4",
-        ])
-        .arg(&temporary.0);
-    let output = run_cancellable(&mut command, cancel)?;
-    if !output.status.success() {
-        return Err(process_error("视频区间导出失败", &output));
-    }
+    encode_range(
+        &source,
+        &temporary.0,
+        start_seconds,
+        end_seconds,
+        cancel,
+        video,
+    )?;
     check_cancelled(cancel)?;
-    let exported = probe_cancellable(&temporary.0, cancel)?;
-    if exported.video_codec.is_none()
-        || !exported
-            .duration_seconds
-            .is_some_and(|duration| duration.is_finite() && duration > 0.0)
-    {
-        return Err("导出结果没有有效的视频内容".into());
-    }
     let final_source_metadata =
         fs::metadata(&source).map_err(|error| format!("导出后无法检查源视频：{error}"))?;
     if !same_source(&source_metadata, &final_source_metadata) {
         return Err("源视频在导出过程中发生变化，未发布导出文件".into());
     }
-    // Windows FlushFileBuffers requires a write-capable handle; opening this
-    // completed temporary output does not truncate or change its contents.
     OpenOptions::new()
         .read(true)
         .write(true)
@@ -154,12 +122,156 @@ pub fn export_video_range(
         .and_then(|file| file.sync_all())
         .map_err(|error| format!("无法同步导出文件：{error}"))?;
     check_cancelled(cancel)?;
-    // This is the commit point: the completed file becomes visible all at once.
-    // Exclusive publication refuses files/symlinks created at the destination
-    // while encoding; the temporary name may already be removed on success.
     crate::file_ops::publish_file_without_overwrite(&temporary.0, &destination)
         .map_err(|error| format!("无法发布导出文件（目标必须不存在）：{error}"))?;
     Ok(())
+}
+
+fn encode_range(
+    source: &Path,
+    destination: &Path,
+    start_seconds: f64,
+    end_seconds: f64,
+    cancel: &AtomicBool,
+    video: VideoPreferences,
+) -> Result<(), String> {
+    let executable = crate::media_tools::executable("ffmpeg");
+    let process = Mutex::new(None);
+    let mut hardware_busy = false;
+    let mut last_error = "没有可用的视频编码器".to_string();
+    for encoder in proxy_encoder::candidates_for_mode(&executable, cancel, &process, video.encode)?
+    {
+        for &decoder in VideoDecoder::candidates(video.decode) {
+            check_cancelled(cancel)?;
+            let hardware = encoder.is_hardware() || decoder.is_hardware();
+            if hardware && hardware_busy {
+                continue;
+            }
+            let Some(permit) = Permit::acquire(cancel, hardware)? else {
+                hardware_busy = true;
+                continue;
+            };
+            if encoder.is_hardware() && proxy_encoder::has_failed(&executable, encoder) {
+                continue;
+            }
+            let files = Files::new(destination)?;
+            let mut command = Command::new(&executable);
+            decoder.append_args(&mut command);
+            // Accurate input seeking decodes and discards the span from the preceding
+            // keyframe to the requested time when transcoding (FFmpeg -ss documentation).
+            command
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-nostdin",
+                    "-y",
+                    "-ss",
+                ])
+                .arg(format!("{start_seconds:.9}"))
+                .args(["-accurate_seek", "-i"])
+                .arg(source)
+                .arg("-t")
+                .arg(format!("{:.9}", end_seconds - start_seconds))
+                .args([
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "0:a:0?",
+                    "-sn",
+                    "-dn",
+                    "-map_chapters",
+                    "-1",
+                    "-vf",
+                    "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                ]);
+            encoder.append_export_args(&mut command);
+            command
+                .args([
+                    "-threads",
+                    "2",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-fps_mode",
+                    "vfr",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                    "-movflags",
+                    "+faststart",
+                    "-abort_on",
+                    "empty_output_stream",
+                    "-progress",
+                    "pipe:1",
+                    "-nostats",
+                    "-f",
+                    "mp4",
+                ])
+                .arg(&files.output);
+            let quarantine = || {
+                if !decoder.is_hardware() {
+                    proxy_encoder::mark_failed(&executable, encoder);
+                }
+            };
+            let result = (|| {
+                let completed = proxy_process::run(
+                    command,
+                    files,
+                    permit,
+                    cancel,
+                    &process,
+                    Limits {
+                        wall: Duration::from_secs_f64(
+                            ((end_seconds - start_seconds) * 30.0 + 60.0).clamp(180.0, 86400.0),
+                        ),
+                        // Whole-file MP4 faststart relocation can spend substantial
+                        // time on I/O after frame/time progress stops. Keep export
+                        // bounded by its wall deadline and cancellation instead.
+                        stalled: None,
+                        stdout_bytes: 64 * 1024 * 1024,
+                    },
+                    quarantine,
+                )?;
+                check_cancelled(cancel)?;
+                let valid = (|| {
+                    if !completed.status.success() {
+                        return Err(format!(
+                            "视频区间导出失败：{}",
+                            String::from_utf8_lossy(&completed.stderr).trim()
+                        ));
+                    }
+                    let exported = probe_cancellable(&completed.files.output, cancel)?;
+                    if exported.video_codec.as_deref() != Some("h264")
+                        || !exported
+                            .duration_seconds
+                            .is_some_and(|seconds| seconds.is_finite() && seconds > 0.0)
+                    {
+                        return Err("导出结果没有有效的 H.264 视频内容".into());
+                    }
+                    check_cancelled(cancel)?;
+                    // Keep hardware ownership through output validation.
+                    fs::rename(&completed.files.output, destination)
+                        .map_err(|error| format!("无法暂存导出文件：{error}"))
+                })();
+                if valid.is_err() && !cancel.load(Ordering::Relaxed) {
+                    quarantine();
+                }
+                valid
+            })();
+            match result {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    check_cancelled(cancel)?;
+                    last_error = error;
+                    if !decoder.is_hardware() && encoder == ProxyEncoder::Software {
+                        return Err(last_error);
+                    }
+                }
+            }
+        }
+    }
+    Err(last_error)
 }
 
 fn ensure_absent(path: &Path) -> Result<(), String> {
@@ -226,7 +338,7 @@ fn check_cancelled(cancel: &AtomicBool) -> Result<(), String> {
 }
 
 fn probe_cancellable(path: &Path, cancel: &AtomicBool) -> Result<MediaMetadata, String> {
-    let executable = std::env::var_os("FOLDER_FFPROBE").unwrap_or_else(|| "ffprobe".into());
+    let executable = crate::media_tools::executable("ffprobe");
     let mut command = Command::new(executable);
     command
         .args([
@@ -313,6 +425,47 @@ mod tests {
     use std::sync::Arc;
     use std::time::Instant;
 
+    #[test]
+    fn hardware_preferences_export_valid_h264_and_preserve_source_and_destination() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let source = fs::read(fixture.source()).unwrap();
+        let output = fixture.0.join("hardware.mp4");
+        let video = VideoPreferences {
+            decode: AccelerationMode::Hardware,
+            encode: AccelerationMode::Hardware,
+        };
+        export_video_range_with_preferences(
+            &fixture.source(),
+            &output,
+            0.5,
+            2.0,
+            &AtomicBool::new(false),
+            video,
+        )
+        .unwrap();
+        let metadata = probe_cancellable(&output, &AtomicBool::new(false)).unwrap();
+        assert_eq!(metadata.video_codec.as_deref(), Some("h264"));
+        assert!((metadata.duration_seconds.unwrap() - 1.5).abs() < 0.15);
+        assert!(metadata.has_audio);
+        let bytes = fs::read(&output).unwrap();
+        assert!(
+            export_video_range_with_preferences(
+                &fixture.source(),
+                &output,
+                0.5,
+                2.0,
+                &AtomicBool::new(false),
+                video
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&output).unwrap(), bytes);
+        assert_eq!(fs::read(fixture.source()).unwrap(), source);
+        fixture.assert_no_temporary_files();
+    }
+
     struct Fixture(PathBuf);
 
     impl Fixture {
@@ -361,11 +514,9 @@ mod tests {
 
         fn assert_no_temporary_files(&self) {
             assert!(!fs::read_dir(&self.0).unwrap().any(|entry| {
-                entry
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".folder-dit-export-")
+                let name = entry.unwrap().file_name();
+                let name = name.to_string_lossy();
+                name.starts_with(".folder-dit-export-") || name.starts_with(".folder-encoder-")
             }));
         }
 
@@ -408,7 +559,8 @@ mod tests {
                     entry
                         .file_name()
                         .to_string_lossy()
-                        .starts_with(".folder-dit-export-")
+                        .starts_with(".folder-encoder-")
+                        && entry.path().extension().is_some_and(|value| value == "ts")
                         && entry.metadata().is_ok_and(|metadata| metadata.len() > 0)
                 }) {
                     return;
@@ -429,7 +581,7 @@ mod tests {
     }
 
     fn ffmpeg() -> std::ffi::OsString {
-        std::env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into())
+        crate::media_tools::executable("ffmpeg")
     }
 
     #[test]

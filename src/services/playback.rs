@@ -3,9 +3,9 @@
 //! Workers deliver raw frames and notify their caller through a callback; this
 //! service has no dependency on the desktop UI or texture lifecycle.
 
+use folder::preferences::AccelerationMode;
 use folder::proxy::{CHUNK_FRAMES, PROXY_FPS, ProxyCache, ProxyChunk, ProxySize};
-use std::env;
-use std::io::Read;
+use folder::video_decode::CachedFrameReader;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -23,6 +23,7 @@ pub(crate) struct PlaybackControl {
     pub(crate) stop: AtomicBool,
     pub(crate) paused: Mutex<bool>,
     pub(crate) wake: Condvar,
+    decode_clock: Mutex<DecodeClock>,
     pub(crate) process: Mutex<Option<std::process::Child>>,
     pub(crate) encoder: Mutex<Option<std::process::Child>>,
     pub(crate) audio: Mutex<Option<std::process::Child>>,
@@ -32,6 +33,10 @@ impl PlaybackControl {
     pub(crate) fn pause(&self) {
         if let Ok(mut paused) = self.paused.lock() {
             *paused = true;
+            self.decode_clock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .pause();
         }
         self.wake.notify_all();
         self.stop_audio();
@@ -40,6 +45,10 @@ impl PlaybackControl {
     pub(crate) fn resume(&self) {
         if let Ok(mut paused) = self.paused.lock() {
             *paused = false;
+            self.decode_clock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .resume();
         }
         self.wake.notify_all();
     }
@@ -59,10 +68,10 @@ impl PlaybackControl {
         for slot in [&self.process, &self.encoder] {
             // The stop flag is durable; workers observe it before spawning and
             // while supervising a child. Never block the GUI on their slots.
-            if let Ok(mut process) = slot.try_lock() {
-                if let Some(child) = process.as_mut() {
-                    let _ = child.kill();
-                }
+            if let Ok(mut process) = slot.try_lock()
+                && let Some(child) = process.as_mut()
+            {
+                let _ = child.kill();
             }
         }
         self.stop_audio();
@@ -82,11 +91,11 @@ impl PlaybackControl {
     }
 
     pub(crate) fn stop_audio(&self) {
-        if let Ok(mut audio) = self.audio.lock() {
-            if let Some(mut child) = audio.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+        if let Ok(mut audio) = self.audio.lock()
+            && let Some(mut child) = audio.take()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
@@ -150,114 +159,132 @@ pub(crate) fn finish_process(
     Ok(())
 }
 
-pub(crate) fn spawn_cached_decoder(
-    chunk: &ProxyChunk,
-    control: &PlaybackControl,
-    hardware_decode: bool,
-) -> Result<std::process::ChildStdout, String> {
-    let executable = env::var_os("FOLDER_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
-    let mut command = std::process::Command::new(executable);
-    if cfg!(target_os = "macos") && hardware_decode {
-        command.args(["-hwaccel", "videotoolbox"]);
-    }
-    let mut child = command
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-threads",
-            "2",
-            "-i",
-        ])
-        .arg(&chunk.path)
-        .args([
-            "-map",
-            "0:v:0",
-            "-an",
-            "-sn",
-            "-dn",
-            "-fps_mode",
-            "passthrough",
-            "-threads",
-            "2",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgba",
-            "-",
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|error| format!("无法启动代理解码：{error}"))?;
-    let stdout = child.stdout.take().ok_or("无法读取代理帧")?;
-    let mut slot = control.process.lock().map_err(|_| "播放进程锁不可用")?;
-    if control.stop.load(Ordering::Relaxed) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("播放已取消".into());
-    }
-    *slot = Some(child);
-    Ok(stdout)
+/// A monotonic decoding clock that stops during every pause, including one
+/// requested while the worker is already waiting for a partial frame or exit.
+struct DecodeClock {
+    origin: Instant,
+    paused_since: Option<Instant>,
+    paused_total: Duration,
 }
 
-pub(crate) fn read_cached_frame(
-    chunk: &ProxyChunk,
-    control: &PlaybackControl,
-    stdout: &mut std::process::ChildStdout,
-    hardware_decode: &mut bool,
-    frame_index: u64,
-    rgba: &mut [u8],
-) -> Result<(), String> {
-    if stdout.read_exact(rgba).is_ok() {
-        return Ok(());
-    }
-    if !*hardware_decode || control.stop.load(Ordering::Relaxed) {
-        return Err("无法读取代理帧".into());
-    }
-    // Restart only this chunk with software decoding. The cache file remains
-    // valid, and earlier frames are discarded to preserve the playhead.
-    finish_process(&control.process, true)?;
-    let mut fallback = spawn_cached_decoder(chunk, control, false)?;
-    for _ in 0..=frame_index {
-        if control.stop.load(Ordering::Relaxed) {
-            return Err("播放已取消".into());
+impl Default for DecodeClock {
+    fn default() -> Self {
+        Self {
+            origin: Instant::now(),
+            paused_since: None,
+            paused_total: Duration::ZERO,
         }
-        fallback
-            .read_exact(rgba)
-            .map_err(|error| format!("软件解码代理失败：{error}"))?;
     }
-    *stdout = fallback;
-    *hardware_decode = false;
-    Ok(())
+}
+
+impl DecodeClock {
+    fn pause(&mut self) {
+        self.paused_since.get_or_insert_with(Instant::now);
+    }
+
+    fn resume(&mut self) {
+        if let Some(started) = self.paused_since.take() {
+            self.paused_total += started.elapsed();
+        }
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.paused_since
+            .unwrap_or_else(Instant::now)
+            .saturating_duration_since(self.origin)
+            .saturating_sub(self.paused_total)
+    }
+}
+
+/// The library owns bounded decoder recovery; the playback service supplies
+/// its pause-aware clock and keeps the cache lease alive through its caller.
+pub(crate) struct CachedDecoder<'a> {
+    control: &'a PlaybackControl,
+    reader: CachedFrameReader<'a>,
+}
+
+impl<'a> CachedDecoder<'a> {
+    pub(crate) fn new(
+        chunk: &'a ProxyChunk,
+        control: &'a PlaybackControl,
+        mode: AccelerationMode,
+        size: ProxySize,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            control,
+            reader: CachedFrameReader::open(
+                &chunk.path,
+                size,
+                chunk.frame_count,
+                mode,
+                &control.stop,
+                &control.process,
+            )?,
+        })
+    }
+
+    pub(crate) fn read_frame(&mut self, rgba: &mut [u8]) -> Result<(), String> {
+        let control = self.control;
+        self.reader.read_frame(rgba, &|| control.decode_elapsed())
+    }
+
+    fn poll(&mut self) -> Result<(), String> {
+        let control = self.control;
+        self.reader.poll(&|| control.decode_elapsed()).map(|_| ())
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        let control = self.control;
+        self.reader.finish(&|| control.decode_elapsed())
+    }
 }
 
 impl PlaybackControl {
+    fn decode_elapsed(&self) -> Duration {
+        self.decode_clock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .elapsed()
+    }
+
+    #[cfg(test)]
     pub(crate) fn wait_for_frame(&self, deadline: &mut Instant) -> bool {
-        let Ok(mut paused) = self.paused.lock() else {
-            return false;
-        };
+        self.wait_for_frame_with_poll(deadline, || Ok(()))
+            .unwrap_or(false)
+    }
+
+    fn wait_for_frame_with_poll(
+        &self,
+        deadline: &mut Instant,
+        mut poll: impl FnMut() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        const POLL: Duration = Duration::from_millis(20);
         loop {
+            // Supervise outside the pause lock: validation/recovery can perform
+            // file I/O and read the clock while UI pause/resume/stop stay free.
             if self.stop.load(Ordering::Relaxed) {
-                return false;
+                return Ok(false);
             }
-            if *paused {
-                let Ok(guard) = self.wake.wait(paused) else {
-                    return false;
-                };
-                paused = guard;
+            poll()?;
+            let paused = self.paused.lock().map_err(|_| "播放状态不可用")?;
+            if self.stop.load(Ordering::Relaxed) {
+                return Ok(false);
+            }
+            let delay = if *paused {
                 *deadline = Instant::now();
+                POLL
             } else {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
-                    return true;
+                    return Ok(true);
                 }
-                let Ok((guard, _)) = self.wake.wait_timeout(paused, remaining) else {
-                    return false;
-                };
-                paused = guard;
-            }
+                remaining.min(POLL)
+            };
+            let (paused, _) = self
+                .wake
+                .wait_timeout(paused, delay)
+                .map_err(|_| "播放状态不可用")?;
+            drop(paused);
         }
     }
 
@@ -270,7 +297,7 @@ impl PlaybackControl {
         if audio.is_some() {
             return Ok(());
         }
-        let executable = env::var_os("FOLDER_FFPLAY").unwrap_or_else(|| "ffplay".into());
+        let executable = folder::media_tools::executable("ffplay");
         *audio = Some(
             std::process::Command::new(executable)
                 .args([
@@ -293,16 +320,27 @@ impl PlaybackControl {
     }
 }
 
+pub(crate) struct ProxyDecoderInput {
+    pub(crate) path: PathBuf,
+    pub(crate) offset_seconds: f64,
+    pub(crate) has_audio: bool,
+    pub(crate) proxy_size: ProxySize,
+    pub(crate) cache: Arc<ProxyCache>,
+}
+
 pub(crate) fn run_proxy_decoder(
-    path: PathBuf,
-    offset_seconds: f64,
-    has_audio: bool,
-    proxy_size: ProxySize,
+    input: ProxyDecoderInput,
     control: Arc<PlaybackControl>,
     sender: SyncSender<PlaybackEvent>,
     repaint: impl Fn() + Send + 'static,
-    cache: Arc<ProxyCache>,
 ) {
+    let ProxyDecoderInput {
+        path,
+        offset_seconds,
+        has_audio,
+        proxy_size,
+        cache,
+    } = input;
     let mut prefetch: Option<thread::JoinHandle<Result<Option<ProxyChunk>, String>>> = None;
     let result = (|| -> Result<(), String> {
         let (mut index, mut skip) = seek_frame(offset_seconds)?;
@@ -346,21 +384,18 @@ pub(crate) fn run_proxy_decoder(
                     )
                 }));
             }
-            let mut hardware_decode = cache.hardware_decode();
-            let mut stdout = spawn_cached_decoder(&chunk, &control, hardware_decode)?;
+            let mut decoder = CachedDecoder::new(
+                &chunk,
+                &control,
+                cache.video_preferences().decode,
+                proxy_size,
+            )?;
             for frame_index in 0..chunk.frame_count {
                 if control.stop.load(Ordering::Relaxed) {
                     return Ok(());
                 }
                 let mut rgba = vec![0; proxy_size.width * proxy_size.height * 4];
-                read_cached_frame(
-                    &chunk,
-                    &control,
-                    &mut stdout,
-                    &mut hardware_decode,
-                    frame_index,
-                    &mut rgba,
-                )?;
+                decoder.read_frame(&mut rgba)?;
                 if frame_index < skip {
                     continue;
                 }
@@ -369,7 +404,7 @@ pub(crate) fn run_proxy_decoder(
                     control.stop_audio();
                     deadline = Instant::now();
                 }
-                if !control.wait_for_frame(&mut deadline) {
+                if !control.wait_for_frame_with_poll(&mut deadline, || decoder.poll())? {
                     return Ok(());
                 }
                 let seconds = chunk.start_seconds + frame_index as f64 / PROXY_FPS;
@@ -379,11 +414,9 @@ pub(crate) fn run_proxy_decoder(
                     size: proxy_size,
                 })) {
                     Ok(()) => {
-                        if audio_enabled {
-                            if let Err(error) = control.start_audio(&path, seconds) {
-                                audio_enabled = false;
-                                let _ = sender.try_send(PlaybackEvent::Warning(error));
-                            }
+                        if audio_enabled && let Err(error) = control.start_audio(&path, seconds) {
+                            audio_enabled = false;
+                            let _ = sender.try_send(PlaybackEvent::Warning(error));
                         }
                         repaint();
                     }
@@ -392,8 +425,8 @@ pub(crate) fn run_proxy_decoder(
                 }
                 deadline += frame_interval;
             }
-            drop(stdout);
-            finish_process(&control.process, false)?;
+            decoder.finish()?;
+            drop(decoder);
             if !full_chunk {
                 return Ok(());
             }
@@ -408,10 +441,39 @@ pub(crate) fn run_proxy_decoder(
         let _ = worker.join();
     }
     let _ = finish_process(&control.encoder, true);
-    if let Err(error) = result {
-        if !cancelled {
-            let _ = sender.try_send(PlaybackEvent::Error(error));
-            repaint();
-        }
+    if let Err(error) = result
+        && !cancelled
+    {
+        let _ = sender.try_send(PlaybackEvent::Error(error));
+        repaint();
+    }
+}
+
+#[cfg(test)]
+mod supervision_tests {
+    use super::*;
+
+    #[test]
+    fn paused_pacing_supervises_without_holding_the_control_lock() {
+        let control = PlaybackControl::default();
+        control.pause();
+        let frozen = control.decode_elapsed();
+        let mut polls = 0;
+        let mut deadline = Instant::now();
+        assert!(
+            control
+                .wait_for_frame_with_poll(&mut deadline, || {
+                    assert!(control.paused.try_lock().is_ok());
+                    assert_eq!(control.decode_elapsed(), frozen);
+                    polls += 1;
+                    if polls == 3 {
+                        control.resume();
+                    }
+                    Ok(())
+                })
+                .unwrap()
+        );
+        assert_eq!(polls, 3);
+        assert!(control.decode_elapsed() >= frozen);
     }
 }

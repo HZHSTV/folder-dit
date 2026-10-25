@@ -146,10 +146,10 @@ fn read_request(mut stream: TcpStream) -> Result<Request, String> {
                 return Err("Headers too large".into());
             }
         }
-        if let Some((_, _, _, end, body_length)) = &parsed {
-            if bytes.len() >= end + body_length {
-                break;
-            }
+        if let Some((_, _, _, end, body_length)) = &parsed
+            && bytes.len() >= end + body_length
+        {
+            break;
         }
     }
     let (method, url, headers, end, body_length) = parsed.unwrap();
@@ -305,11 +305,12 @@ fn handle(mut request: Request, bridge: &Bridge, actions: &mpsc::SyncSender<Nati
                     | "importDatabase"
                     | "exportDatabase"
                     | "exportRange"
+                    | "chooseMediaTools"
             ) {
                 respond_result(request, Err("未知的本地操作".into()));
                 return;
             }
-            let generation = if name == "chooseProject" {
+            let generation = if matches!(name, "chooseProject" | "chooseMediaTools") {
                 None
             } else {
                 let Some(generation) = value["projectGeneration"].as_u64() else {
@@ -352,7 +353,9 @@ fn renderer_command_allowed(kind: &str) -> bool {
         "refresh"
             | "prepare_organization"
             | "execute_organization"
+            | "cancel_organization"
             | "close_organization"
+            | "copy_verification"
             | "appearance"
             | "select"
             | "navigate"
@@ -361,6 +364,8 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "file_view"
             | "idle_render"
             | "hardware_decode"
+            | "video_acceleration"
+            | "check_media_tools"
             | "preview_width"
             | "toggle_playback"
             | "seek"

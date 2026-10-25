@@ -113,6 +113,47 @@ fn ipc_organization_requires_a_reviewed_plan_and_exposes_it_in_state() {
     assert!(session.snapshot()["organizePlan"].is_null());
     assert!(execute(&mut session, json!({"type": "execute_organization"})).is_err());
 }
+
+#[test]
+fn ipc_organization_acknowledges_start_and_keeps_cancel_available() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let database = session.controller.model.tag_path.clone().unwrap();
+    std::fs::create_dir_all(database.parent().unwrap()).unwrap();
+    session
+        .controller
+        .model
+        .tags
+        .save_sqlite(&database)
+        .unwrap();
+    execute(&mut session, json!({"type": "prepare_organization"})).unwrap();
+    execute(&mut session, json!({"type": "execute_organization"})).unwrap();
+    // Completion is applied by a later controller tick. The dispatch returns
+    // with a job handle even when this tiny fixture finishes immediately.
+    assert_eq!(session.snapshot()["organizing"], true);
+    assert!(session.snapshot()["organizePlan"].is_null());
+    assert_eq!(session.snapshot()["preview"]["canExport"], false);
+    for command in [
+        json!({"type": "refresh"}),
+        json!({"type": "select", "index": 0}),
+        json!({"type": "generate_all_labels"}),
+        json!({"type": "execute_organization"}),
+    ] {
+        assert!(execute(&mut session, command).unwrap_err().contains("整理"));
+    }
+    execute(&mut session, json!({"type": "snapshot"})).unwrap();
+    execute(&mut session, json!({"type": "dialog", "open": false})).unwrap();
+    execute(&mut session, json!({"type": "cancel_organization"})).unwrap();
+    execute(&mut session, json!({"type": "shutdown"})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while session.controller.organization_running() && Instant::now() < deadline {
+        session.controller.poll_workers(&Repaint::default());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(session.snapshot()["organizing"], false);
+    assert!(session.snapshot()["organizationReport"].is_string());
+    assert!(fixture.0.join("source.mp4").exists());
+}
 #[test]
 fn ipc_transport_caps_input_and_handles_unterminated_last_line() {
     let (sender, receiver) = mpsc::sync_channel(2);
@@ -234,9 +275,11 @@ fn ipc_settings_reject_invalid_authoritative_config_without_overwrite() {
     assert!(session.controller.model.config_error.is_some());
     for command in [
         json!({"type": "autoplay", "enabled": true}),
+        json!({"type": "video_acceleration", "decode": "hardware", "encode": "software"}),
         json!({"type": "idle_render", "enabled": false}),
         json!({"type": "hardware_decode", "enabled": false}),
         json!({"type": "file_view", "value": "list"}),
+        json!({"type": "copy_verification", "enabled": false}),
         json!({"type": "proxy_location", "path": fixture.0}),
     ] {
         assert!(execute(&mut session, command).is_err());
@@ -247,6 +290,12 @@ fn ipc_settings_reject_invalid_authoritative_config_without_overwrite() {
 fn ipc_settings_persist_only_in_temporary_project() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
+    assert_eq!(session.snapshot()["preferences"]["copyVerifyHash"], true);
+    execute(
+        &mut session,
+        json!({"type": "copy_verification", "enabled": false}),
+    )
+    .unwrap();
     execute(&mut session, json!({"type": "autoplay", "enabled": false})).unwrap();
     execute(
         &mut session,
@@ -258,12 +307,94 @@ fn ipc_settings_persist_only_in_temporary_project() {
         json!({"type": "hardware_decode", "enabled": false}),
     )
     .unwrap();
+    assert!(
+        !ProjectConfig::load(&fixture.0)
+            .unwrap()
+            .proxy
+            .hardware_decode
+    );
     execute(&mut session, json!({"type": "file_view", "value": "list"})).unwrap();
+    execute(
+        &mut session,
+        json!({"type": "video_acceleration", "decode": "hardware", "encode": "software"}),
+    )
+    .unwrap();
     let settings = ProjectConfig::load(&fixture.0).unwrap();
     assert!(!settings.autoplay);
+    assert!(!settings.copy_verify_hash);
+    assert_eq!(session.snapshot()["preferences"]["copyVerifyHash"], false);
+    session.controller.load_project_config();
+    assert!(!session.controller.model.preferences.copy_verify_hash);
     assert!(!settings.proxy.idle_render);
-    assert!(!settings.proxy.hardware_decode);
+    assert!(settings.proxy.hardware_decode);
     assert_eq!(settings.file_view, FileView::List);
+    assert_eq!(
+        settings.video.decode,
+        folder::preferences::AccelerationMode::Hardware
+    );
+    assert_eq!(
+        settings.video.encode,
+        folder::preferences::AccelerationMode::Software
+    );
+    assert_eq!(
+        session.snapshot()["preferences"]["video"],
+        json!({"decode":"hardware", "encode":"software"})
+    );
+}
+
+#[test]
+fn failed_copy_setting_save_preserves_in_memory_preference() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let blocked_root = fixture.0.join("not-a-directory");
+    std::fs::write(&blocked_root, b"preserve").unwrap();
+    session.controller.model.project_root = Some(blocked_root.clone());
+    assert!(
+        execute(
+            &mut session,
+            json!({"type": "copy_verification", "enabled": false})
+        )
+        .is_err()
+    );
+    assert!(session.controller.model.preferences.copy_verify_hash);
+    assert_eq!(std::fs::read(blocked_root).unwrap(), b"preserve");
+}
+
+#[test]
+fn video_mode_changes_cancel_old_workers_and_preserve_selection_and_range() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    session.controller.set_proxy_location(fixture.0.clone());
+    let cache = session.controller.proxy_cache.clone().unwrap();
+    let control = Arc::new(PlaybackControl::default());
+    session.controller.preview_control = Some(Arc::clone(&control));
+    session.controller.model.preview_seconds = 2.0;
+    session.controller.model.split_in = Some(1.0);
+    session.controller.model.split_out = Some(3.0);
+    session.controller.model.is_playing = true;
+    let generation = session.controller.preview_generation;
+    execute(
+        &mut session,
+        json!({"type":"video_acceleration", "decode":"hardware", "encode":"software"}),
+    )
+    .unwrap();
+    assert!(control.stop.load(Ordering::Relaxed));
+    assert!(session.controller.preview_generation > generation);
+    assert!(session.controller.model.autoplay_pending);
+    assert_eq!(session.controller.model.selected, Some(0));
+    assert_eq!(session.controller.model.preview_seconds, 2.0);
+    assert_eq!(session.controller.model.split_in, Some(1.0));
+    assert_eq!(session.controller.model.split_out, Some(3.0));
+    assert!(!Arc::ptr_eq(
+        &cache,
+        session.controller.proxy_cache.as_ref().unwrap()
+    ));
+    for invalid in [
+        json!({"type":"video_acceleration", "decode":"auto", "encode":"hardware"}),
+        json!({"type":"video_acceleration", "decode":"software", "encode":"h264_nvenc"}),
+    ] {
+        assert!(serde_json::from_value::<Command>(invalid).is_err());
+    }
 }
 #[test]
 fn ipc_labels_are_durable_and_leave_source_unchanged() {
@@ -561,6 +692,64 @@ fn ipc_completed_rescan_invalidates_thumbnails_even_with_same_paths() {
     session.controller.model.scanning = false;
     session.refresh_identity();
     assert!(session.generation > during_scan);
+}
+
+#[test]
+fn ipc_retains_acknowledged_thumbnails_until_controller_accepts_them() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let repaint = Repaint::default();
+    // Occupy the controller's bounded pending capacity without spawning work.
+    for index in 0..512 {
+        session
+            .controller
+            .pending_thumbnails
+            .insert(fixture.0.join(format!("pending-{index}.mp4")));
+    }
+    execute(&mut session, json!({"type": "thumbnails", "indices": [0]})).unwrap();
+    session.submit_thumbnail_requests(&repaint);
+    assert_eq!(session.thumbnail_queue.front(), Some(&0));
+    session.controller.pending_thumbnails.clear();
+    session.submit_thumbnail_requests(&repaint);
+    assert!(session.thumbnail_queue.is_empty());
+    assert!(
+        session
+            .controller
+            .pending_thumbnails
+            .contains(&fixture.0.join("source.mp4"))
+    );
+}
+
+#[test]
+fn ipc_large_project_keeps_all_unique_acknowledged_thumbnail_requests() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let template = session.controller.model.items[0].clone();
+    session.controller.model.items = (0..640)
+        .map(|index| folder::MediaItem {
+            relative_path: PathBuf::from(format!("{index}.mp4")),
+            absolute_path: fixture.0.join(format!("{index}.mp4")),
+            ..template.clone()
+        })
+        .collect();
+    session.refresh_identity();
+    for first in (0..640).step_by(128) {
+        let indices: Vec<_> = (first..first + 128).collect();
+        execute(
+            &mut session,
+            json!({"type": "thumbnails", "indices": indices}),
+        )
+        .unwrap();
+    }
+    execute(
+        &mut session,
+        json!({"type": "thumbnails", "indices": [0, 127, 512, 639]}),
+    )
+    .unwrap();
+    assert_eq!(
+        session.thumbnail_queue.iter().copied().collect::<Vec<_>>(),
+        (0..640).collect::<Vec<_>>()
+    );
 }
 
 #[cfg(unix)]

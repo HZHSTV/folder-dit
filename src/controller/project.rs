@@ -2,6 +2,9 @@ use super::*;
 
 impl Controller {
     pub(crate) fn load_project_config(&mut self) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         self.stop_idle_proxy();
         self.clear_buffered_ranges();
         self.stop_playback();
@@ -14,9 +17,7 @@ impl Controller {
         match ProjectConfig::migrate_legacy(root) {
             Ok(config) => {
                 self.proxy_cache = config.resolved_proxy_directory(root).map(|directory| {
-                    let cache = ProxyCache::new(directory);
-                    cache.set_hardware_decode(config.proxy.hardware_decode);
-                    Arc::new(cache)
+                    Arc::new(ProxyCache::with_video_preferences(directory, config.video))
                 });
                 self.model.preferences = config;
                 self.model.show_proxy_location = self.proxy_cache.is_none();
@@ -29,6 +30,9 @@ impl Controller {
         }
     }
     pub(crate) fn set_proxy_location(&mut self, base: PathBuf) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         let Some(root) = self.model.project_root.clone() else {
             return;
         };
@@ -56,9 +60,10 @@ impl Controller {
             self.clear_buffered_ranges();
             self.stop_playback();
             self.model.preferences = config;
-            let cache = ProxyCache::new(directory);
-            cache.set_hardware_decode(self.model.preferences.proxy.hardware_decode);
-            self.proxy_cache = Some(Arc::new(cache));
+            self.proxy_cache = Some(Arc::new(ProxyCache::with_video_preferences(
+                directory,
+                self.model.preferences.video,
+            )));
             self.model.show_proxy_location = false;
             self.model.loaded_preview_seconds = None;
             self.model.autoplay_pending = self.model.preferences.autoplay
@@ -75,6 +80,9 @@ impl Controller {
         }
     }
     pub(crate) fn open_project(&mut self, path: PathBuf, context: &Repaint) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         self.model.organization_report = None;
         self.model.show_organize_plan = false;
         self.model.organize_plan.clear();
@@ -92,6 +100,9 @@ impl Controller {
         self.scan_current_project(context);
     }
     pub(crate) fn register_project(&mut self) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         let Some(root) = &self.model.project_root else {
             return;
         };
@@ -106,6 +117,9 @@ impl Controller {
         }
     }
     pub(crate) fn scan_current_project(&mut self, context: &Repaint) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         self.model.show_organize_plan = false;
         self.model.organize_plan.clear();
         let Some(root) = self.model.project_root.clone() else {
@@ -117,14 +131,17 @@ impl Controller {
         self.clear_buffered_ranges();
         self.model.scanning = true;
         self.model.scan_generation = self.model.scan_generation.wrapping_add(1);
+        self.cancel_thumbnails();
         let generation = self.model.scan_generation;
         self.model.message = "正在扫描项目文件夹并读取文件指纹…".to_string();
         let sender = self.worker_sender.clone();
         let context = context.clone();
         thread::spawn(move || {
-            let mut options = ScanOptions::default();
-            options.probe_video = false;
-            options.include_unknown = false;
+            let options = ScanOptions {
+                probe_video: false,
+                include_unknown: false,
+                ..Default::default()
+            };
             let result = MediaScanner::new(options).scan(&root).map(|report| {
                 let identities = scan_media_identities(&report.items);
                 (report, identities)
@@ -136,6 +153,19 @@ impl Controller {
     pub(crate) fn poll_workers(&mut self, context: &Repaint) {
         while let Ok(result) = self.worker_receiver.try_recv() {
             match result {
+                WorkerResult::MediaTools(refresh, result) => {
+                    if let Some(job) = self.tools_job.take() {
+                        let _ = job.worker.join();
+                    }
+                    self.model.media_tools_checking = false;
+                    self.model.media_tools_error = result.err();
+                    if refresh && self.model.media_tools_error.is_none() {
+                        self.model.message = "FFmpeg、ffprobe、ffplay 已就绪".into();
+                        if self.model.project_root.is_some() {
+                            self.scan_current_project(context);
+                        }
+                    }
+                }
                 WorkerResult::Scan(generation, root, result)
                     if generation == self.model.scan_generation
                         && self.model.project_root.as_ref() == Some(&root) =>
@@ -235,15 +265,9 @@ impl Controller {
                                     first
                                 ));
                             }
-                            if let Some(report) = self.model.organization_report.take() {
-                                self.model.message = format!("{report}；{}", self.model.message);
-                            }
                         }
                         Err(error) => {
                             self.model.message = format!("扫描失败：{error}");
-                            if let Some(report) = self.model.organization_report.take() {
-                                self.model.message = format!("{report}；{}", self.model.message);
-                            }
                         }
                     }
                 }
@@ -278,21 +302,9 @@ impl Controller {
                         .items
                         .iter_mut()
                         .find(|item| item.absolute_path == path)
+                        && let Err(error) = result
                     {
-                        if let Err(error) = result {
-                            item.probe_error = Some(format!("图片无法读取：{error}"));
-                        }
-                    }
-                }
-                WorkerResult::Thumbnail(path, result) => {
-                    self.pending_thumbnails.remove(&path);
-                    match result {
-                        Ok(image) => {
-                            self.model.thumbnails.insert(path, image);
-                        }
-                        Err(_) => {
-                            self.failed_thumbnails.insert(path);
-                        }
+                        item.probe_error = Some(format!("图片无法读取：{error}"));
                     }
                 }
                 WorkerResult::Preview(generation, path, position, result) => {
@@ -324,28 +336,29 @@ impl Controller {
                         }
                     }
                 }
-                WorkerResult::ProxyRanges(generation, source, revision, result) => {
+                WorkerResult::ProxyRanges(generation, source, revision, result)
                     if generation == self.buffered_generation
                         && self.buffered_request == Some((generation, revision))
                         && !self.model.scanning
-                        && self.buffered_scope_matches(&source)
-                    {
-                        self.buffered_request = None;
-                        self.buffered_revision = Some(revision);
-                        match result {
-                            Ok(ranges) => {
-                                self.model.buffered_ranges = ranges;
-                                self.model.buffered_error = None;
-                            }
-                            Err(error) => {
-                                self.model.buffered_ranges.clear();
-                                self.model.buffered_error = Some(error);
-                            }
+                        && self.buffered_scope_matches(&source) =>
+                {
+                    self.buffered_request = None;
+                    self.buffered_revision = Some(revision);
+                    match result {
+                        Ok(ranges) => {
+                            self.model.buffered_ranges = ranges;
+                            self.model.buffered_error = None;
+                        }
+                        Err(error) => {
+                            self.model.buffered_ranges.clear();
+                            self.model.buffered_error = Some(error);
                         }
                     }
                 }
                 _ => {}
             }
         }
+        self.poll_organization(context);
+        self.poll_thumbnails(context);
     }
 }

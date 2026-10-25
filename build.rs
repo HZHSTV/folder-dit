@@ -10,7 +10,7 @@ fn main() {
         collect(root, root, &mut assets);
     }
     assets.sort();
-    let mut source = String::from("pub(super) const ASSETS: &[(&str, &[u8], &str)] = &[\n");
+    let mut source = String::from("pub(super) static ASSETS: &[(&str, &[u8], &str)] = &[\n");
     for (url, file) in assets {
         let mime = match Path::new(&url).extension().and_then(|ext| ext.to_str()) {
             Some("html") => "text/html; charset=utf-8",

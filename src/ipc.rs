@@ -39,23 +39,27 @@ impl Session {
         self.refresh_identity();
         self.controller.poll_playback(repaint);
         self.controller.update_preview(repaint);
-        if !self.controller.model.scanning {
-            while self.controller.pending_thumbnails.len() < 4 {
-                let Some(index) = self.thumbnail_queue.pop_front() else {
-                    break;
-                };
-                if let Some(item) = self.controller.model.items.get(index) {
-                    self.controller.request_thumbnail(
-                        item.absolute_path.clone(),
-                        item.media_type,
-                        repaint,
-                    );
-                }
-            }
-        }
+        self.submit_thumbnail_requests(repaint);
         self.controller.update_selected_proxy(repaint);
         self.controller.update_idle_proxy(repaint);
         self.controller.update_buffered_ranges(repaint);
+    }
+
+    fn submit_thumbnail_requests(&mut self, repaint: &Repaint) {
+        if !self.controller.model.scanning && !self.controller.organization_running() {
+            while let Some(&index) = self.thumbnail_queue.front() {
+                if let Some(item) = self.controller.model.items.get(index)
+                    && !self.controller.request_thumbnail(
+                        item.absolute_path.clone(),
+                        item.media_type,
+                        repaint,
+                    )
+                {
+                    break;
+                }
+                self.thumbnail_queue.pop_front();
+            }
+        }
     }
 }
 
@@ -101,6 +105,9 @@ fn run_session(
     let mut session = Session::default();
     session.controller.load_appearance(appearance_path);
     let repaint = Repaint::new(|_| {});
+    session
+        .controller
+        .check_media_tools(None, false, &repaint)?;
     let mut last_state =
         serde_json::to_vec(&serde_json::json!({"event": "state", "state": session.snapshot()}))
             .map_err(|error| error.to_string())?;
@@ -158,11 +165,9 @@ fn run_session(
                 &serde_json::json!({"event": "state", "state": session.snapshot()}),
             )
             .map_err(|error| error.to_string())?;
-            if snapshot || state != last_state {
-                if enqueue_optional(writer, state.clone())? {
-                    last_state = state;
-                    published_selection = (session.generation, session.controller.model.selected);
-                }
+            if (snapshot || state != last_state) && enqueue_optional(writer, state.clone())? {
+                last_state = state;
+                published_selection = (session.generation, session.controller.model.selected);
             }
             state_at = Instant::now();
         }

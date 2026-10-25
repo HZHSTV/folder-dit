@@ -1,6 +1,34 @@
 use super::*;
 
 impl FolderApp {
+    pub(crate) fn media_tools_dialog(&mut self, context: &egui::Context) {
+        if !self.view.tools_open
+            && (self.view.tools_dismissed || self.controller.model.media_tools_error.is_none())
+        {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("FFmpeg 视频工具").open(&mut open).show(context, |ui| {
+            ui.label("视频需要 FFmpeg、ffprobe 和 ffplay；可选择已安装的 ffmpeg 文件。");
+            if let Some(error) = &self.controller.model.media_tools_error { ui.label(error); }
+            ui.add_enabled_ui(!self.controller.model.media_tools_checking && self.controller.export_job.is_none(), |ui| {
+                if ui.button("选择 ffmpeg…").clicked() {
+                    self.controller.stop_playback();
+                    if let Some(path) = rfd::FileDialog::new().set_title("选择 ffmpeg（同目录需有 ffprobe 与 ffplay）").pick_file()
+                        && let Err(error) = self.controller.check_media_tools(Some(path), true, &repaint(context)) { self.controller.model.message = error; }
+                }
+                if ui.button("重新检测").clicked()
+                    && let Err(error) = self.controller.check_media_tools(None, true, &repaint(context)) { self.controller.model.message = error; }
+            });
+            if self.controller.model.media_tools_checking { ui.spinner(); }
+            ui.label("尚未安装？Windows 可运行项目中的 scripts/install-ffmpeg.ps1，macOS 可运行 bash scripts/install-ffmpeg.sh。");
+        });
+        self.view.tools_open = open;
+        if !open {
+            self.view.tools_dismissed = true;
+        }
+    }
+
     pub(crate) fn show_tag_rules(&mut self, context: &egui::Context) {
         if !self.controller.model.show_rules {
             return;
@@ -135,6 +163,12 @@ impl FolderApp {
                 let blocked = self.controller.model.organize_plan.iter().filter(|entry| entry.state.is_err()).count();
                 ui.add_space(6.0);
                 ui.label(format!("计划 {} 项：可移动 {}，已在目标位置 {}，预检受阻 {}", self.controller.model.organize_plan.len(), ready, unchanged, blocked));
+                let mut verify_hash = self.controller.model.preferences.copy_verify_hash;
+                if ui.add_enabled(self.controller.model.config_error.is_none(), egui::Checkbox::new(&mut verify_hash, "复制后校验文件内容（哈希）")).changed()
+                    && let Err(error) = self.controller.set_copy_verification(verify_hash) {
+                        self.controller.model.message = error;
+                    }
+                ui.add(egui::Label::new("需要复制文件数据时生效。校验会增加读取时间；关闭后仍检查文件大小。此设置保存在当前项目。").wrap());
                 ui.separator();
                 egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
                     egui::Grid::new("organize-plan-grid").striped(true).show(ui, |ui| {
@@ -166,7 +200,10 @@ impl FolderApp {
                         self.controller.prepare_organization();
                     }
                     if ui.add_enabled(ready > 0, egui::Button::new("执行可移动项")).clicked() {
-                        self.controller.execute_organization(&repaint(context));
+                        match self.controller.execute_organization(&repaint(context)) {
+                            Ok(()) => close_requested = true,
+                            Err(error) => self.controller.model.message = error,
+                        }
                     }
                     if ui.button("关闭").clicked() {
                         close_requested = true;

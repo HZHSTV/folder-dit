@@ -55,6 +55,7 @@ class BrowserHost:
         environment = os.environ.copy()
         environment["FOLDER_PROJECT_REGISTRY"] = str(directory / "recent-projects.tsv")
         environment["FOLDER_APPEARANCE_CONFIG"] = str(directory / "appearance.json")
+        environment["FOLDER_MEDIA_TOOLS_CONFIG"] = str(directory / "media-tools.json")
         self.directory = directory
         self.origin = ""
         self.address: tuple[str, int] | None = None
@@ -257,7 +258,10 @@ def verify_assets(host: BrowserHost) -> None:
         require(location.path.endswith((".js", ".css")), "Frontend references an uncompiled source asset")
         status, _, content = host.request(location.path, authenticated=False)
         require(status == 200 and bool(content), f"Embedded asset is unavailable: {location.path}")
-    print("PASS embedded HTML/assets and browser CSP", flush=True)
+    for name in ("install-ffmpeg.ps1", "install-ffmpeg.sh"):
+        status, _, content = host.request("/" + name, authenticated=False)
+        require(status == 200 and content == (ROOT / "scripts" / name).read_bytes(), f"Installer script missing or stale: {name}")
+    print("PASS embedded HTML/assets, installer scripts, and browser CSP", flush=True)
 
 
 def verify_boundaries(host: BrowserHost, state: dict) -> None:

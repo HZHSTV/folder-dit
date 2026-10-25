@@ -4,6 +4,7 @@
 //! The caller must retry a failed hardware encode with the next candidate and
 //! call `mark_failed` only for an actual failure, never for cancellation.
 
+use crate::preferences::AccelerationMode;
 use crate::proxy_process::{self, Files, Limits, Permit};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -29,6 +30,31 @@ pub enum ProxyEncoder {
 }
 
 impl ProxyEncoder {
+    /// Export quality controls are encoder-specific; only libx264 uses CRF.
+    pub(crate) fn append_export_args(self, command: &mut Command) {
+        command.args(["-c:v", self.name()]);
+        match self {
+            Self::Nvenc => {
+                command.args(["-preset", "p5", "-rc", "vbr", "-cq", "18", "-b:v", "0"]);
+            }
+            Self::Qsv => {
+                command.args(["-preset", "medium", "-global_quality", "18"]);
+            }
+            Self::Amf => {
+                command.args([
+                    "-quality", "quality", "-rc", "cqp", "-qp_i", "18", "-qp_p", "18", "-qp_b",
+                    "18",
+                ]);
+            }
+            Self::VideoToolbox => {
+                command.args(["-allow_sw", "0", "-q:v", "70"]);
+            }
+            Self::Software => {
+                command.args(["-preset", "medium", "-crf", "18"]);
+            }
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::VideoToolbox => "h264_videotoolbox",
@@ -134,16 +160,31 @@ pub fn candidates(
     ))
 }
 
+pub fn candidates_for_mode(
+    executable: &OsStr,
+    cancelled: &AtomicBool,
+    process: &Mutex<Option<Child>>,
+    mode: AccelerationMode,
+) -> Result<Vec<ProxyEncoder>, String> {
+    check_cancelled(cancelled)?;
+    if mode == AccelerationMode::Software {
+        // Do not even probe GPUs when the user explicitly chose software.
+        Ok(vec![ProxyEncoder::Software])
+    } else {
+        candidates(executable, cancelled, process)
+    }
+}
+
 /// Disable a hardware candidate for this executable until the app restarts.
 /// Do not call this for cancellation or a successful encode.
 pub fn mark_failed(executable: &OsStr, encoder: ProxyEncoder) {
     if !encoder.is_hardware() {
         return;
     }
-    if let Ok(state) = state_for(executable) {
-        if let Ok(mut state) = state.lock() {
-            state.failed.insert(encoder);
-        }
+    if let Ok(state) = state_for(executable)
+        && let Ok(mut state) = state.lock()
+    {
+        state.failed.insert(encoder);
     }
 }
 
@@ -246,10 +287,57 @@ fn probe_encoders(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::sync::mpsc;
+    #[cfg(unix)]
     use std::time::Instant;
 
     const LISTING: &[u8] = b"Encoders:\n V....D h264_videotoolbox hardware\n V....D h264_nvenc NVIDIA\n V..... h264_qsv Intel\n V....D h264_amf AMD\n V....D libx264 software\n A..... aac audio\n";
+
+    #[test]
+    fn software_selection_never_probes_hardware_and_obeys_cancellation() {
+        let executable = OsStr::new("nonexistent-test-ffmpeg");
+        let cancelled = AtomicBool::new(false);
+        let process = Mutex::new(None);
+        assert_eq!(
+            candidates_for_mode(executable, &cancelled, &process, AccelerationMode::Software)
+                .unwrap(),
+            [ProxyEncoder::Software]
+        );
+        assert!(
+            state_for(executable)
+                .unwrap()
+                .lock()
+                .unwrap()
+                .available
+                .is_none()
+        );
+        cancelled.store(true, Ordering::Relaxed);
+        assert!(
+            candidates_for_mode(executable, &cancelled, &process, AccelerationMode::Software)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn export_keeps_quality_controls_separate_from_proxy_bitrate_caps() {
+        for encoder in [
+            ProxyEncoder::Nvenc,
+            ProxyEncoder::Qsv,
+            ProxyEncoder::Amf,
+            ProxyEncoder::Software,
+        ] {
+            let mut command = Command::new("ffmpeg");
+            encoder.append_export_args(&mut command);
+            let args: Vec<_> = command
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect();
+            assert!(!args.contains(&"-maxrate"));
+            assert_eq!(args.contains(&"-crf"), encoder == ProxyEncoder::Software);
+            assert!(args.contains(&"18"));
+        }
+    }
 
     #[test]
     fn hardware_order_and_failed_candidates_preserve_software_fallback() {

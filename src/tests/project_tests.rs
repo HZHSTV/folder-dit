@@ -108,6 +108,55 @@ fn older_scan_cannot_replace_current_project_inventory() {
     assert!(app.controller.model.tag_path.is_none());
 }
 
+#[test]
+fn later_scans_show_current_status_and_preserve_the_organization_report() {
+    let fixture = ProjectFixture::new();
+    let (database, tags) =
+        folder::project_storage::open_project_database(&fixture.0, None, None).unwrap();
+    let mut controller = Controller::default();
+    controller.model.project_root = Some(fixture.0.clone());
+    controller.model.tag_path = Some(database);
+    controller.model.tags = tags;
+    let report = "目录整理完成：移动 2 个，失败 0 个；已完成的移动和标签已保留";
+    controller.model.organization_report = Some(report.into());
+    controller.model.message = report.into();
+
+    // The first scan follows organization; later refreshes must report their
+    // own success or failure without reintroducing the old operation status.
+    for (result, expected) in [
+        (
+            Ok((folder::ScanReport::default(), vec![])),
+            "扫描完成：0 个素材",
+        ),
+        (
+            Err("injected scan failure".into()),
+            "扫描失败：injected scan failure",
+        ),
+        (
+            Ok((folder::ScanReport::default(), vec![])),
+            "扫描完成：0 个素材",
+        ),
+    ] {
+        controller.model.scanning = true;
+        controller.model.scan_generation += 1;
+        controller
+            .worker_sender
+            .send(WorkerResult::Scan(
+                controller.model.scan_generation,
+                fixture.0.clone(),
+                result,
+            ))
+            .unwrap();
+        controller.poll_workers(&Repaint::default());
+        assert!(!controller.model.scanning);
+        assert_eq!(controller.model.message, expected);
+        assert_eq!(
+            controller.model.organization_report.as_deref(),
+            Some(report)
+        );
+    }
+}
+
 fn video_app() -> FolderApp {
     let mut app = FolderApp::default();
     let absolute_path = PathBuf::from("/tmp/range-fixture.mov");

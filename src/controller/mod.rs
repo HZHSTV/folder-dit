@@ -1,15 +1,18 @@
 //! Application orchestration. No egui widgets, textures, or native file dialogs.
 mod actions;
 mod appearance;
+mod media_tools;
 mod navigation;
+mod organization;
 mod preview;
 mod project;
 mod proxy;
 mod tagging;
+mod thumbnails;
 
 use crate::model::*;
 use crate::presentation::Repaint;
-use crate::services::media::{DecodedImage, load_preview_image, load_thumbnail};
+use crate::services::media::{DecodedImage, load_preview_image};
 use crate::services::playback::*;
 use folder::idle_proxy::{IdleProxyStatus, IdleProxyWorker};
 use folder::media_identity::{
@@ -31,6 +34,8 @@ use std::time::{Duration, Instant};
 pub(crate) struct Controller {
     pub(crate) model: AppModel,
     pub(crate) export_job: Option<VideoExportJob>,
+    pub(crate) tools_job: Option<VideoExportJob>,
+    organization_job: Option<organization::OrganizationJob>,
     pub(crate) playback: Option<PlaybackState>,
     pub(crate) preview_control: Option<Arc<PlaybackControl>>,
     pub(crate) proxy_cache: Option<Arc<ProxyCache>>,
@@ -47,6 +52,7 @@ pub(crate) struct Controller {
     pub(crate) pending_probes: HashSet<PathBuf>,
     pub(crate) pending_thumbnails: HashSet<PathBuf>,
     pub(crate) failed_thumbnails: HashSet<PathBuf>,
+    thumbnail_work: thumbnails::ThumbnailWork,
     pub(crate) preview_request: Option<(PathBuf, u64)>,
     pub(crate) preview_generation: u64,
     pub(crate) preview_change_at: Option<Instant>,
@@ -58,6 +64,8 @@ impl Default for Controller {
         Self {
             model: AppModel::default(),
             export_job: None,
+            tools_job: None,
+            organization_job: None,
             playback: None,
             preview_control: None,
             proxy_cache: None,
@@ -74,6 +82,7 @@ impl Default for Controller {
             pending_probes: HashSet::new(),
             pending_thumbnails: HashSet::new(),
             failed_thumbnails: HashSet::new(),
+            thumbnail_work: thumbnails::ThumbnailWork::default(),
             preview_request: None,
             preview_generation: 0,
             preview_change_at: None,
@@ -95,10 +104,12 @@ pub(crate) struct SelectedProxyScope {
     pub(crate) scan_generation: u64,
     pub(crate) source: BufferedProxySource,
     pub(crate) cache: Arc<ProxyCache>,
+    #[cfg(any(feature = "native-gui", test))]
     pub(crate) start_chunk: u64,
 }
 
 pub(crate) enum WorkerResult {
+    MediaTools(bool, Result<(), String>),
     Scan(
         u64,
         PathBuf,
@@ -118,8 +129,8 @@ pub(crate) enum WorkerResult {
         u64,
         Result<Vec<(f64, f64)>, String>,
     ),
-    Thumbnail(PathBuf, Result<DecodedImage, String>),
     VideoExport(PathBuf, Result<(), String>),
+    OrganizationReady,
 }
 
 pub(crate) struct VideoExportJob {
@@ -129,16 +140,24 @@ pub(crate) struct VideoExportJob {
 
 impl Drop for Controller {
     fn drop(&mut self) {
+        self.cancel_organization();
+        self.cancel_thumbnails();
+        if let Some(job) = self.tools_job.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+            let _ = job.worker.join();
+        }
         self.stop_idle_proxy();
         self.stop_playback();
         if let Some(job) = self.export_job.take() {
             job.cancel.store(true, Ordering::Relaxed);
             let _ = job.worker.join();
         }
-        if let Some(path) = &self.model.tag_path {
-            if let Err(error) = self.model.tags.save_sqlite(path) {
-                eprintln!("退出前保存项目数据库失败：{error}");
-            }
+        self.drain_thumbnails();
+        self.finish_organization_on_drop();
+        if let Some(path) = &self.model.tag_path
+            && let Err(error) = self.model.tags.save_sqlite(path)
+        {
+            eprintln!("退出前保存项目数据库失败：{error}");
         }
     }
 }

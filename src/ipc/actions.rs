@@ -60,6 +60,20 @@ impl Session {
         self.execute(command, repaint)
     }
     pub(super) fn execute(&mut self, command: Command, repaint: &Repaint) -> Result<(), String> {
+        if self.controller.organization_running()
+            && !matches!(
+                &command,
+                Command::Snapshot
+                    | Command::Shutdown
+                    | Command::CancelOrganization
+                    | Command::Appearance { .. }
+                    | Command::Dialog { .. }
+                    | Command::CloseOrganization
+                    | Command::Thumbnails { .. }
+            )
+        {
+            return Err("正在整理媒体文件，请等待完成或取消整理".into());
+        }
         if self.dialog_open
             && matches!(
                 &command,
@@ -72,6 +86,11 @@ impl Session {
             return Err("请先关闭对话框".into());
         }
         match command {
+            Command::CheckMediaTools => self.controller.check_media_tools(None, true, repaint)?,
+            Command::MediaToolsLocation { path } => {
+                self.controller
+                    .check_media_tools(Some(PathBuf::from(path)), true, repaint)?
+            }
             Command::Appearance { mode } => self.controller.set_appearance(mode)?,
             Command::OpenProject { path } => {
                 let path = directory(&path)?;
@@ -94,9 +113,9 @@ impl Session {
                 if !self.controller.model.show_organize_plan {
                     return Err("请先预览目录整理计划".into());
                 }
-                self.controller.execute_organization(repaint);
-                self.thumbnail_queue.clear();
+                self.controller.execute_organization(repaint)?;
             }
+            Command::CancelOrganization => self.controller.cancel_organization(),
             Command::CloseOrganization => {
                 self.controller.model.show_organize_plan = false;
                 self.controller.model.organize_plan.clear();
@@ -141,13 +160,25 @@ impl Session {
                 self.require_settings()?;
                 self.controller.set_file_view(value);
             }
+            Command::CopyVerification { enabled } => {
+                self.require_settings()?;
+                self.controller.set_copy_verification(enabled)?;
+            }
             Command::IdleRender { enabled } => {
                 self.require_settings()?;
                 self.controller.set_idle_proxy_enabled(enabled);
             }
             Command::HardwareDecode { enabled } => {
                 self.require_settings()?;
-                self.controller.set_hardware_decode_enabled(enabled);
+                self.controller.set_hardware_decode_enabled(enabled)?;
+            }
+            Command::VideoAcceleration { decode, encode } => {
+                self.require_settings()?;
+                self.controller
+                    .set_video_acceleration(folder::preferences::VideoPreferences {
+                        decode,
+                        encode,
+                    })?;
             }
             Command::PreviewWidth { width } => {
                 if !width.is_finite() || !(160.0..=8192.0).contains(&width) {
@@ -297,9 +328,9 @@ impl Session {
                     return Ok(());
                 }
                 for index in indices {
-                    if self.thumbnail_queue.len() >= 512 {
-                        break;
-                    }
+                    // Valid indices and deduplication bound this queue by the
+                    // loaded project. Keep every acknowledged request until
+                    // the controller's bounded worker queue accepts it.
                     if !self.thumbnail_queue.contains(&index) {
                         self.thumbnail_queue.push_back(index);
                     }

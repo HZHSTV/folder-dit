@@ -25,12 +25,12 @@ impl Controller {
         } else {
             self.model.split_out = Some(position);
         }
-        if let (Some(start), Some(end)) = (self.model.split_in, self.model.split_out) {
-            if start > end {
-                std::mem::swap(&mut self.model.split_in, &mut self.model.split_out);
-                self.model.message = format!("已自动交换入点和出点：{end:.3} → {start:.3} 秒");
-                return;
-            }
+        if let (Some(start), Some(end)) = (self.model.split_in, self.model.split_out)
+            && start > end
+        {
+            std::mem::swap(&mut self.model.split_in, &mut self.model.split_out);
+            self.model.message = format!("已自动交换入点和出点：{end:.3} → {start:.3} 秒");
+            return;
         }
         self.model.message = format!(
             "已标记{}：{position:.3} 秒",
@@ -41,6 +41,9 @@ impl Controller {
         self.model.selected_video_range()
     }
     pub(crate) fn export_selected_range(&mut self, destination: PathBuf, context: &Repaint) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         self.pause_idle_proxy();
         if let Some(worker) = &self.selected_proxy {
             worker.set_foreground_busy(true);
@@ -62,13 +65,15 @@ impl Controller {
         let worker_cancel = Arc::clone(&cancel);
         let sender = self.worker_sender.clone();
         let context = context.clone();
+        let video = self.model.preferences.video;
         let worker = thread::spawn(move || {
-            let result = folder::video_export::export_video_range(
+            let result = folder::video_export::export_video_range_with_preferences(
                 &source,
                 &destination,
                 start,
                 end,
                 &worker_cancel,
+                video,
             );
             let _ = sender.send(WorkerResult::VideoExport(destination, result));
             context.request_repaint();
@@ -121,6 +126,9 @@ impl Controller {
         context.request_repaint();
     }
     pub(crate) fn update_preview(&mut self, context: &Repaint) {
+        if self.organization_running() {
+            return;
+        }
         let Some(item) = self
             .model
             .selected
@@ -160,7 +168,10 @@ impl Controller {
                 item.media_type == folder::MediaType::Video && self.model.preferences.autoplay;
         }
         if item.media_type == folder::MediaType::Video
-            && (self.proxy_cache.is_none() || self.model.show_proxy_location)
+            && (self.proxy_cache.is_none()
+                || self.model.show_proxy_location
+                || self.model.media_tools_checking
+                || self.model.media_tools_error.is_some())
         {
             return;
         }
@@ -263,6 +274,13 @@ impl Controller {
         });
     }
     pub(crate) fn start_playback(&mut self, path: PathBuf, has_audio: bool, context: &Repaint) {
+        if self.organization_guard().is_err() {
+            return;
+        }
+        if self.model.media_tools_checking || self.model.media_tools_error.is_some() {
+            self.model.message = "请先在 FFmpeg 工具中完成设置".into();
+            return;
+        }
         self.pause_idle_proxy();
         let Some(cache) = self.proxy_cache.clone() else {
             self.model.show_proxy_location = true;
@@ -298,14 +316,16 @@ impl Controller {
         let worker_context = context.clone();
         thread::spawn(move || {
             run_proxy_decoder(
-                worker_path,
-                offset_seconds,
-                has_audio,
-                proxy_size,
+                ProxyDecoderInput {
+                    path: worker_path,
+                    offset_seconds,
+                    has_audio,
+                    proxy_size,
+                    cache,
+                },
                 thread_control,
                 sender,
                 move || worker_context.request_repaint(),
-                cache,
             )
         });
         self.playback = Some(PlaybackState { control, receiver });

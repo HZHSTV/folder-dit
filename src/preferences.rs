@@ -14,6 +14,8 @@ pub struct ProjectConfig {
     pub version: u32,
     pub autoplay: bool,
     pub file_view: FileView,
+    pub copy_verify_hash: bool,
+    pub video: VideoPreferences,
     pub proxy: ProxyPreferences,
 }
 
@@ -23,6 +25,8 @@ impl Default for ProjectConfig {
             version: 1,
             autoplay: true,
             file_view: FileView::default(),
+            copy_verify_hash: true,
+            video: VideoPreferences::default(),
             proxy: ProxyPreferences::default(),
         }
     }
@@ -34,6 +38,35 @@ pub enum FileView {
     #[default]
     Tree,
     List,
+}
+
+/// Hardware means prefer hardware, with software fallback for unsupported
+/// sources, unavailable drivers, and busy devices.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccelerationMode {
+    Software,
+    Hardware,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VideoPreferences {
+    pub decode: AccelerationMode,
+    pub encode: AccelerationMode,
+}
+
+impl Default for VideoPreferences {
+    fn default() -> Self {
+        Self {
+            decode: if cfg!(target_os = "macos") {
+                AccelerationMode::Hardware
+            } else {
+                AccelerationMode::Software
+            },
+            encode: AccelerationMode::Hardware,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -50,7 +83,7 @@ impl Default for ProxyPreferences {
         Self {
             directory: None,
             idle_render: true,
-            hardware_decode: true,
+            hardware_decode: cfg!(target_os = "macos"),
         }
     }
 }
@@ -135,13 +168,27 @@ impl ProjectConfig {
     }
 
     fn from_contents(contents: &str, project_root: &Path) -> Result<Self, String> {
-        let shape: serde_json::Value = serde_json::from_str(&contents)
+        let shape: serde_json::Value = serde_json::from_str(contents)
             .map_err(|error| format!("{CONFIG_FILENAME} 格式无效：{error}"))?;
         if !shape.is_object() || shape.get("proxy").is_some_and(|proxy| !proxy.is_object()) {
             return Err(format!("{CONFIG_FILENAME} 及 proxy 设置必须是 JSON 对象"));
         }
-        let config: Self = serde_json::from_str(&contents)
+        let mut config: Self = serde_json::from_str(contents)
             .map_err(|error| format!("{CONFIG_FILENAME} 格式无效：{error}"))?;
+        // Preserve the macOS checkbox introduced before the separate mode
+        // selectors. Explicit new video settings take precedence.
+        if shape.get("video").is_none()
+            && let Some(enabled) = shape
+                .get("proxy")
+                .and_then(|proxy| proxy.get("hardware_decode"))
+                .and_then(serde_json::Value::as_bool)
+        {
+            config.video.decode = if enabled {
+                AccelerationMode::Hardware
+            } else {
+                AccelerationMode::Software
+            };
+        }
         config.validate(project_root)?;
         Ok(config)
     }
@@ -350,10 +397,13 @@ mod tests {
         let fixture = Fixture::new();
         let config = ProjectConfig::load(&fixture.0).unwrap();
         assert!(config.autoplay);
+        assert!(config.copy_verify_hash);
         assert!(config.proxy.idle_render);
-        assert!(config.proxy.hardware_decode);
+        assert_eq!(config.proxy.hardware_decode, cfg!(target_os = "macos"));
         assert_eq!(config.version, 1);
         assert_eq!(config.file_view, FileView::Tree);
+        assert_eq!(config.video.decode, VideoPreferences::default().decode);
+        assert_eq!(config.video.encode, AccelerationMode::Hardware);
         assert_eq!(config.resolved_proxy_directory(&fixture.0), None);
         assert!(!fixture.path().exists());
         assert!(!fixture.0.join(".dit-folder").exists());
@@ -364,6 +414,7 @@ mod tests {
         let fixture = Fixture::new();
         let mut config = ProjectConfig {
             autoplay: false,
+            copy_verify_hash: false,
             file_view: FileView::List,
             proxy: ProxyPreferences {
                 directory: Some(PathBuf::from(".folder-dit-proxies")),
@@ -378,6 +429,7 @@ mod tests {
         let serialized: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(fixture.path()).unwrap()).unwrap();
         assert_eq!(serialized["file_view"], "list");
+        assert_eq!(serialized["copy_verify_hash"], false);
         assert_eq!(serialized["proxy"]["idle_render"], false);
         assert_eq!(serialized["proxy"]["hardware_decode"], false);
         assert_eq!(
@@ -409,9 +461,34 @@ mod tests {
     }
 
     #[test]
+    fn legacy_decode_choice_migrates_only_without_explicit_video_preferences() {
+        let fixture = Fixture::new();
+        for (enabled, expected) in [
+            (false, AccelerationMode::Software),
+            (true, AccelerationMode::Hardware),
+        ] {
+            fixture.write_config(&format!(r#"{{"proxy":{{"hardware_decode":{enabled}}}}}"#));
+            let loaded = ProjectConfig::load(&fixture.0).unwrap();
+            assert_eq!(loaded.video.decode, expected);
+            assert_eq!(loaded.video.encode, AccelerationMode::Hardware);
+            loaded.save(&fixture.0).unwrap();
+            assert_eq!(ProjectConfig::load(&fixture.0).unwrap().video, loaded.video);
+        }
+        fixture.write_config(
+            r#"{"proxy":{"hardware_decode":true},"video":{"decode":"software","encode":"software"}}"#,
+        );
+        let loaded = ProjectConfig::load(&fixture.0).unwrap();
+        assert_eq!(loaded.video.decode, AccelerationMode::Software);
+        assert_eq!(loaded.video.encode, AccelerationMode::Software);
+    }
+
+    #[test]
     fn malformed_or_unsupported_config_is_rejected() {
         let fixture = Fixture::new();
         for contents in [
+            r#"{"video":{"decode":"auto"}}"#,
+            r#"{"video":{"encode":"nvenc"}}"#,
+            r#"{"video":{"extra":true}}"#,
             "",
             "{",
             "null",

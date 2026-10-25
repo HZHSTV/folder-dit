@@ -179,14 +179,16 @@ impl Fixture {
         let cache = Arc::clone(&self.cache);
         let worker = thread::spawn(move || {
             run_proxy_decoder(
-                source,
-                seconds,
-                false,
-                TEST_SIZE,
+                ProxyDecoderInput {
+                    path: source,
+                    offset_seconds: seconds,
+                    has_audio: false,
+                    proxy_size: TEST_SIZE,
+                    cache,
+                },
                 worker_control,
                 sender,
                 || {},
-                cache,
             )
         });
         PlaybackRun {
@@ -219,6 +221,32 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+#[test]
+fn video_thumbnail_pixels_match_reported_dimensions() {
+    for filter in [
+        "testsrc2=duration=0.1:size=160x90:rate=24",
+        "testsrc2=duration=0.1:size=90x160:rate=24",
+    ] {
+        let Some(fixture) = Fixture::with_source_filter(filter) else {
+            return;
+        };
+        let thumbnail = load_thumbnail(
+            &fixture.source,
+            folder::MediaType::Video,
+            AccelerationMode::Software,
+        )
+        .unwrap();
+        assert_eq!(thumbnail.size, folder::video_decode::THUMBNAIL_SIZE);
+        assert_eq!(
+            thumbnail.rgba.len(),
+            thumbnail.size[0] * thumbnail.size[1] * 4
+        );
+        let (pixels, _) = thumbnail.rgba.as_chunks::<4>();
+        assert!(pixels.iter().all(|pixel| pixel[3] == 255));
+        assert!(pixels.iter().any(|pixel| pixel[0] > 0));
     }
 }
 
@@ -270,7 +298,7 @@ impl Drop for PlaybackRun {
 fn wait_for_still(app: &mut FolderApp, context: &egui::Context) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while app.controller.preview_request.is_some() {
-        app.controller.poll_workers(&repaint(&context));
+        app.controller.poll_workers(&repaint(context));
         assert!(Instant::now() < deadline, "still preview did not finish");
         thread::sleep(Duration::from_millis(5));
     }
@@ -296,6 +324,30 @@ fn app_playback_frame(app: &FolderApp) -> PlaybackFrame {
             Err(error) => panic!("playback did not produce a frame: {error}"),
         }
     }
+}
+
+#[test]
+fn hardware_decode_playback_preserves_seek_and_cleans_up() {
+    use folder::preferences::{AccelerationMode, VideoPreferences};
+    let Some(mut fixture) = Fixture::new() else {
+        return;
+    };
+    fixture.cache = Arc::new(ProxyCache::with_video_preferences(
+        fixture.directory.join("hardware-cache"),
+        VideoPreferences {
+            decode: AccelerationMode::Hardware,
+            encode: AccelerationMode::Software,
+        },
+    ));
+    let source_before = std::fs::read(&fixture.source).unwrap();
+    let mut playback = fixture.playback(2.5);
+    let first = playback.frame();
+    let second = playback.frame();
+    assert!((first.seconds - 2.5).abs() < 1e-8);
+    assert!((second.seconds - first.seconds - 1.0 / PROXY_FPS).abs() < 1e-8);
+    assert_ne!(first.rgba, second.rgba);
+    playback.stop_and_check();
+    assert_eq!(std::fs::read(&fixture.source).unwrap(), source_before);
 }
 
 #[test]
@@ -368,8 +420,8 @@ fn foreground_selection_prepares_current_chunk_immediately_and_resizing_refreshe
 fn wait_for_selected_buffer(app: &mut FolderApp, context: &egui::Context) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        app.controller.poll_workers(&repaint(&context));
-        app.controller.update_selected_proxy(&repaint(&context));
+        app.controller.poll_workers(&repaint(context));
+        app.controller.update_selected_proxy(&repaint(context));
         match app.controller.selected_proxy.as_ref().unwrap().status() {
             IdleProxyStatus::Complete => break,
             IdleProxyStatus::Error { message, .. } => panic!("{message}"),
@@ -667,8 +719,7 @@ fn pause_resume_keeps_decoder_and_paces_frames() {
         .lock()
         .unwrap()
         .as_ref()
-        .unwrap()
-        .id();
+        .map(std::process::Child::id);
     playback.control.pause();
     thread::sleep(Duration::from_millis(50));
     while let Ok(event) = playback.receiver.try_recv() {
@@ -680,6 +731,17 @@ fn pause_resume_keeps_decoder_and_paces_frames() {
         playback.receiver.recv_timeout(Duration::from_millis(150)),
         Err(mpsc::RecvTimeoutError::Timeout)
     ));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while playback.control.process.lock().unwrap().is_some() {
+        assert!(
+            Instant::now() < deadline,
+            "paused playback retained a completed decoder"
+        );
+        assert!(matches!(
+            playback.receiver.recv_timeout(Duration::from_millis(20)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+    }
     playback.control.resume();
     let resumed = playback.frame();
     assert!(resumed.seconds > first.seconds);
@@ -692,17 +754,16 @@ fn pause_resume_keeps_decoder_and_paces_frames() {
         start.elapsed() >= Duration::from_millis(80),
         "frames burst after resume instead of following the playback clock"
     );
-    assert_eq!(
-        playback
-            .control
-            .process
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .id(),
-        process_id
-    );
+    let resumed_process = playback
+        .control
+        .process
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(std::process::Child::id);
+    // A bounded chunk can finish decoding into its temporary frame file while
+    // playback is paused. Reuse those frames; a still-running child stays the same.
+    assert!(resumed_process.is_none() || resumed_process == process_id);
     playback.stop_and_check();
 }
 

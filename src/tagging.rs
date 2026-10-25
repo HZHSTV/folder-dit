@@ -504,15 +504,14 @@ impl TagStore {
                     return Err(format!("快捷键 {shortcut} 已被其他标签使用"));
                 }
             }
-            if let Some(parent) = rule.parent {
-                if self
+            if let Some(parent) = rule.parent
+                && self
                     .rules
                     .iter()
                     .find(|item| item.id == parent)
                     .is_none_or(|item| item.tree != rule.tree)
-                {
-                    return Err("父标签必须属于同一标签树".into());
-                }
+            {
+                return Err("父标签必须属于同一标签树".into());
             }
             self.ancestors(rule.id)?;
         }
@@ -782,7 +781,7 @@ fn encode(text: &str) -> String {
         .collect()
 }
 fn decode(text: &str) -> Result<String, String> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return Err("文本编码无效".into());
     }
     let bytes = (0..text.len())

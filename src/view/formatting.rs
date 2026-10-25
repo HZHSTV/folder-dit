@@ -1,5 +1,7 @@
 use eframe::egui;
+#[cfg(feature = "native-gui")]
 use std::path::PathBuf;
+#[cfg(feature = "native-gui")]
 pub(crate) fn configure_chinese_font(context: &egui::Context) {
     let candidates = [
         // macOS

@@ -95,11 +95,14 @@ impl Session {
                 json!({ "source": source.to_string_lossy(), "destination": destination.to_string_lossy(), "error": entry.state.as_ref().err() })
             }).collect::<Vec<_>>()),
             "exporting": self.controller.export_job.is_some(),
+            "organizing": self.controller.organization_running(),
+            "organizationReport": model.organization_report,
             "tagError": model.tag_load_error,
             "configError": model.config_error,
             "proxyLocationNeeded": model.show_proxy_location,
             "proxyStatus": proxy_status,
-            "preferences": { "autoplay": model.preferences.autoplay, "fileView": model.preferences.file_view, "idleRender": model.preferences.proxy.idle_render, "hardwareDecode": model.preferences.proxy.hardware_decode, "hardwareDecodeAvailable": cfg!(target_os = "macos") },
+            "mediaTools": { "checking": model.media_tools_checking, "error": model.media_tools_error, "platform": std::env::consts::OS },
+            "preferences": { "autoplay": model.preferences.autoplay, "fileView": model.preferences.file_view, "copyVerifyHash": model.preferences.copy_verify_hash, "idleRender": model.preferences.proxy.idle_render, "hardwareDecode": model.preferences.video.decode == folder::preferences::AccelerationMode::Hardware, "hardwareDecodeAvailable": cfg!(any(target_os = "macos", target_os = "windows")), "video": model.preferences.video },
             "filters": { "query": model.query, "tagQuery": model.tag_query, "dateFrom": model.date_from_query, "dateTo": model.date_to_query },
             "preview": {
                 "seconds": model.preview_seconds,
@@ -108,7 +111,7 @@ impl Session {
                 "error": model.preview_error,
                 "splitIn": model.split_in,
                 "splitOut": model.split_out,
-                "canExport": model.selected_video_range().is_some() && self.controller.export_job.is_none(),
+                "canExport": model.selected_video_range().is_some() && self.controller.export_job.is_none() && !self.controller.organization_running(),
                 "bufferedRanges": model.buffered_ranges,
             },
             "rules": model.tags.rules.iter().map(WireRule::from).collect::<Vec<_>>(),
@@ -152,10 +155,10 @@ impl Session {
         if identity != self.preview_identity {
             // Clear a previous frame even when revisiting the same index before
             // another source produced an image. Keep this pending on backpressure.
-            if let Some((generation, index)) = identity {
-                if !send_image(writer, "preview", generation, index, None)? {
-                    return Ok(());
-                }
+            if let Some((generation, index)) = identity
+                && !send_image(writer, "preview", generation, index, None)?
+            {
+                return Ok(());
             }
             self.preview_identity = identity;
             self.preview_visible = false;
@@ -239,7 +242,9 @@ fn jpeg_data_url(image: &crate::services::media::DecodedImage) -> Result<String,
     }
     let rgb: Vec<u8> = image
         .rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|pixel| pixel[..3].iter().copied())
         .collect();
     let mut bytes = Vec::new();

@@ -141,30 +141,27 @@ fn print_scan(root: &std::path::Path) -> Result<(), String> {
         );
         if let Some(metadata) = &item.metadata {
             println!(
-                "{:<10} {:<6} {:>10} {}",
+                "{:<10} {:<6} {:>10} {}x{}, 视频={}, 音频={}",
                 "媒体信息",
                 "",
                 metadata
                     .duration_seconds
                     .map(format_duration)
                     .unwrap_or_else(|| "未知".to_string()),
-                format!(
-                    "{}x{}, 视频={}, 音频={}",
-                    metadata
-                        .width
-                        .map(|value| value.to_string())
-                        .unwrap_or_else(|| "?".to_string()),
-                    metadata
-                        .height
-                        .map(|value| value.to_string())
-                        .unwrap_or_else(|| "?".to_string()),
-                    metadata.video_codec.as_deref().unwrap_or("未知"),
-                    if metadata.has_audio {
-                        metadata.audio_codec.as_deref().unwrap_or("有音频")
-                    } else {
-                        "无音频"
-                    }
-                )
+                metadata
+                    .width
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "?".to_string()),
+                metadata
+                    .height
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "?".to_string()),
+                metadata.video_codec.as_deref().unwrap_or("未知"),
+                if metadata.has_audio {
+                    metadata.audio_codec.as_deref().unwrap_or("有音频")
+                } else {
+                    "无音频"
+                }
             );
         }
         if let Some(error) = &item.probe_error {

@@ -4,6 +4,9 @@ use super::*;
 impl FolderApp {
     pub(crate) fn render_preview(&mut self, context: &egui::Context) {
         egui::CentralPanel::default().show(context, |ui| {
+            if self.controller.organization_running() {
+                ui.disable();
+            }
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -14,7 +17,9 @@ impl FolderApp {
                             ui.heading("预览区");
                             ui.add_space(12.0);
                             let preview_width = ui.available_width().min(960.0);
-                            let texture = self.view.playback_texture
+                            let texture = self
+                                .view
+                                .playback_texture
                                 .as_ref()
                                 .or(self.view.preview_texture.as_ref());
                             let aspect = texture.map_or(16.0 / 9.0, |texture| {
@@ -45,21 +50,20 @@ impl FolderApp {
                             } else {
                                 ui.painter()
                                     .rect_filled(rect, 4.0, egui::Color32::from_gray(24));
-                                let detail = if let Some(error) = &self.controller.model.preview_error {
-                                    error.as_str()
-                                } else if item.media_type == folder::MediaType::Video {
-                                    if self.controller.model.is_playing {
-                                        "正在启动播放…"
-                                    } else {
-                                        if self.controller.proxy_cache.is_none() {
+                                let detail =
+                                    if let Some(error) = &self.controller.model.preview_error {
+                                        error.as_str()
+                                    } else if item.media_type == folder::MediaType::Video {
+                                        if self.controller.model.is_playing {
+                                            "正在启动播放…"
+                                        } else if self.controller.proxy_cache.is_none() {
                                             "请先选择代理缓存位置"
                                         } else {
                                             "正在准备预览代理…"
                                         }
-                                    }
-                                } else {
-                                    "当前素材暂无可用预览"
-                                };
+                                    } else {
+                                        "当前素材暂无可用预览"
+                                    };
                                 ui.painter().text(
                                     rect.center(),
                                     egui::Align2::CENTER_CENTER,
@@ -80,65 +84,73 @@ impl FolderApp {
                                     self.controller.toggle_playback(&item, &repaint(context));
                                 }
                             }
-                            if item.media_type == folder::MediaType::Video {
-                                if let Some(duration) = item
+                            if item.media_type == folder::MediaType::Video
+                                && let Some(duration) = item
                                     .metadata
                                     .as_ref()
                                     .and_then(|data| data.duration_seconds)
-                                {
-                                    let max_time = duration.max(0.0);
-                                    let (in_point, out_point) = if self.controller.model.split_source.as_ref()
+                            {
+                                let max_time = duration.max(0.0);
+                                let (in_point, out_point) =
+                                    if self.controller.model.split_source.as_ref()
                                         == Some(&item.absolute_path)
                                     {
-                                        (self.controller.model.split_in, self.controller.model.split_out)
+                                        (
+                                            self.controller.model.split_in,
+                                            self.controller.model.split_out,
+                                        )
                                     } else {
                                         (None, None)
                                     };
-                                    let mut preview_seconds = self.controller.model.preview_seconds;
-                                    let response = timeline::video_timeline(
-                                        ui,
-                                        &mut preview_seconds,
-                                        max_time,
-                                        in_point,
-                                        out_point,
-                                        &self.controller.model.buffered_ranges,
+                                let mut preview_seconds = self.controller.model.preview_seconds;
+                                let response = timeline::video_timeline(
+                                    ui,
+                                    &mut preview_seconds,
+                                    max_time,
+                                    in_point,
+                                    out_point,
+                                    &self.controller.model.buffered_ranges,
+                                );
+                                self.view.timeline_slider_id = Some(response.id);
+                                let mut seek_changed = response.changed();
+                                ui.horizontal(|ui| {
+                                    ui.label("预览时间");
+                                    let position = ui.add(
+                                        egui::DragValue::new(&mut preview_seconds)
+                                            .range(0.0..=max_time)
+                                            .speed(0.01)
+                                            .fixed_decimals(3)
+                                            .suffix(" 秒"),
                                     );
-                                    self.view.timeline_slider_id = Some(response.id);
-                                    let mut seek_changed = response.changed();
-                                    ui.horizontal(|ui| {
-                                        ui.label("预览时间");
-                                        let position = ui.add(
-                                            egui::DragValue::new(&mut preview_seconds)
-                                                .range(0.0..=max_time)
-                                                .speed(0.01)
-                                                .fixed_decimals(3)
-                                                .suffix(" 秒"),
-                                        );
-                                        self.view.text_input_focused |= position.has_focus();
-                                        seek_changed |= position.changed();
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(format!("总时长 {max_time:.3} 秒"));
-                                            },
-                                        );
-                                    });
-                                    let completed =
-                                        buffered_seconds(&self.controller.model.buffered_ranges, Some(duration));
-                                    let percent = if max_time > 0.0 {
-                                        (completed / max_time * 100.0).clamp(0.0, 100.0)
-                                    } else {
-                                        0.0
-                                    };
-                                    ui.label(format!(
-                                        "已代理 {completed:.1} / {max_time:.1} 秒 ({percent:.0}%)"
-                                    ))
-                                    .on_hover_text(self.controller.model.buffered_error.as_deref().unwrap_or(
+                                    self.view.text_input_focused |= position.has_focus();
+                                    seek_changed |= position.changed();
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(format!("总时长 {max_time:.3} 秒"));
+                                        },
+                                    );
+                                });
+                                let completed = buffered_seconds(
+                                    &self.controller.model.buffered_ranges,
+                                    Some(duration),
+                                );
+                                let percent = if max_time > 0.0 {
+                                    (completed / max_time * 100.0).clamp(0.0, 100.0)
+                                } else {
+                                    0.0
+                                };
+                                ui.label(format!(
+                                    "已代理 {completed:.1} / {max_time:.1} 秒 ({percent:.0}%)"
+                                ))
+                                .on_hover_text(
+                                    self.controller.model.buffered_error.as_deref().unwrap_or(
                                         "蓝色底线表示已完成且与当前源文件和预览尺寸匹配的代理片段",
-                                    ));
-                                    if seek_changed {
-                                        self.controller.seek_preview(preview_seconds, &repaint(context));
-                                    }
+                                    ),
+                                );
+                                if seek_changed {
+                                    self.controller
+                                        .seek_preview(preview_seconds, &repaint(context));
                                 }
                             }
                             if item.media_type == folder::MediaType::Video {
@@ -153,8 +165,10 @@ impl FolderApp {
                                     }
                                     ui.label(format!(
                                         "分段代理 {}p · 24 fps",
-                                        ProxySize::for_preview_width(self.controller.model.preview_available_width)
-                                            .height
+                                        ProxySize::for_preview_width(
+                                            self.controller.model.preview_available_width
+                                        )
+                                        .height
                                     ));
                                 });
                                 ui.horizontal_wrapped(|ui| {
@@ -173,14 +187,20 @@ impl FolderApp {
                                     }
                                     ui.label(format!(
                                         "入点 {} → 出点 {}",
-                                        self.controller.model.split_in
+                                        self.controller
+                                            .model
+                                            .split_in
                                             .map(|v| format!("{v:.3}s"))
                                             .unwrap_or_else(|| "未标记".into()),
-                                        self.controller.model.split_out
+                                        self.controller
+                                            .model
+                                            .split_out
                                             .map(|v| format!("{v:.3}s"))
                                             .unwrap_or_else(|| "未标记".into())
                                     ));
-                                    if let Some((start, end)) = self.controller.selected_video_range() {
+                                    if let Some((start, end)) =
+                                        self.controller.selected_video_range()
+                                    {
                                         ui.label(format!("选中 {:.3} 秒", end - start));
                                     }
                                 });
@@ -205,7 +225,8 @@ impl FolderApp {
                                     }
                                     if ui
                                         .add_enabled(
-                                            self.controller.model.split_in.is_some() || self.controller.model.split_out.is_some(),
+                                            self.controller.model.split_in.is_some()
+                                                || self.controller.model.split_out.is_some(),
                                             egui::Button::new("清除范围"),
                                         )
                                         .clicked()
@@ -213,7 +234,10 @@ impl FolderApp {
                                         self.controller.clear_video_range();
                                     }
                                 });
-                                if self.controller.model.split_in
+                                if self
+                                    .controller
+                                    .model
+                                    .split_in
                                     .zip(self.controller.model.split_out)
                                     .is_some_and(|(start, end)| start >= end)
                                 {
@@ -241,7 +265,9 @@ impl FolderApp {
                                     ui.end_row();
                                     ui.label("显示名称");
                                     ui.label(
-                                        self.controller.model.tags
+                                        self.controller
+                                            .model
+                                            .tags
                                             .display_label(&item.relative_path)
                                             .unwrap_or("未设置"),
                                     );
@@ -303,7 +329,12 @@ impl FolderApp {
                                         ui.end_row();
                                     }
                                 });
-                            if self.controller.model.tags.display_label(&item.relative_path).is_some()
+                            if self
+                                .controller
+                                .model
+                                .tags
+                                .display_label(&item.relative_path)
+                                .is_some()
                                 && ui
                                     .button("清除显示名称")
                                     .on_hover_text("删除 SQLite 中的名称映射，显示原文件名")
@@ -325,8 +356,10 @@ impl FolderApp {
                                 ui.horizontal(|ui| {
                                     ui.label("手动日期");
                                     let response = ui.add(
-                                        egui::TextEdit::singleline(&mut self.controller.model.manual_date_input)
-                                            .hint_text("YYYYMMDD"),
+                                        egui::TextEdit::singleline(
+                                            &mut self.controller.model.manual_date_input,
+                                        )
+                                        .hint_text("YYYYMMDD"),
                                     );
                                     self.view.text_input_focused |= response.has_focus();
                                     if response.changed() {
@@ -352,13 +385,19 @@ impl FolderApp {
                                 ui.horizontal(|ui| {
                                     ui.label(format!(
                                         "{title}：{}",
-                                        self.controller.model.tags.path_label(&item.relative_path, tree)
+                                        self.controller
+                                            .model
+                                            .tags
+                                            .path_label(&item.relative_path, tree)
                                     ));
                                     if ui.button("清除").clicked() {
                                         self.controller.clear_tag(&item.relative_path, tree);
                                     }
                                 });
-                                let mut rules: Vec<_> = self.controller.model.tags
+                                let mut rules: Vec<_> = self
+                                    .controller
+                                    .model
+                                    .tags
                                     .rules
                                     .iter()
                                     .filter(|rule| rule.tree == tree)

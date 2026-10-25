@@ -2,7 +2,75 @@ use super::*;
 use std::path::Path;
 
 impl Controller {
+    pub(crate) fn set_copy_verification(&mut self, enabled: bool) -> Result<(), String> {
+        self.organization_guard()?;
+        let root = self
+            .model
+            .project_root
+            .as_ref()
+            .ok_or("请先选择项目文件夹")?;
+        if self.model.config_error.is_some() {
+            return Err("项目配置不可用，请先修复配置".into());
+        }
+        let mut config = self.model.preferences.clone();
+        config.copy_verify_hash = enabled;
+        config.save(root)?;
+        self.model.preferences = config;
+        Ok(())
+    }
+
+    pub(crate) fn set_video_acceleration(
+        &mut self,
+        video: folder::preferences::VideoPreferences,
+    ) -> Result<(), String> {
+        self.organization_guard()?;
+        let root = self
+            .model
+            .project_root
+            .as_ref()
+            .ok_or("请先选择项目文件夹")?;
+        if self.model.config_error.is_some() {
+            return Err("项目配置不可用，请先修复配置".into());
+        }
+        if self.export_job.is_some() {
+            return Err("请等待导出完成或取消导出后再更改视频处理方式".into());
+        }
+        if video == self.model.preferences.video
+            && self.model.preferences.proxy.hardware_decode
+                == (video.decode == folder::preferences::AccelerationMode::Hardware)
+        {
+            return Ok(());
+        }
+        let mut config = self.model.preferences.clone();
+        config.video = video;
+        config.proxy.hardware_decode =
+            video.decode == folder::preferences::AccelerationMode::Hardware;
+        config.save(root)?;
+        let cache = config
+            .resolved_proxy_directory(root)
+            .map(|directory| Arc::new(ProxyCache::with_video_preferences(directory, video)));
+        let resume = self.model.is_playing;
+        let decode_changed = video.decode != self.model.preferences.video.decode;
+        self.stop_playback();
+        self.stop_idle_proxy();
+        self.clear_buffered_ranges();
+        self.proxy_cache = cache;
+        self.model.preferences = config;
+        if decode_changed {
+            self.restart_thumbnails_for_decode_change();
+        }
+        self.model.loaded_preview_seconds = None;
+        self.model.preview_error = None;
+        self.model.playback_image = None;
+        self.model.autoplay_pending = resume;
+        self.model.message = "视频处理设置已保存；硬件不可用时自动使用软件".into();
+        Ok(())
+    }
+
     pub(crate) fn set_autoplay(&mut self, enabled: bool) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         self.model.preferences.autoplay = enabled;
         self.model.autoplay_pending = false;
         if !enabled && self.model.is_playing {
@@ -12,26 +80,31 @@ impl Controller {
             }
             self.model.is_playing = false;
         }
-        if let Some(root) = &self.model.project_root {
-            if let Err(error) = self.model.preferences.save(root) {
-                self.model.message = format!("播放设置保存失败：{error}");
-            }
+        if let Some(root) = &self.model.project_root
+            && let Err(error) = self.model.preferences.save(root)
+        {
+            self.model.message = format!("播放设置保存失败：{error}");
         }
     }
 
     pub(crate) fn set_file_view(&mut self, file_view: FileView) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         self.model.preferences.file_view = file_view;
         self.model.scroll_to_selected = true;
-        if self.model.config_error.is_none() {
-            if let Some(root) = &self.model.project_root {
-                if let Err(error) = self.model.preferences.save(root) {
-                    self.model.message = format!("视图设置保存失败：{error}");
-                }
-            }
+        if self.model.config_error.is_none()
+            && let Some(root) = &self.model.project_root
+            && let Err(error) = self.model.preferences.save(root)
+        {
+            self.model.message = format!("视图设置保存失败：{error}");
         }
     }
 
     pub(crate) fn open_proxy_location(&mut self) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         self.stop_playback();
         self.stop_idle_proxy();
         self.model.show_proxy_location = true;
@@ -49,7 +122,11 @@ impl Controller {
         }
     }
 
+    #[cfg(any(feature = "native-gui", test))]
     pub(crate) fn prepare_video_export(&mut self) -> Option<(PathBuf, f64, f64)> {
+        if self.organization_guard().is_err() {
+            return None;
+        }
         self.pause_idle_proxy();
         if let Some(worker) = &self.selected_proxy {
             worker.set_foreground_busy(true);
