@@ -548,28 +548,105 @@ fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
-fn progress(output: &[u8]) -> (u64, u64) {
-    let text = String::from_utf8_lossy(output);
-    let mut progress = (0, 0);
-    for line in text
-        .split_inclusive('\n')
-        .filter(|line| line.ends_with('\n'))
-    {
+/// Retain raw output for Completed, but read each byte only once. This is also
+/// used for binary thumbnail output, so capturing never assumes UTF-8 or lines.
+struct OutputCapture {
+    reader: File,
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl OutputCapture {
+    fn open(path: &Path, limit: usize) -> Result<Self, String> {
+        Ok(Self {
+            reader: File::open(path).map_err(|error| error.to_string())?,
+            bytes: Vec::new(),
+            limit,
+        })
+    }
+
+    fn read_new(&mut self) -> Result<&[u8], String> {
+        let length = self
+            .reader
+            .metadata()
+            .map_err(|error| error.to_string())?
+            .len();
+        if length > self.limit as u64 {
+            return Err("代理编码输出超过限制".into());
+        }
+        if length < self.bytes.len() as u64 {
+            return Err("代理编码输出被截断".into());
+        }
+        let previous = self.bytes.len();
+        let remaining = self.limit.saturating_sub(previous) as u64;
+        (&mut self.reader)
+            .take(remaining.saturating_add(1))
+            .read_to_end(&mut self.bytes)
+            .map_err(|error| error.to_string())?;
+        if self.bytes.len() > self.limit {
+            return Err("代理编码输出超过限制".into());
+        }
+        Ok(&self.bytes[previous..])
+    }
+}
+
+/// Only complete, bounded progress records can advance the stall timer.
+/// Oversized or binary lines never grow parser state with the raw output log.
+#[derive(Default)]
+struct Progress {
+    current: (u64, u64),
+    partial: Vec<u8>,
+    discarding: bool,
+}
+
+impl Progress {
+    const MAX_LINE: usize = 256;
+
+    fn append(&mut self, bytes: &[u8]) -> (u64, u64) {
+        for segment in bytes.split_inclusive(|byte| *byte == b'\n') {
+            let complete = segment.last() == Some(&b'\n');
+            let line = if complete {
+                &segment[..segment.len() - 1]
+            } else {
+                segment
+            };
+            if !self.discarding {
+                if self.partial.len().saturating_add(line.len()) > Self::MAX_LINE {
+                    self.partial.clear();
+                    self.discarding = true;
+                } else {
+                    self.partial.extend_from_slice(line);
+                }
+            }
+            if complete {
+                if !self.discarding {
+                    self.finish_line();
+                }
+                self.partial.clear();
+                self.discarding = false;
+            }
+        }
+        self.current
+    }
+
+    fn finish_line(&mut self) {
+        let Ok(line) = std::str::from_utf8(&self.partial) else {
+            return;
+        };
         let line = line.trim();
         if let Some(value) = line
             .strip_prefix("frame=")
-            .and_then(|v| v.trim().parse::<u64>().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok())
         {
-            progress.0 = progress.0.max(value);
+            self.current.0 = self.current.0.max(value);
         }
         if let Some(value) = line
             .strip_prefix("out_time_us=")
-            .and_then(|v| v.trim().parse::<u64>().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok())
         {
-            progress.1 = progress.1.max(value);
+            self.current.1 = self.current.1.max(value);
         }
     }
-    progress
 }
 
 pub(crate) fn run(
@@ -589,6 +666,8 @@ pub(crate) fn run(
     };
     let result = (|| {
         let files = running.files.as_ref().unwrap();
+        let mut stdout = OutputCapture::open(&files.stdout, limits.stdout_bytes)?;
+        let mut stderr = OutputCapture::open(&files.stderr, 64 * 1024)?;
         command
             .stdin(Stdio::null())
             .stdout(
@@ -619,6 +698,8 @@ pub(crate) fn run(
             let mut current = slot.lock().unwrap_or_else(|e| e.into_inner());
             if current.is_some() {
                 drop(current);
+                drop(stdout);
+                drop(stderr);
                 retire_or_reap(
                     child,
                     running.files.take().unwrap(),
@@ -632,6 +713,7 @@ pub(crate) fn run(
         let started = Instant::now();
         let mut advanced = started;
         let mut last_progress = (0, 0);
+        let mut progress = Progress::default();
         loop {
             check_cancelled(cancelled)?;
             let status = {
@@ -649,20 +731,23 @@ pub(crate) fn run(
                 }
                 status
             };
-            let files = running.files.as_ref().unwrap();
-            let stdout = read_bounded(&files.stdout, limits.stdout_bytes)?;
-            let stderr = read_bounded(&files.stderr, 64 * 1024)?;
+            let appended = stdout.read_new()?;
+            let current = if limits.stalled.is_some() {
+                progress.append(appended)
+            } else {
+                last_progress
+            };
+            stderr.read_new()?;
             check_cancelled(cancelled)?;
             if let Some(status) = status {
                 return Ok(Completed {
                     status,
-                    stdout,
-                    stderr,
+                    stdout: stdout.bytes,
+                    stderr: stderr.bytes,
                     files: running.files.take().unwrap(),
                     _permit: running.permit.take().unwrap(),
                 });
             }
-            let current = progress(&stdout);
             if current.0 > last_progress.0 || current.1 > last_progress.1 {
                 advanced = Instant::now();
                 last_progress = current;
@@ -698,6 +783,92 @@ pub(crate) fn isolated_admission() -> impl Fn(&AtomicBool, bool) -> Result<Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incremental_progress_waits_for_complete_lines_and_monotonic_counters() {
+        let mut progress = Progress::default();
+        assert_eq!(progress.append(b"fra"), (0, 0));
+        assert_eq!(progress.append(b"me= 1"), (0, 0));
+        assert_eq!(progress.append(b"\nout_time_"), (1, 0));
+        assert_eq!(progress.append(b"us=20\n"), (1, 20));
+        assert_eq!(
+            progress.append(b"frame=1\nout_time_us=19\nframe=-2\nout_time_us=N/A\n"),
+            (1, 20)
+        );
+        assert_eq!(progress.append(b"frame=3"), (1, 20));
+        assert_eq!(progress.append(b"\r\n"), (3, 20));
+        assert_eq!(progress.append(b"frame=18446744073709551616\n"), (3, 20));
+        assert_eq!(progress.append(b""), (3, 20));
+    }
+
+    #[test]
+    fn incremental_progress_discards_oversized_and_binary_records() {
+        let mut progress = Progress::default();
+        assert_eq!(progress.append(b"frame=2\n"), (2, 0));
+        assert_eq!(progress.append(&vec![b'x'; 64 * 1024]), (2, 0));
+        assert!(progress.partial.len() <= Progress::MAX_LINE);
+        assert_eq!(progress.append(b"frame=999\n"), (2, 0));
+        assert_eq!(progress.append(b"\xffframe=999\n"), (2, 0));
+        assert_eq!(progress.append(b"out_time_us=40\nframe=4\n"), (4, 40));
+        assert!(progress.partial.is_empty());
+        assert!(!progress.discarding);
+    }
+
+    #[test]
+    fn long_progress_log_is_read_once_and_empty_polls_have_no_history() {
+        use std::io::Write;
+
+        let files = Files::new(&std::env::temp_dir().join("folder-progress-test")).unwrap();
+        let mut writer = OpenOptions::new().append(true).open(&files.stdout).unwrap();
+        let mut capture = OutputCapture::open(&files.stdout, 2 * 1024 * 1024).unwrap();
+        let mut progress = Progress::default();
+        let mut expected = Vec::new();
+        let mut bytes_processed = 0;
+        for batch in 0..64 {
+            let text: String = (batch * 128 + 1..=(batch + 1) * 128)
+                .map(|frame| format!("frame={frame}\nout_time_us={}\n", frame * 1000))
+                .collect();
+            writer.write_all(text.as_bytes()).unwrap();
+            expected.extend_from_slice(text.as_bytes());
+            let appended = capture.read_new().unwrap();
+            assert_eq!(appended, text.as_bytes());
+            bytes_processed += appended.len();
+            let frame = (batch + 1) * 128;
+            assert_eq!(progress.append(appended), (frame, frame * 1000));
+            for _ in 0..4 {
+                let appended = capture.read_new().unwrap();
+                assert!(appended.is_empty());
+                assert_eq!(progress.append(appended), (frame, frame * 1000));
+            }
+        }
+        assert_eq!(bytes_processed, expected.len());
+        assert_eq!(capture.bytes, expected);
+    }
+
+    #[test]
+    fn incremental_capture_limits_total_output_and_rejects_truncation() {
+        use std::io::Write;
+
+        for truncate in [false, true] {
+            let files = Files::new(&std::env::temp_dir().join("folder-output-test")).unwrap();
+            let mut writer = OpenOptions::new().write(true).open(&files.stdout).unwrap();
+            let mut capture = OutputCapture::open(&files.stdout, 4).unwrap();
+            writer.write_all(b"ab").unwrap();
+            assert_eq!(capture.read_new().unwrap(), b"ab");
+            writer.write_all(b"cd").unwrap();
+            assert_eq!(capture.read_new().unwrap(), b"cd");
+            assert!(capture.read_new().unwrap().is_empty());
+            let expected = if truncate {
+                writer.set_len(0).unwrap();
+                "截断"
+            } else {
+                writer.write_all(b"e").unwrap();
+                "超过限制"
+            };
+            assert!(capture.read_new().unwrap_err().contains(expected));
+            assert_eq!(capture.bytes, b"abcd");
+        }
+    }
 
     #[test]
     fn hardware_contention_is_bounded_and_waiting_does_not_consume_process_slots() {
@@ -1046,29 +1217,59 @@ mod tests {
         }
 
         #[test]
-        fn repeated_zero_progress_times_out_and_cleans_child_and_files() {
+        fn repeated_progress_times_out_and_cleans_child_and_files() {
+            for frame in [0, 7] {
+                let fixture = Fixture::new();
+                let slot = Mutex::new(None);
+                let failed = AtomicBool::new(false);
+                let script = format!(
+                    "while :; do printf 'frame={frame}\nout_time_us={frame}\nprogress=continue\n'; sleep 0.02; done"
+                );
+                let started = Instant::now();
+                let result = run(
+                    shell(&script),
+                    fixture.files(),
+                    permit(),
+                    &AtomicBool::new(false),
+                    &slot,
+                    limits(5000, Some(100)),
+                    || {
+                        failed.store(true, Ordering::Release);
+                    },
+                );
+                assert!(result.err().unwrap().contains("超时"));
+                assert!(started.elapsed() < Duration::from_secs(2));
+                assert!(failed.load(Ordering::Acquire));
+                assert!(slot.lock().unwrap().is_none());
+                assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
+            }
+        }
+
+        #[test]
+        fn completed_binary_stdout_and_stderr_are_preserved_byte_for_byte() {
             let fixture = Fixture::new();
-            let slot = Mutex::new(None);
-            let failed = AtomicBool::new(false);
-            let started = Instant::now();
-            let result = run(
-                shell(
-                    "while :; do printf 'frame=0\nout_time_us=0\nprogress=continue\n'; sleep 0.02; done",
-                ),
+            let source = fixture.0.join("thumbnail.rgb");
+            let pixels: Vec<u8> = (0..=255).cycle().take(112 * 63 * 3).collect();
+            fs::write(&source, &pixels).unwrap();
+            let mut command = shell("cat \"$BINARY\"; printf 'diagnostic\\n' >&2");
+            command.env("BINARY", &source);
+            let completed = run(
+                command,
                 fixture.files(),
                 permit(),
                 &AtomicBool::new(false),
-                &slot,
-                limits(1000, Some(100)),
-                || {
-                    failed.store(true, Ordering::Release);
+                &Mutex::new(None),
+                Limits {
+                    wall: Duration::from_secs(5),
+                    stalled: None,
+                    stdout_bytes: pixels.len(),
                 },
-            );
-            assert!(result.err().unwrap().contains("超时"));
-            assert!(started.elapsed() < Duration::from_secs(2));
-            assert!(failed.load(Ordering::Acquire));
-            assert!(slot.lock().unwrap().is_none());
-            assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
+                || panic!("valid binary output was rejected"),
+            )
+            .unwrap();
+            assert!(completed.status.success());
+            assert_eq!(completed.stdout, pixels);
+            assert_eq!(completed.stderr, b"diagnostic\n");
         }
 
         #[test]
