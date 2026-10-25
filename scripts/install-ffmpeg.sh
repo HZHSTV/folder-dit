@@ -77,6 +77,10 @@ print(staging)
 PY
 )"
 fi
+# Save relative PATH entries against this cwd, preserving stable package-manager symlinks.
+if [[ "$directory" != /* ]]; then
+  directory="$(pwd -P)/$directory"
+fi
 for tool in ffmpeg ffprobe ffplay; do
   "$directory/$tool" -version >/dev/null
 done
