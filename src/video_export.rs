@@ -225,7 +225,10 @@ fn encode_range(
                         wall: Duration::from_secs_f64(
                             ((end_seconds - start_seconds) * 30.0 + 60.0).clamp(180.0, 86400.0),
                         ),
-                        stalled: Some(Duration::from_secs(if hardware { 30 } else { 180 })),
+                        // Whole-file MP4 faststart relocation can spend substantial
+                        // time on I/O after frame/time progress stops. Keep export
+                        // bounded by its wall deadline and cancellation instead.
+                        stalled: None,
                         stdout_bytes: 64 * 1024 * 1024,
                     },
                     quarantine,

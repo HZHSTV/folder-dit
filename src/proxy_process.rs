@@ -189,13 +189,20 @@ impl Files {
             owned: [false; 3],
         };
         // Reserve every path before spawning; never truncate an existing file.
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        // Raw frames and diagnostics can contain private project content.
+        // Apply permissions at creation, without a world-readable interval.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
         for (index, path) in [&files.output, &files.stdout, &files.stderr]
             .into_iter()
             .enumerate()
         {
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
+            options
                 .open(path)
                 .map_err(|error| format!("无法创建代理临时文件：{error}"))?;
             files.owned[index] = true;
@@ -354,7 +361,7 @@ impl<'a> FrameOutput<'a> {
         })
     }
 
-    fn poll(&mut self) -> Result<(), String> {
+    pub(crate) fn poll(&mut self) -> Result<bool, String> {
         check_cancelled(self.cancelled)?;
         if self.status.is_none() {
             self.status = self.running.poll()?;
@@ -386,13 +393,23 @@ impl<'a> FrameOutput<'a> {
             // Paused playback may retain frames without reserving a GPU/slot.
             self.running.permit.take();
         }
-        Ok(())
+        Ok(self.status.is_some())
     }
 
     pub(crate) fn read_frame(
         &mut self,
         buffer: &mut [u8],
         timeout: Duration,
+    ) -> Result<(), String> {
+        let started = Instant::now();
+        self.read_frame_with_clock(buffer, timeout, &|| started.elapsed())
+    }
+
+    pub(crate) fn read_frame_with_clock(
+        &mut self,
+        buffer: &mut [u8],
+        timeout: Duration,
+        elapsed: &dyn Fn() -> Duration,
     ) -> Result<(), String> {
         let end = self
             .consumed
@@ -401,7 +418,7 @@ impl<'a> FrameOutput<'a> {
         if end > self.max_bytes {
             return Err("代理帧超出视频分块范围".into());
         }
-        let started = Instant::now();
+        let started = elapsed();
         let mut filled = 0;
         while filled < buffer.len() {
             self.poll()?;
@@ -417,9 +434,9 @@ impl<'a> FrameOutput<'a> {
             if count == 0 && self.status.is_some() {
                 return Err("代理解码提前结束，视频帧不完整".into());
             }
-            // A partial frame does not reset the deadline. Paused playback is
-            // outside this method and does not consume the next frame's budget.
-            if started.elapsed() >= timeout {
+            // A partial frame does not reset the deadline. The caller's clock
+            // also excludes a pause that starts while this read is in progress.
+            if elapsed().saturating_sub(started) >= timeout {
                 return Err("代理帧解码超时".into());
             }
             if count == 0 {
@@ -431,12 +448,21 @@ impl<'a> FrameOutput<'a> {
 
     pub(crate) fn finish(&mut self, timeout: Duration) -> Result<(), String> {
         let started = Instant::now();
+        self.finish_with_clock(timeout, &|| started.elapsed())
+    }
+
+    pub(crate) fn finish_with_clock(
+        &mut self,
+        timeout: Duration,
+        elapsed: &dyn Fn() -> Duration,
+    ) -> Result<(), String> {
+        let started = elapsed();
         loop {
             self.poll()?;
             if self.status.is_some() {
                 return Ok(());
             }
-            if started.elapsed() >= timeout {
+            if elapsed().saturating_sub(started) >= timeout {
                 return Err("代理解码进程退出超时".into());
             }
             thread::sleep(POLL);
@@ -760,6 +786,18 @@ mod tests {
             }
         }
 
+        #[test]
+        fn temporary_media_and_logs_are_private_from_creation() {
+            use std::os::unix::fs::PermissionsExt;
+
+            let fixture = Fixture::new();
+            let files = fixture.files();
+            for path in [&files.output, &files.stdout, &files.stderr] {
+                let mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "temporary file is not private: {path:?}");
+            }
+        }
+
         fn shell(script: &str) -> Command {
             let mut command = Command::new("sh");
             command.args(["-c", script]);
@@ -868,6 +906,105 @@ mod tests {
                 .unwrap();
             assert_eq!(&frame, b"efgh");
             output.finish(Duration::from_secs(1)).unwrap();
+        }
+
+        #[test]
+        fn pause_during_partial_frame_read_suspends_its_deadline() {
+            use std::io::Write;
+
+            let fixture = Fixture::new();
+            let cancel = AtomicBool::new(false);
+            let slot = Mutex::new(None);
+            let files = fixture.files();
+            let stdout = files.stdout.clone();
+            fs::write(&stdout, b"ab").unwrap();
+            let output =
+                FrameOutput::spawn(shell("exec sleep 30"), files, permit(), &cancel, &slot, 4)
+                    .unwrap();
+            let clock_ms = AtomicU64::new(0);
+            let clock_calls = AtomicUsize::new(0);
+            let (entered_sender, entered) = std::sync::mpsc::channel();
+            let (done_sender, done) = std::sync::mpsc::channel();
+            thread::scope(|scope| {
+                let worker = scope.spawn(|| {
+                    let mut output = output;
+                    let mut frame = [0; 4];
+                    let result = output.read_frame_with_clock(
+                        &mut frame,
+                        Duration::from_millis(100),
+                        &|| {
+                            if clock_calls.fetch_add(1, Ordering::Relaxed) == 1 {
+                                let _ = entered_sender.send(());
+                            }
+                            Duration::from_millis(clock_ms.load(Ordering::Acquire))
+                        },
+                    );
+                    drop(output);
+                    let _ = done_sender.send((result, frame));
+                });
+                let reached_partial_frame = entered.recv_timeout(Duration::from_secs(2));
+                // Freeze the active-time clock after reading the partial frame,
+                // then remain paused longer than the entire frame deadline.
+                clock_ms.store(20, Ordering::Release);
+                let premature = done.recv_timeout(Duration::from_millis(200));
+                let was_pending =
+                    matches!(premature, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+                let appended = OpenOptions::new()
+                    .append(true)
+                    .open(&stdout)
+                    .and_then(|mut file| file.write_all(b"cd"));
+                let completed = match premature {
+                    Ok(result) => Ok(result),
+                    Err(_) => done.recv_timeout(Duration::from_secs(2)),
+                };
+                // Always release a broken read before joining or asserting.
+                cancel.store(true, Ordering::Release);
+                worker.join().unwrap();
+                reached_partial_frame.unwrap();
+                appended.unwrap();
+                assert!(was_pending, "paused wall time exhausted the frame deadline");
+                let (result, frame) = completed.unwrap();
+                result.unwrap();
+                assert_eq!(&frame, b"abcd");
+            });
+            assert!(slot.lock().unwrap().is_none());
+        }
+
+        #[test]
+        fn polling_completed_frames_releases_hardware_before_consumption() {
+            let fixture = Fixture::new();
+            let cancel = AtomicBool::new(false);
+            let slot = Mutex::new(None);
+            let pool = Pool::start().unwrap();
+            let permit =
+                Permit::acquire_from(Arc::clone(&pool), &cancel, true, Duration::from_secs(1))
+                    .unwrap()
+                    .unwrap();
+            let mut output = FrameOutput::spawn(
+                shell("printf abcdefgh"),
+                fixture.files(),
+                permit,
+                &cancel,
+                &slot,
+                8,
+            )
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !output.poll().unwrap() {
+                assert!(Instant::now() < deadline);
+                thread::sleep(POLL);
+            }
+            assert_eq!(output.consumed, 0);
+            assert_eq!(pool.active.load(Ordering::Acquire), 0);
+            assert!(!pool.hardware_busy.load(Ordering::Acquire));
+            assert!(slot.lock().unwrap().is_none());
+            for expected in [b"abcd", b"efgh"] {
+                let mut frame = [0; 4];
+                output
+                    .read_frame(&mut frame, Duration::from_secs(1))
+                    .unwrap();
+                assert_eq!(&frame, expected);
+            }
         }
 
         #[test]

@@ -417,12 +417,17 @@ impl MediaScanner {
                 .file_name()
                 .to_str()
                 .is_some_and(|name| name.starts_with(".folder-fastcopy-"));
+            let temporary_encoder = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(".folder-encoder-"));
             // Reserved application artifacts must never become source media.
             if entry.file_name() == ".dit-folder"
                 || entry.file_name() == ".folder-dit-proxies"
                 || entry.file_name() == "dit-config.json"
                 || temporary_export
                 || temporary_copy
+                || temporary_encoder
             {
                 continue;
             }
@@ -574,6 +579,54 @@ mod tests {
         .unwrap();
         assert_eq!(report.items.len(), 1);
         assert_eq!(report.items[0].relative_path, PathBuf::from("source.jpg"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scanner_excludes_encoder_staging_files_in_both_scanner_modes() {
+        let root = temporary_directory();
+        let nested = root.join("exports");
+        fs::create_dir(&nested).unwrap();
+        for directory in [&root, &nested] {
+            fs::write(directory.join("source.mp4"), b"video").unwrap();
+            fs::write(directory.join("notes.txt"), b"notes").unwrap();
+            for extension in ["ts", "progress", "stderr"] {
+                fs::write(
+                    directory.join(format!(".folder-encoder-fixture.{extension}")),
+                    b"unfinished encoder output",
+                )
+                .unwrap();
+            }
+        }
+
+        for include_unknown in [false, true] {
+            let report = MediaScanner::new(ScanOptions {
+                include_unknown,
+                probe_video: false,
+                ..ScanOptions::default()
+            })
+            .scan(&root)
+            .unwrap();
+            let mut paths: Vec<_> = report
+                .items
+                .into_iter()
+                .map(|item| item.relative_path)
+                .collect();
+            paths.sort();
+            let mut expected = vec![
+                PathBuf::from("source.mp4"),
+                PathBuf::from("exports/source.mp4"),
+            ];
+            if include_unknown {
+                expected.extend([
+                    PathBuf::from("notes.txt"),
+                    PathBuf::from("exports/notes.txt"),
+                ]);
+            }
+            expected.sort();
+            assert_eq!(paths, expected, "include_unknown = {include_unknown}");
+            assert!(report.warnings.is_empty());
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

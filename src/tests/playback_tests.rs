@@ -728,6 +728,17 @@ fn pause_resume_keeps_decoder_and_paces_frames() {
         playback.receiver.recv_timeout(Duration::from_millis(150)),
         Err(mpsc::RecvTimeoutError::Timeout)
     ));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while playback.control.process.lock().unwrap().is_some() {
+        assert!(
+            Instant::now() < deadline,
+            "paused playback retained a completed decoder"
+        );
+        assert!(matches!(
+            playback.receiver.recv_timeout(Duration::from_millis(20)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+    }
     playback.control.resume();
     let resumed = playback.frame();
     assert!(resumed.seconds > first.seconds);

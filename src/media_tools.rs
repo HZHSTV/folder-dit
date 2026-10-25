@@ -225,6 +225,30 @@ mod tests {
     }
 
     #[test]
+    fn persistence_replaces_existing_valid_configuration() {
+        let root = std::env::temp_dir().join(format!(
+            "folder-tools-replace-test-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = root.join("media-tools.json");
+        let first_directory = root.join("first installation");
+        let second_directory = root.join("second installation");
+        let cancel = AtomicBool::new(false);
+
+        save(&path, first_directory.clone(), &cancel).unwrap();
+        assert_eq!(load(&path).unwrap(), Some(first_directory));
+        save(&path, second_directory.clone(), &cancel).unwrap();
+        assert_eq!(load(&path).unwrap(), Some(second_directory));
+        let remaining_files: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(remaining_files, vec![path]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn persistence_preserves_invalid_config_and_cancelled_changes() {
         let root = std::env::temp_dir().join(format!(
             "folder-tools-test-{}-{}",

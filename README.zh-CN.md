@@ -214,7 +214,7 @@ SQLite 还可能生成 WAL 和共享内存辅助文件。最近项目索引保�
 
 `autoplay` 默认开启。`video.decode` 和 `video.encode` 接受 `"software"` 或 `"hardware"`，默认值见上文。可选的 `file_view` 接受 `"tree"` 或 `"list"`，省略时默认为 `"tree"`。代理相对路径从项目根目录解析，而不是从 `.dit-folder` 解析；绝对路径可将代理放到其他位置。选择项目内存储时使用 `<project>/.dit-folder/proxies`，选择自定义文件夹时使用 `<chosen-folder>/.folder-dit-proxies`。更改自动播放、素材视图、闲时准备、视频处理方式或代理位置后，设置会保存到此 JSON 文件。只有项目未保存代理位置时，才会显示位置选择提示。
 
-扫描器会跳过 `.dit-folder`、旧版 `dit-config.json`、`.folder-dit-proxies` 目录及配置中的缓存位置，因此生成的元数据和代理分段不会被当作源素材列出。代理可以重新生成，数据库、配置和备份则不属于可随意清理的缓存。配置文件在保存或迁移项目设置时创建，编译程序本身不会创建项目配置。
+扫描器会跳过 `.dit-folder`、旧版 `dit-config.json`、`.folder-dit-proxies` 目录、`.folder-dit-export-*.tmp.mp4` 和 `.folder-encoder-*` 临时文件及配置中的缓存位置，因此生成的元数据、代理分段和临时媒体文件不会被当作源素材列出。代理可以重新生成，数据库、配置和备份则不属于可随意清理的缓存。配置文件在保存或迁移项目设置时创建，编译程序本身不会创建项目配置。
 
 **导出 SQLite** 会导出当前标签数据和显示名称映射。**导入 SQLite** 会用导入的数据替换当前项目的标签数据和映射，不会合并记录、导入媒体文件或重命名源文件。
 
