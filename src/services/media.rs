@@ -3,8 +3,8 @@
 use super::playback::{CachedDecoder, PlaybackControl, finish_process, seek_frame};
 use folder::preferences::AccelerationMode;
 use folder::proxy::{PROXY_FPS, ProxyCache, ProxySize};
-use folder::video_decode::THUMBNAIL_SIZE;
-use std::sync::atomic::Ordering;
+use folder::video_decode::{THUMBNAIL_SIZE, ThumbnailError};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Unmultiplied RGBA pixels. The view owns conversion into GUI images/textures.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,16 +13,30 @@ pub(crate) struct DecodedImage {
     pub(crate) rgba: Vec<u8>,
 }
 
+#[cfg(test)]
 pub(crate) fn load_thumbnail(
     path: &std::path::Path,
     media_type: folder::MediaType,
     decode: AccelerationMode,
 ) -> Result<DecodedImage, String> {
+    load_thumbnail_with_cancel(path, media_type, decode, &AtomicBool::new(false))
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn load_thumbnail_with_cancel(
+    path: &std::path::Path,
+    media_type: folder::MediaType,
+    decode: AccelerationMode,
+    cancelled: &AtomicBool,
+) -> Result<DecodedImage, ThumbnailError> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(ThumbnailError::Cancelled);
+    }
     let [width, height] = THUMBNAIL_SIZE;
-    match media_type {
+    let result = (|| match media_type {
         folder::MediaType::Image => {
             let image = image::open(path)
-                .map_err(|error| format!("图片无法读取：{error}"))?
+                .map_err(|error| ThumbnailError::Failed(format!("图片无法读取：{error}")))?
                 .thumbnail(width as u32, height as u32)
                 .to_rgba8();
             Ok(DecodedImage {
@@ -31,7 +45,7 @@ pub(crate) fn load_thumbnail(
             })
         }
         folder::MediaType::Video => {
-            let rgb = folder::video_decode::thumbnail(path, decode)?;
+            let rgb = folder::video_decode::thumbnail_with_cancel(path, decode, cancelled)?;
             Ok(DecodedImage {
                 size: THUMBNAIL_SIZE,
                 rgba: rgb
@@ -41,7 +55,12 @@ pub(crate) fn load_thumbnail(
             })
         }
 
-        folder::MediaType::Unknown => Err("不支持预览此文件".to_string()),
+        folder::MediaType::Unknown => Err(ThumbnailError::Failed("不支持预览此文件".to_string())),
+    })();
+    if cancelled.load(Ordering::Acquire) {
+        Err(ThumbnailError::Cancelled)
+    } else {
+        result
     }
 }
 

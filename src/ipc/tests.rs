@@ -653,6 +653,64 @@ fn ipc_completed_rescan_invalidates_thumbnails_even_with_same_paths() {
     assert!(session.generation > during_scan);
 }
 
+#[test]
+fn ipc_retains_acknowledged_thumbnails_until_controller_accepts_them() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let repaint = Repaint::default();
+    // Occupy the controller's bounded pending capacity without spawning work.
+    for index in 0..512 {
+        session
+            .controller
+            .pending_thumbnails
+            .insert(fixture.0.join(format!("pending-{index}.mp4")));
+    }
+    execute(&mut session, json!({"type": "thumbnails", "indices": [0]})).unwrap();
+    session.submit_thumbnail_requests(&repaint);
+    assert_eq!(session.thumbnail_queue.front(), Some(&0));
+    session.controller.pending_thumbnails.clear();
+    session.submit_thumbnail_requests(&repaint);
+    assert!(session.thumbnail_queue.is_empty());
+    assert!(
+        session
+            .controller
+            .pending_thumbnails
+            .contains(&fixture.0.join("source.mp4"))
+    );
+}
+
+#[test]
+fn ipc_large_project_keeps_all_unique_acknowledged_thumbnail_requests() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let template = session.controller.model.items[0].clone();
+    session.controller.model.items = (0..640)
+        .map(|index| folder::MediaItem {
+            relative_path: PathBuf::from(format!("{index}.mp4")),
+            absolute_path: fixture.0.join(format!("{index}.mp4")),
+            ..template.clone()
+        })
+        .collect();
+    session.refresh_identity();
+    for first in (0..640).step_by(128) {
+        let indices: Vec<_> = (first..first + 128).collect();
+        execute(
+            &mut session,
+            json!({"type": "thumbnails", "indices": indices}),
+        )
+        .unwrap();
+    }
+    execute(
+        &mut session,
+        json!({"type": "thumbnails", "indices": [0, 127, 512, 639]}),
+    )
+    .unwrap();
+    assert_eq!(
+        session.thumbnail_queue.iter().copied().collect::<Vec<_>>(),
+        (0..640).collect::<Vec<_>>()
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn ipc_path_components_preserve_literal_backslashes() {

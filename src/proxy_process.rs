@@ -86,9 +86,38 @@ pub(crate) struct Permit {
     retired: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AdmissionError {
+    Busy,
+    Cancelled,
+    Failed(String),
+}
+
+impl std::fmt::Display for AdmissionError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy => formatter.write_str("代理进程清理仍在进行，请稍后重试"),
+            Self::Cancelled => formatter.write_str("代理生成已取消"),
+            Self::Failed(error) => formatter.write_str(error),
+        }
+    }
+}
+
 impl Permit {
     pub(crate) fn acquire(cancelled: &AtomicBool, hardware: bool) -> Result<Option<Self>, String> {
-        Self::acquire_from(pool()?, cancelled, hardware, ADMISSION_TIMEOUT)
+        Self::acquire_typed(cancelled, hardware).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn acquire_typed(
+        cancelled: &AtomicBool,
+        hardware: bool,
+    ) -> Result<Option<Self>, AdmissionError> {
+        Self::acquire_from(
+            pool().map_err(AdmissionError::Failed)?,
+            cancelled,
+            hardware,
+            ADMISSION_TIMEOUT,
+        )
     }
 
     fn acquire_from(
@@ -96,11 +125,13 @@ impl Permit {
         cancelled: &AtomicBool,
         hardware: bool,
         admission_timeout: Duration,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Self>, AdmissionError> {
         let started = Instant::now();
         if hardware {
             loop {
-                check_cancelled(cancelled)?;
+                if cancelled.load(Ordering::Acquire) {
+                    return Err(AdmissionError::Cancelled);
+                }
                 // Contention is not hardware failure. Give foreground work a
                 // bounded wait, then allow software without negative caching.
                 if started.elapsed() >= admission_timeout {
@@ -123,9 +154,9 @@ impl Permit {
         }
         loop {
             let error = if cancelled.load(Ordering::Acquire) {
-                Some("代理生成已取消")
+                Some(AdmissionError::Cancelled)
             } else if started.elapsed() >= admission_timeout {
-                Some("代理进程清理仍在进行，请稍后重试")
+                Some(AdmissionError::Busy)
             } else {
                 None
             };
@@ -133,7 +164,7 @@ impl Permit {
                 if hardware {
                     pool.hardware_busy.store(false, Ordering::Release);
                 }
-                return Err(error.into());
+                return Err(error);
             }
             if pool
                 .active
@@ -774,10 +805,16 @@ pub(crate) fn run(
 
 #[cfg(test)]
 pub(crate) fn isolated_admission() -> impl Fn(&AtomicBool, bool) -> Result<Option<Permit>, String> {
+    let admit = isolated_typed_admission(ADMISSION_TIMEOUT);
+    move |cancelled, hardware| admit(cancelled, hardware).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+pub(crate) fn isolated_typed_admission(
+    timeout: Duration,
+) -> impl Fn(&AtomicBool, bool) -> Result<Option<Permit>, AdmissionError> {
     let pool = Pool::start().unwrap();
-    move |cancelled, hardware| {
-        Permit::acquire_from(Arc::clone(&pool), cancelled, hardware, ADMISSION_TIMEOUT)
-    }
+    move |cancelled, hardware| Permit::acquire_from(Arc::clone(&pool), cancelled, hardware, timeout)
 }
 
 #[cfg(test)]
@@ -894,12 +931,15 @@ mod tests {
         thread::sleep(POLL * 2);
         assert_eq!(pool.active.load(Ordering::Acquire), 1);
         queued_cancel.store(true, Ordering::Release);
-        assert!(waiter.join().unwrap().is_err());
+        assert!(matches!(
+            waiter.join().unwrap(),
+            Err(AdmissionError::Cancelled)
+        ));
         cancel.store(true, Ordering::Release);
-        assert!(
-            Permit::acquire_from(Arc::clone(&pool), &cancel, true, Duration::from_secs(10))
-                .is_err()
-        );
+        assert!(matches!(
+            Permit::acquire_from(Arc::clone(&pool), &cancel, true, Duration::from_secs(10)),
+            Err(AdmissionError::Cancelled)
+        ));
         drop(first);
         assert!(!pool.hardware_busy.load(Ordering::Acquire));
         assert_eq!(pool.active.load(Ordering::Acquire), 0);
@@ -917,10 +957,10 @@ mod tests {
             })
             .collect();
         let started = Instant::now();
-        assert!(
-            Permit::acquire_from(Arc::clone(&pool), &cancel, true, Duration::from_millis(60))
-                .is_err()
-        );
+        assert!(matches!(
+            Permit::acquire_from(Arc::clone(&pool), &cancel, true, Duration::from_millis(60)),
+            Err(AdmissionError::Busy)
+        ));
         assert!(started.elapsed() < Duration::from_secs(1));
         assert!(!pool.hardware_busy.load(Ordering::Acquire));
         assert_eq!(pool.active.load(Ordering::Acquire), MAX_PROCESSES);

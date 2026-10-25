@@ -48,11 +48,15 @@ impl Controller {
             .resolved_proxy_directory(root)
             .map(|directory| Arc::new(ProxyCache::with_video_preferences(directory, video)));
         let resume = self.model.is_playing;
+        let decode_changed = video.decode != self.model.preferences.video.decode;
         self.stop_playback();
         self.stop_idle_proxy();
         self.clear_buffered_ranges();
         self.proxy_cache = cache;
         self.model.preferences = config;
+        if decode_changed {
+            self.restart_thumbnails();
+        }
         self.model.loaded_preview_seconds = None;
         self.model.preview_error = None;
         self.model.playback_image = None;
