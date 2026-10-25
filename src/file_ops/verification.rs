@@ -3,8 +3,15 @@ use sha2::{Digest, Sha256};
 use std::fs::OpenOptions;
 use std::io::{self, Read};
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
-pub(super) fn verify(path: &Path, expected: &[u8; 32], length: u64) -> io::Result<()> {
+pub(super) fn verify(
+    path: &Path,
+    expected: &[u8; 32],
+    length: u64,
+    cancelled: &AtomicBool,
+) -> io::Result<()> {
+    super::check_copy_cancelled(cancelled)?;
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -20,11 +27,27 @@ pub(super) fn verify(path: &Path, expected: &[u8; 32], length: u64) -> io::Resul
     if file.metadata()?.len() != length {
         return Err(io::Error::other("复制后的文件大小与原文件不一致"));
     }
+    let actual = hash_reader(&mut file, length, cancelled)?;
+    super::check_copy_cancelled(cancelled)?;
+    if &actual != expected || file.metadata()?.len() != length {
+        return Err(io::Error::other("复制后的文件哈希校验失败，原文件已保留"));
+    }
+    Ok(())
+}
+
+pub(super) fn hash_reader(
+    reader: &mut impl Read,
+    length: u64,
+    cancelled: &AtomicBool,
+) -> io::Result<[u8; 32]> {
+    super::check_copy_cancelled(cancelled)?;
     let mut buffer = ReadBuffer::new();
     let mut remaining = length;
     let mut hash = Sha256::new();
     while remaining > 0 {
-        let count = file.read(buffer.as_mut())?;
+        super::check_copy_cancelled(cancelled)?;
+        let count = reader.read(buffer.as_mut())?;
+        super::check_copy_cancelled(cancelled)?;
         if count == 0 || count as u64 > remaining {
             return Err(io::Error::other("复制后的文件在校验时发生变化"));
         }
@@ -33,11 +56,8 @@ pub(super) fn verify(path: &Path, expected: &[u8; 32], length: u64) -> io::Resul
         // Do not issue another unbuffered read at an unaligned EOF. The last
         // sector may contain a partial file, including ordinary tiny files.
     }
-    let actual: [u8; 32] = hash.finalize().into();
-    if &actual != expected || file.metadata()?.len() != length {
-        return Err(io::Error::other("复制后的文件哈希校验失败，原文件已保留"));
-    }
-    Ok(())
+    super::check_copy_cancelled(cancelled)?;
+    Ok(hash.finalize().into())
 }
 
 #[cfg(windows)]

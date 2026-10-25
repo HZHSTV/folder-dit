@@ -46,7 +46,7 @@ impl Session {
     }
 
     fn submit_thumbnail_requests(&mut self, repaint: &Repaint) {
-        if !self.controller.model.scanning {
+        if !self.controller.model.scanning && !self.controller.organization_running() {
             while let Some(&index) = self.thumbnail_queue.front() {
                 if let Some(item) = self.controller.model.items.get(index)
                     && !self.controller.request_thumbnail(

@@ -25,6 +25,7 @@ class InstallFFmpegTests(unittest.TestCase):
         self.commands = self.root / "commands"
         self.commands.mkdir()
         self.config = self.root / "settings" / "media-tools.json"
+        self.installer_calls = self.root / "installer-calls"
         self.bash = shutil.which("bash")
         self.assertIsNotNone(self.bash)
         for tool in ("ffmpeg", "ffprobe", "ffplay"):
@@ -43,6 +44,7 @@ class InstallFFmpegTests(unittest.TestCase):
         for command in ("brew", "port", "sudo", "curl"):
             self.write_executable(
                 self.commands / command,
+                f'printf "%s\\n" {shlex.quote(command)} >> {shlex.quote(str(self.installer_calls))}\n'
                 f'printf "%s\\n" "Unexpected installer command: {command}" >&2\nexit 97\n',
             )
         self.env = os.environ.copy()
@@ -72,6 +74,7 @@ class InstallFFmpegTests(unittest.TestCase):
     def test_relative_path_saves_absolute_directory_and_allows_rerun(self):
         for entry in (self.tools.name, f"./{self.tools.name}", str(self.tools)):
             with self.subTest(path_entry=entry):
+                self.config.unlink(missing_ok=True)
                 self.env["PATH"] = f"{entry}:{self.commands}"
                 result = self.run_installer()
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -91,6 +94,33 @@ class InstallFFmpegTests(unittest.TestCase):
                         check=True,
                     )
                     self.assertTrue(version.stdout.startswith(f"{tool} version"))
+                self.assertEqual(self.run_installer().returncode, 0)
+        self.assertFalse(self.installer_calls.exists())
+
+    def test_saved_installation_is_reused_without_path_or_installer_calls(self):
+        stable = self.root / "saved stable tools"
+        stable.symlink_to(self.tools, target_is_directory=True)
+        self.config.parent.mkdir()
+        original = json.dumps({"version": 1, "directory": str(stable)}).encode() + b"\n"
+        self.config.write_bytes(original)
+        self.env["PATH"] = str(self.commands)
+        for _ in range(2):
+            result = self.run_installer(cwd=self.root / "elsewhere")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.config.read_bytes(), original)
+            self.assertFalse(self.installer_calls.exists())
+            self.assertEqual(list(self.config.parent.iterdir()), [self.config])
+
+    def test_broken_saved_tools_fall_through_to_valid_path_installation(self):
+        broken = self.root / "broken tools"
+        broken.mkdir()
+        self.write_executable(broken / "ffmpeg", "exit 3\n")
+        self.config.parent.mkdir()
+        self.config.write_text(json.dumps({"version": 1, "directory": str(broken)}))
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.config.read_text())["directory"], str(self.tools))
+        self.assertFalse(self.installer_calls.exists())
 
     def test_preserves_stable_installation_symlink(self):
         stable = self.root / "stable-tools"
@@ -103,12 +133,28 @@ class InstallFFmpegTests(unittest.TestCase):
 
     def test_invalid_existing_config_is_preserved(self):
         self.config.parent.mkdir()
-        original = b'{"version":1,"directory":"relative-existing-path"}\n'
+        self.env["PATH"] = str(self.commands)
+        for original in (b'{"version":1,"directory":"relative-existing-path"}\n', b"invalid json"):
+            with self.subTest(original=original):
+                self.config.write_bytes(original)
+                result = self.run_installer()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Invalid existing config; preserved", result.stderr)
+                self.assertEqual(self.config.read_bytes(), original)
+                self.assertEqual(list(self.config.parent.iterdir()), [self.config])
+                self.assertFalse(self.installer_calls.exists())
+
+    def test_existing_config_without_python_stops_before_mutation(self):
+        (self.commands / "python3").unlink()
+        self.config.parent.mkdir()
+        original = json.dumps({"version": 1, "directory": str(self.tools)}).encode()
         self.config.write_bytes(original)
+        self.env["PATH"] = str(self.commands)
         result = self.run_installer()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Invalid existing config; preserved", result.stderr)
+        self.assertIn("Cannot validate existing config without Python 3", result.stderr)
         self.assertEqual(self.config.read_bytes(), original)
+        self.assertFalse(self.installer_calls.exists())
         self.assertEqual(list(self.config.parent.iterdir()), [self.config])
 
     def test_without_python_manual_selection_uses_absolute_path(self):

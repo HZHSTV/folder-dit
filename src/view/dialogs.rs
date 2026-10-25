@@ -200,7 +200,10 @@ impl FolderApp {
                         self.controller.prepare_organization();
                     }
                     if ui.add_enabled(ready > 0, egui::Button::new("执行可移动项")).clicked() {
-                        self.controller.execute_organization(&repaint(context));
+                        match self.controller.execute_organization(&repaint(context)) {
+                            Ok(()) => close_requested = true,
+                            Err(error) => self.controller.model.message = error,
+                        }
                     }
                     if ui.button("关闭").clicked() {
                         close_requested = true;

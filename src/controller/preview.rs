@@ -41,6 +41,9 @@ impl Controller {
         self.model.selected_video_range()
     }
     pub(crate) fn export_selected_range(&mut self, destination: PathBuf, context: &Repaint) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         self.pause_idle_proxy();
         if let Some(worker) = &self.selected_proxy {
             worker.set_foreground_busy(true);
@@ -123,6 +126,9 @@ impl Controller {
         context.request_repaint();
     }
     pub(crate) fn update_preview(&mut self, context: &Repaint) {
+        if self.organization_running() {
+            return;
+        }
         let Some(item) = self
             .model
             .selected
@@ -268,6 +274,9 @@ impl Controller {
         });
     }
     pub(crate) fn start_playback(&mut self, path: PathBuf, has_audio: bool, context: &Repaint) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         if self.model.media_tools_checking || self.model.media_tools_error.is_some() {
             self.model.message = "请先在 FFmpeg 工具中完成设置".into();
             return;

@@ -45,7 +45,7 @@ impl Controller {
         media_type: folder::MediaType,
         repaint: &Repaint,
     ) -> bool {
-        if self.model.scanning {
+        if self.model.scanning || self.organization_running() {
             return false;
         }
         if self.model.thumbnails.contains_key(&path)
@@ -150,7 +150,7 @@ impl Controller {
             }
         }
 
-        if !self.model.scanning {
+        if !self.model.scanning && !self.organization_running() {
             while self.thumbnail_work.active.len() < MAX_ACTIVE {
                 let Some(index) = self
                     .thumbnail_work
@@ -181,12 +181,13 @@ impl Controller {
         // Poll active handles, and wake a quiet native view for queued retries.
         if !self.thumbnail_work.active.is_empty() {
             repaint.request_repaint_after(POLL);
-        } else if let Some(ready_at) = self
-            .thumbnail_work
-            .queue
-            .iter()
-            .map(|request| request.ready_at)
-            .min()
+        } else if !self.organization_running()
+            && let Some(ready_at) = self
+                .thumbnail_work
+                .queue
+                .iter()
+                .map(|request| request.ready_at)
+                .min()
         {
             repaint.request_repaint_after(ready_at.saturating_duration_since(now));
         }

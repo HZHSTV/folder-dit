@@ -13,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 $ConfigPath = [IO.Path]::GetFullPath($ConfigPath)
 $InstallRoot = [IO.Path]::GetFullPath($InstallRoot)
 
-function Assert-Config {
+function Read-Config {
     if (Test-Path -LiteralPath $ConfigPath) {
         $saved = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
         $keys = @($saved.PSObject.Properties.Name)
@@ -23,14 +23,17 @@ function Assert-Config {
             $keys.Count -ne 2 -or $keys -notcontains 'version' -or $keys -notcontains 'directory') {
             throw "Invalid existing config; preserved: $ConfigPath"
         }
+        return $saved
     }
 }
 function Test-Tools([string]$Directory) {
     foreach ($tool in @('ffmpeg', 'ffprobe', 'ffplay')) {
         $exe = Join-Path $Directory "$tool.exe"
         if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { return $false }
-        $version = & $exe -version 2>&1
-        if ($LASTEXITCODE -ne 0 -or ($version -join "`n") -notmatch "^$tool version") { return $false }
+        try {
+            $version = & $exe -version 2>&1
+            if ($LASTEXITCODE -ne 0 -or ($version -join "`n") -notmatch "^$tool version") { return $false }
+        } catch { return $false }
     }
     return $true
 }
@@ -58,7 +61,16 @@ function Download([string]$Url, [string]$Destination) {
     }
 }
 
-Assert-Config
+function Write-Ready([string]$Directory) {
+    Write-Host "FFmpeg is ready: $Directory"
+    Write-Host 'In Folder DIT, click FFmpeg tools > Recheck. Environment overrides (FOLDER_FFMPEG/FFPROBE/FFPLAY) still take precedence.'
+}
+
+$saved = Read-Config
+if ($saved -and (Test-Tools $saved.directory)) {
+    Write-Ready $saved.directory
+    return
+}
 $directory = Find-Tools
 if (-not $directory -and -not $DirectDownload) {
     foreach ($manager in @('winget.exe', 'scoop', 'choco.exe')) {
@@ -114,14 +126,14 @@ if (-not $directory) {
     }
 }
 if (-not (Test-Tools $directory)) { throw 'FFmpeg, ffprobe and ffplay must all be available.' }
-Assert-Config
+[void](Read-Config)
 $parent = Split-Path -Parent $ConfigPath
 New-Item -ItemType Directory -Path $parent -Force | Out-Null
 $temporary = Join-Path $parent ([Guid]::NewGuid().ToString('N') + '.tmp')
 try {
     $json = @{ version = 1; directory = $directory } | ConvertTo-Json
     [IO.File]::WriteAllText($temporary, $json + "`n", (New-Object Text.UTF8Encoding $false))
-    Assert-Config
+    [void](Read-Config)
     if (Test-Path -LiteralPath $ConfigPath) {
         [IO.File]::Replace($temporary, $ConfigPath, "$ConfigPath.$([Guid]::NewGuid().ToString('N')).bak")
     } else {
@@ -130,5 +142,4 @@ try {
 } finally {
     if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
 }
-Write-Host "FFmpeg is ready: $directory"
-Write-Host 'In Folder DIT, click FFmpeg tools > Recheck. Environment overrides (FOLDER_FFMPEG/FFPROBE/FFPLAY) still take precedence.'
+Write-Ready $directory

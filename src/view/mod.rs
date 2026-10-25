@@ -43,6 +43,7 @@ fn repaint(context: &egui::Context) -> Repaint {
     Repaint::new(move |delay| context.request_repaint_after(delay))
 }
 impl FolderApp {
+    #[cfg(feature = "native-gui")]
     fn new(creation_context: &eframe::CreationContext<'_>) -> Self {
         configure_chinese_font(&creation_context.egui_ctx);
         let mut app = Self::default();
@@ -53,6 +54,7 @@ impl FolderApp {
     }
 }
 
+#[cfg(feature = "native-gui")]
 pub(crate) fn run_gui() -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -86,10 +88,12 @@ impl eframe::App for FolderApp {
         // model changes before choosing the texture for this frame's preview.
         self.sync_textures(context);
         self.render_preview(context);
-        self.show_tag_rules(context);
-        self.show_organize_plan(context);
-        self.proxy_location_dialog(context);
-        self.media_tools_dialog(context);
+        if !self.controller.organization_running() {
+            self.show_tag_rules(context);
+            self.show_organize_plan(context);
+            self.proxy_location_dialog(context);
+            self.media_tools_dialog(context);
+        }
         self.controller.update_selected_proxy(&repaint(context));
         self.controller.update_idle_proxy(&repaint(context));
     }

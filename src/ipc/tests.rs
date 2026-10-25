@@ -113,6 +113,47 @@ fn ipc_organization_requires_a_reviewed_plan_and_exposes_it_in_state() {
     assert!(session.snapshot()["organizePlan"].is_null());
     assert!(execute(&mut session, json!({"type": "execute_organization"})).is_err());
 }
+
+#[test]
+fn ipc_organization_acknowledges_start_and_keeps_cancel_available() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let database = session.controller.model.tag_path.clone().unwrap();
+    std::fs::create_dir_all(database.parent().unwrap()).unwrap();
+    session
+        .controller
+        .model
+        .tags
+        .save_sqlite(&database)
+        .unwrap();
+    execute(&mut session, json!({"type": "prepare_organization"})).unwrap();
+    execute(&mut session, json!({"type": "execute_organization"})).unwrap();
+    // Completion is applied by a later controller tick. The dispatch returns
+    // with a job handle even when this tiny fixture finishes immediately.
+    assert_eq!(session.snapshot()["organizing"], true);
+    assert!(session.snapshot()["organizePlan"].is_null());
+    assert_eq!(session.snapshot()["preview"]["canExport"], false);
+    for command in [
+        json!({"type": "refresh"}),
+        json!({"type": "select", "index": 0}),
+        json!({"type": "generate_all_labels"}),
+        json!({"type": "execute_organization"}),
+    ] {
+        assert!(execute(&mut session, command).unwrap_err().contains("整理"));
+    }
+    execute(&mut session, json!({"type": "snapshot"})).unwrap();
+    execute(&mut session, json!({"type": "dialog", "open": false})).unwrap();
+    execute(&mut session, json!({"type": "cancel_organization"})).unwrap();
+    execute(&mut session, json!({"type": "shutdown"})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while session.controller.organization_running() && Instant::now() < deadline {
+        session.controller.poll_workers(&Repaint::default());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(session.snapshot()["organizing"], false);
+    assert!(session.snapshot()["organizationReport"].is_string());
+    assert!(fixture.0.join("source.mp4").exists());
+}
 #[test]
 fn ipc_transport_caps_input_and_handles_unterminated_last_line() {
     let (sender, receiver) = mpsc::sync_channel(2);

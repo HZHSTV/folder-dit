@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
@@ -110,17 +111,57 @@ pub fn move_file_without_overwrite_with_options(
     destination: &Path,
     options: CopyOptions,
 ) -> std::io::Result<()> {
+    move_file_without_overwrite_cancellable(source, destination, options, &AtomicBool::new(false))
+}
+
+/// Cancellation before source deletion retains the source and removes only
+/// this operation's destination. A completed source deletion commits the move.
+pub fn move_file_without_overwrite_cancellable(
+    source: &Path,
+    destination: &Path,
+    options: CopyOptions,
+    cancelled: &AtomicBool,
+) -> std::io::Result<()> {
+    check_copy_cancelled(cancelled)?;
     if let Err(link_error) = fs::hard_link(source, destination) {
         if link_error.kind() == std::io::ErrorKind::AlreadyExists {
             return Err(link_error);
         }
-        copy_file_without_overwrite_with_options(source, destination, options)?;
+        copy_file_without_overwrite_cancellable(source, destination, options, cancelled)?;
     }
-    if let Err(error) = fs::remove_file(source) {
-        let _ = fs::remove_file(destination);
-        return Err(error);
+    finish_move(source, destination, cancelled)
+}
+
+fn finish_move(source: &Path, destination: &Path, cancelled: &AtomicBool) -> std::io::Result<()> {
+    if let Err(error) = check_copy_cancelled(cancelled).and_then(|()| fs::remove_file(source)) {
+        return Err(clean_owned_destination(destination, error));
     }
     Ok(())
+}
+
+fn check_copy_cancelled(cancelled: &AtomicBool) -> std::io::Result<()> {
+    if cancelled.load(Ordering::Acquire) {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "文件操作已取消",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn clean_owned_destination(destination: &Path, error: std::io::Error) -> std::io::Error {
+    match fs::remove_file(destination) {
+        Ok(()) => error,
+        Err(cleanup) if cleanup.kind() == std::io::ErrorKind::NotFound => error,
+        Err(cleanup) => std::io::Error::new(
+            error.kind(),
+            format!(
+                "{error}；无法移除未完成目标 {}：{cleanup}",
+                destination.display()
+            ),
+        ),
+    }
 }
 
 /// Copy file data without replacing a destination or removing the source.
@@ -143,25 +184,53 @@ pub fn copy_file_without_overwrite_with_options(
     copy_file_native(source, destination, options)
 }
 
+fn copy_file_without_overwrite_cancellable(
+    source: &Path,
+    destination: &Path,
+    options: CopyOptions,
+    cancelled: &AtomicBool,
+) -> std::io::Result<()> {
+    check_copy_cancelled(cancelled)?;
+    #[cfg(windows)]
+    if let Some(executable) = fastcopy::detect() {
+        return fastcopy::copy_cancellable(source, destination, &executable, options, cancelled);
+    }
+    copy_file_native_cancellable(source, destination, options, cancelled)
+}
+
 fn copy_file_native(
     source: &Path,
     destination: &Path,
     options: CopyOptions,
 ) -> std::io::Result<()> {
-    copy_file_native_with_verifier(source, destination, options, verification::verify)
+    copy_file_native_cancellable(source, destination, options, &AtomicBool::new(false))
+}
+
+fn copy_file_native_cancellable(
+    source: &Path,
+    destination: &Path,
+    options: CopyOptions,
+    cancelled: &AtomicBool,
+) -> std::io::Result<()> {
+    copy_file_native_with_verifier(
+        source,
+        destination,
+        options,
+        cancelled,
+        verification::verify,
+    )
 }
 
 fn copy_file_native_with_verifier(
     source: &Path,
     destination: &Path,
     options: CopyOptions,
-    verify: impl FnOnce(&Path, &[u8; 32], u64) -> std::io::Result<()>,
+    cancelled: &AtomicBool,
+    verify: impl FnOnce(&Path, &[u8; 32], u64, &AtomicBool) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    use sha2::{Digest, Sha256};
-    use std::io::{Read, Write};
-
     let mut destination_created = false;
     let result = (|| {
+        check_copy_cancelled(cancelled)?;
         let mut source_options = fs::OpenOptions::new();
         source_options.read(true);
         #[cfg(windows)]
@@ -177,23 +246,14 @@ fn copy_file_native_with_verifier(
                 "只能复制文件",
             ));
         }
+        check_copy_cancelled(cancelled)?;
         let mut output = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(destination)?;
         destination_created = true;
-        let mut hash = options.verify_hash.then(Sha256::new);
-        let mut buffer = [0_u8; 1024 * 1024];
-        loop {
-            let count = input.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            output.write_all(&buffer[..count])?;
-            if let Some(hash) = hash.as_mut() {
-                hash.update(&buffer[..count]);
-            }
-        }
+        let hash = copy_contents(&mut input, &mut output, options.verify_hash, cancelled)?;
+        check_copy_cancelled(cancelled)?;
         let mut times = fs::FileTimes::new();
         if let Ok(modified) = source_metadata.modified() {
             times = times.set_modified(modified);
@@ -203,20 +263,53 @@ fn copy_file_native_with_verifier(
         }
         output.set_times(times)?;
         output.sync_all()?;
+        check_copy_cancelled(cancelled)?;
         if output.metadata()?.len() != source_metadata.len() {
             return Err(std::io::Error::other("复制后的文件大小与原文件不一致"));
         }
         drop(output);
         if let Some(hash) = hash {
-            verify(destination, &hash.finalize().into(), source_metadata.len())?;
+            verify(destination, &hash, source_metadata.len(), cancelled)?;
         }
+        check_copy_cancelled(cancelled)?;
         fs::set_permissions(destination, source_metadata.permissions())?;
+        check_copy_cancelled(cancelled)?;
         Ok(())
     })();
-    if result.is_err() && destination_created {
-        let _ = fs::remove_file(destination);
+    if let Err(error) = result {
+        return Err(if destination_created {
+            clean_owned_destination(destination, error)
+        } else {
+            error
+        });
     }
-    result
+    Ok(())
+}
+
+fn copy_contents(
+    input: &mut impl std::io::Read,
+    output: &mut impl std::io::Write,
+    verify_hash: bool,
+    cancelled: &AtomicBool,
+) -> std::io::Result<Option<[u8; 32]>> {
+    use sha2::{Digest, Sha256};
+
+    let mut hash = verify_hash.then(Sha256::new);
+    let mut buffer = vec![0_u8; 1024 * 1024];
+    loop {
+        check_copy_cancelled(cancelled)?;
+        let count = input.read(&mut buffer)?;
+        check_copy_cancelled(cancelled)?;
+        if count == 0 {
+            break;
+        }
+        output.write_all(&buffer[..count])?;
+        check_copy_cancelled(cancelled)?;
+        if let Some(hash) = hash.as_mut() {
+            hash.update(&buffer[..count]);
+        }
+    }
+    Ok(hash.map(|hash| hash.finalize().into()))
 }
 
 /// Publish a completed temporary file on the same filesystem without replacing
@@ -445,13 +538,14 @@ mod tests {
             &source,
             &destination,
             CopyOptions::default(),
-            |path, hash, length| {
+            &AtomicBool::new(false),
+            |path, hash, length, cancelled| {
                 let mut file = fs::OpenOptions::new().write(true).open(path)?;
                 file.seek(SeekFrom::Start(length - 1))?;
                 file.write_all(&[99])?;
                 file.sync_all()?;
                 drop(file);
-                verification::verify(path, hash, length)
+                verification::verify(path, hash, length, cancelled)
             },
         );
         assert!(result.unwrap_err().to_string().contains("哈希校验失败"));
@@ -466,9 +560,13 @@ mod tests {
         let destination = fixture.0.join("destination");
         fs::write(&source, b"preserved original").unwrap();
         let options = CopyOptions { verify_hash: false };
-        copy_file_native_with_verifier(&source, &destination, options, |_, _, _| {
-            panic!("hash disabled")
-        })
+        copy_file_native_with_verifier(
+            &source,
+            &destination,
+            options,
+            &AtomicBool::new(false),
+            |_, _, _, _| panic!("hash disabled"),
+        )
         .unwrap();
         assert_eq!(fs::read(&destination).unwrap(), b"preserved original");
         fs::write(&source, b"different content").unwrap();
@@ -479,6 +577,122 @@ mod tests {
             std::io::ErrorKind::AlreadyExists
         );
         assert_eq!(fs::read(&destination).unwrap(), b"preserved original");
+    }
+
+    struct CancelAfterRead<'a, R> {
+        inner: R,
+        reads: usize,
+        cancel_at: usize,
+        cancelled: &'a AtomicBool,
+    }
+
+    impl<R: std::io::Read> std::io::Read for CancelAfterRead<'_, R> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let count = self.inner.read(buffer)?;
+            self.reads += 1;
+            if self.reads == self.cancel_at {
+                self.cancelled.store(true, Ordering::Release);
+            }
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn cancelled_moves_preserve_source_and_existing_destination() {
+        let fixture = CopyFixture::new();
+        let source = fixture.0.join("source");
+        let destination = fixture.0.join("destination");
+        fs::write(&source, b"source bytes").unwrap();
+        fs::write(&destination, b"unrelated destination").unwrap();
+        let cancelled = AtomicBool::new(true);
+        for existing in [true, false] {
+            if !existing {
+                fs::remove_file(&destination).unwrap();
+            }
+            let error = move_file_without_overwrite_cancellable(
+                &source,
+                &destination,
+                CopyOptions::default(),
+                &cancelled,
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+            assert_eq!(fs::read(&source).unwrap(), b"source bytes");
+            if existing {
+                assert_eq!(fs::read(&destination).unwrap(), b"unrelated destination");
+            } else {
+                assert!(!destination.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn cancellation_before_source_deletion_removes_only_the_new_hardlink() {
+        let fixture = CopyFixture::new();
+        let source = fixture.0.join("source");
+        let destination = fixture.0.join("destination");
+        fs::write(&source, b"original bytes").unwrap();
+        fs::hard_link(&source, &destination).unwrap();
+        let error = finish_move(&source, &destination, &AtomicBool::new(true)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(fs::read(&source).unwrap(), b"original bytes");
+        assert!(!destination.exists());
+    }
+
+    #[test]
+    fn copy_cancellation_stops_at_a_chunk_boundary() {
+        let fixture = CopyFixture::new();
+        let source = fixture.0.join("source");
+        let data = vec![57; 2 * 1024 * 1024 + 123];
+        fs::write(&source, &data).unwrap();
+        for verify_hash in [false, true] {
+            let cancelled = AtomicBool::new(false);
+            let mut input = CancelAfterRead {
+                inner: fs::File::open(&source).unwrap(),
+                reads: 0,
+                cancel_at: 2,
+                cancelled: &cancelled,
+            };
+            let mut output = Vec::new();
+            let error =
+                copy_contents(&mut input, &mut output, verify_hash, &cancelled).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+            assert_eq!(input.reads, 2);
+            assert_eq!(output, data[..1024 * 1024]);
+            assert_eq!(fs::read(&source).unwrap(), data);
+        }
+    }
+
+    #[test]
+    fn cancellation_during_hash_readback_removes_only_owned_output() {
+        let fixture = CopyFixture::new();
+        let source = fixture.0.join("source");
+        let destination = fixture.0.join("destination");
+        let unrelated = fixture.0.join("unrelated");
+        let data = vec![19; 2 * 1024 * 1024 + 17];
+        fs::write(&source, &data).unwrap();
+        fs::write(&unrelated, b"keep").unwrap();
+        let cancelled = AtomicBool::new(false);
+        let result = copy_file_native_with_verifier(
+            &source,
+            &destination,
+            CopyOptions::default(),
+            &cancelled,
+            |path, _, length, cancelled| {
+                let mut reader = CancelAfterRead {
+                    inner: fs::File::open(path)?,
+                    reads: 0,
+                    cancel_at: 1,
+                    cancelled,
+                };
+                verification::hash_reader(&mut reader, length, cancelled)?;
+                panic!("cancelled hash read continued");
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(fs::read(&source).unwrap(), data);
+        assert_eq!(fs::read(&unrelated).unwrap(), b"keep");
+        assert!(!destination.exists());
     }
 
     #[test]

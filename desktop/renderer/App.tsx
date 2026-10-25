@@ -56,7 +56,7 @@ export function App() {
   const toolsVisible = toolsOpen || Boolean(state?.mediaTools.error && !toolsDismissed);
   const localDialogOpen =
     rulesOpen || proxyOpen || organizeOpen || databaseMenuOpen || appearanceOpen || videoOpen || toolsVisible;
-  const dialogOpen = localDialogOpen || nativeBusy || closed;
+  const dialogOpen = localDialogOpen || nativeBusy || closed || Boolean(state?.organizing);
   useKeyboard(state, dialogOpen, send);
   useEffect(() => {
     // Native pickers own their backend dialog guard; restore local modal state
@@ -77,7 +77,7 @@ export function App() {
       setNativeBusy(false);
     }
   }
-  const projectReady = Boolean(state?.projectRoot && !nativeBusy && !closed);
+  const projectReady = Boolean(state?.projectRoot && !nativeBusy && !closed && !state.organizing);
   const tagReady = projectReady && !state?.tagError;
   const configReady = projectReady && !state?.configError;
   const selected = state?.items.find((item) => item.index === state.selected);
@@ -136,7 +136,7 @@ export function App() {
             </label>
             <Button
               icon={<FolderOpenOutlined />}
-              disabled={nativeBusy || closed}
+              disabled={nativeBusy || closed || state?.organizing}
               onClick={() => {
                 void native(() => window.folder.chooseProject());
               }}
@@ -218,7 +218,7 @@ export function App() {
             </Dropdown>
           </div>
           <div className="preferences">
-            <Button disabled={!state || nativeBusy || closed || state.exporting} onClick={() => setToolsOpen(true)}>FFmpeg 工具</Button>
+            <Button disabled={!state || nativeBusy || closed || state.exporting || state.organizing} onClick={() => setToolsOpen(true)}>FFmpeg 工具</Button>
             <Button
               disabled={!configReady || state?.exporting}
               onClick={() => {
@@ -298,6 +298,17 @@ export function App() {
             description={state.appearance.error}
           />
         )}
+        {state?.organizationReport && (
+          <Alert
+            key={state.organizationReport}
+            className="app-alert"
+            type="info"
+            showIcon
+            closable
+            title="目录整理结果"
+            description={state.organizationReport}
+          />
+        )}
         {closed ? (
           <main className="welcome">
             <span className="welcome-icon">
@@ -342,7 +353,7 @@ export function App() {
             </div>
           </main>
         ) : (
-          <main className="workspace">
+          <main className="workspace" inert={state.organizing} aria-busy={state.organizing}>
             <Library
               key={state.projectGeneration}
               state={state}
@@ -373,6 +384,14 @@ export function App() {
             {closed ? "本地服务已停止" : state?.message || "正在连接…"}
           </span>
           {state?.scanning && <Spin size="small" />}
+          {state?.organizing && (
+            <>
+              <Spin size="small" />
+              <Button size="small" danger onClick={() => { void send({ type: "cancel_organization" }); }}>
+                取消整理
+              </Button>
+            </>
+          )}
           {state?.exporting && (
             <>
               <Spin size="small" />
@@ -416,14 +435,14 @@ export function App() {
             <Button
               key="execute"
               type="primary"
-              disabled={movable === 0 || Boolean(state?.scanning) || copySettingsBusy}
+              disabled={movable === 0 || Boolean(state?.scanning || state?.organizing) || copySettingsBusy}
               onClick={() => { void send({ type: "execute_organization" }); }}
             >
               执行可移动项
             </Button>,
           ]}
         >
-          <p>目标目录按分类层级、镜头类别层级依次生成；未分类素材保留在原位置。同名文件会追加序号，不会覆盖。</p>
+          <p>目标目录按分类层级、镜头类别层级依次生成；未分类素材保留在原位置。同名文件会追加序号，不会覆盖。整理在后台执行，可在状态栏取消；已完成的移动会保留。</p>
           <p>计划 {organizePlan.length} 项：可移动 {movable}，预检受阻 {blocked}，无需移动 {organizePlan.length - movable - blocked}。</p>
           <p>
             <Checkbox

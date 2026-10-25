@@ -7,6 +7,7 @@ impl Controller {
         refresh: bool,
         repaint: &Repaint,
     ) -> Result<(), String> {
+        self.organization_guard()?;
         if self.tools_job.is_some() {
             return Err("正在检查视频工具，请稍候".into());
         }

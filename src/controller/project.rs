@@ -2,6 +2,9 @@ use super::*;
 
 impl Controller {
     pub(crate) fn load_project_config(&mut self) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         self.stop_idle_proxy();
         self.clear_buffered_ranges();
         self.stop_playback();
@@ -27,6 +30,9 @@ impl Controller {
         }
     }
     pub(crate) fn set_proxy_location(&mut self, base: PathBuf) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         let Some(root) = self.model.project_root.clone() else {
             return;
         };
@@ -74,6 +80,9 @@ impl Controller {
         }
     }
     pub(crate) fn open_project(&mut self, path: PathBuf, context: &Repaint) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         self.model.organization_report = None;
         self.model.show_organize_plan = false;
         self.model.organize_plan.clear();
@@ -91,6 +100,9 @@ impl Controller {
         self.scan_current_project(context);
     }
     pub(crate) fn register_project(&mut self) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         let Some(root) = &self.model.project_root else {
             return;
         };
@@ -105,6 +117,9 @@ impl Controller {
         }
     }
     pub(crate) fn scan_current_project(&mut self, context: &Repaint) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         self.model.show_organize_plan = false;
         self.model.organize_plan.clear();
         let Some(root) = self.model.project_root.clone() else {
@@ -250,13 +265,13 @@ impl Controller {
                                     first
                                 ));
                             }
-                            if let Some(report) = self.model.organization_report.take() {
+                            if let Some(report) = self.model.organization_report.clone() {
                                 self.model.message = format!("{report}；{}", self.model.message);
                             }
                         }
                         Err(error) => {
                             self.model.message = format!("扫描失败：{error}");
-                            if let Some(report) = self.model.organization_report.take() {
+                            if let Some(report) = self.model.organization_report.clone() {
                                 self.model.message = format!("{report}；{}", self.model.message);
                             }
                         }
@@ -349,6 +364,7 @@ impl Controller {
                 _ => {}
             }
         }
+        self.poll_organization(context);
         self.poll_thumbnails(context);
     }
 }

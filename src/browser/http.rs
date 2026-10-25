@@ -353,6 +353,7 @@ fn renderer_command_allowed(kind: &str) -> bool {
         "refresh"
             | "prepare_organization"
             | "execute_organization"
+            | "cancel_organization"
             | "close_organization"
             | "copy_verification"
             | "appearance"

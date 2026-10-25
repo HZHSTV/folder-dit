@@ -273,6 +273,7 @@ impl AppModel {
             |extension| format!("{base}.{}", extension.to_string_lossy()),
         ))
     }
+    #[cfg(any(feature = "native-gui", test))]
     pub(crate) fn tag_depth(&self, id: u64) -> usize {
         let mut depth = 0;
         let mut current = self

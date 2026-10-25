@@ -3,6 +3,7 @@ use std::path::Path;
 
 impl Controller {
     pub(crate) fn set_copy_verification(&mut self, enabled: bool) -> Result<(), String> {
+        self.organization_guard()?;
         let root = self
             .model
             .project_root
@@ -22,6 +23,7 @@ impl Controller {
         &mut self,
         video: folder::preferences::VideoPreferences,
     ) -> Result<(), String> {
+        self.organization_guard()?;
         let root = self
             .model
             .project_root
@@ -66,6 +68,9 @@ impl Controller {
     }
 
     pub(crate) fn set_autoplay(&mut self, enabled: bool) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         self.model.preferences.autoplay = enabled;
         self.model.autoplay_pending = false;
         if !enabled && self.model.is_playing {
@@ -83,6 +88,9 @@ impl Controller {
     }
 
     pub(crate) fn set_file_view(&mut self, file_view: FileView) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         self.model.preferences.file_view = file_view;
         self.model.scroll_to_selected = true;
         if self.model.config_error.is_none()
@@ -94,6 +102,9 @@ impl Controller {
     }
 
     pub(crate) fn open_proxy_location(&mut self) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         self.stop_playback();
         self.stop_idle_proxy();
         self.model.show_proxy_location = true;
@@ -111,7 +122,11 @@ impl Controller {
         }
     }
 
+    #[cfg(any(feature = "native-gui", test))]
     pub(crate) fn prepare_video_export(&mut self) -> Option<(PathBuf, f64, f64)> {
+        if self.organization_guard().is_err() {
+            return None;
+        }
         self.pause_idle_proxy();
         if let Some(worker) = &self.selected_proxy {
             worker.set_foreground_busy(true);

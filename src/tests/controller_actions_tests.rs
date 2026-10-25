@@ -147,7 +147,17 @@ fn organization_moves_categorized_files_without_overwriting_or_losing_metadata()
         fixture.0.join("Nature/Close/clip_2.jpg")
     );
 
-    controller.execute_organization(&crate::presentation::Repaint::default());
+    let repaint = crate::presentation::Repaint::default();
+    controller.execute_organization(&repaint).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while controller.organization_running() {
+        controller.poll_workers(&repaint);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "organization did not finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     assert_eq!(
         fs::read(fixture.0.join("Nature/Close/clip.jpg")).unwrap(),
         b"existing"

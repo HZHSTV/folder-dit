@@ -8,6 +8,7 @@ impl Controller {
         }
     }
 
+    #[cfg(any(feature = "native-gui", test))]
     pub(crate) fn selection_revealed(&mut self, index: usize) {
         if self.model.selected == Some(index) {
             self.model.scroll_to_selected = false;

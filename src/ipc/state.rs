@@ -95,6 +95,8 @@ impl Session {
                 json!({ "source": source.to_string_lossy(), "destination": destination.to_string_lossy(), "error": entry.state.as_ref().err() })
             }).collect::<Vec<_>>()),
             "exporting": self.controller.export_job.is_some(),
+            "organizing": self.controller.organization_running(),
+            "organizationReport": model.organization_report,
             "tagError": model.tag_load_error,
             "configError": model.config_error,
             "proxyLocationNeeded": model.show_proxy_location,
@@ -109,7 +111,7 @@ impl Session {
                 "error": model.preview_error,
                 "splitIn": model.split_in,
                 "splitOut": model.split_out,
-                "canExport": model.selected_video_range().is_some() && self.controller.export_job.is_none(),
+                "canExport": model.selected_video_range().is_some() && self.controller.export_job.is_none() && !self.controller.organization_running(),
                 "bufferedRanges": model.buffered_ranges,
             },
             "rules": model.tags.rules.iter().map(WireRule::from).collect::<Vec<_>>(),

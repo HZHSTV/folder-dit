@@ -60,6 +60,20 @@ impl Session {
         self.execute(command, repaint)
     }
     pub(super) fn execute(&mut self, command: Command, repaint: &Repaint) -> Result<(), String> {
+        if self.controller.organization_running()
+            && !matches!(
+                &command,
+                Command::Snapshot
+                    | Command::Shutdown
+                    | Command::CancelOrganization
+                    | Command::Appearance { .. }
+                    | Command::Dialog { .. }
+                    | Command::CloseOrganization
+                    | Command::Thumbnails { .. }
+            )
+        {
+            return Err("正在整理媒体文件，请等待完成或取消整理".into());
+        }
         if self.dialog_open
             && matches!(
                 &command,
@@ -99,9 +113,9 @@ impl Session {
                 if !self.controller.model.show_organize_plan {
                     return Err("请先预览目录整理计划".into());
                 }
-                self.controller.execute_organization(repaint);
-                self.thumbnail_queue.clear();
+                self.controller.execute_organization(repaint)?;
             }
+            Command::CancelOrganization => self.controller.cancel_organization(),
             Command::CloseOrganization => {
                 self.controller.model.show_organize_plan = false;
                 self.controller.model.organize_plan.clear();

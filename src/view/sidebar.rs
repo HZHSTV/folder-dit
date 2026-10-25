@@ -7,6 +7,9 @@ impl FolderApp {
             .resizable(true)
             .default_width(390.0)
             .show(context, |ui| {
+                if self.controller.organization_running() {
+                    ui.disable();
+                }
                 ui.horizontal(|ui| {
                     ui.heading("素材区");
                     let mut file_view = self.controller.model.preferences.file_view;

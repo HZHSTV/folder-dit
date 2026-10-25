@@ -84,39 +84,169 @@ fn fixture_copy_options(
     mode: &str,
     options: CopyOptions,
 ) -> io::Result<()> {
-    copy_with(source, destination, options, |source, staging, _| {
-        let actual = command(
-            Path::new("FastCopy.exe"),
-            source,
-            staging,
-            options.verify_hash,
-        );
-        // Reuse this test executable as an isolated subprocess fixture. All
-        // actual FastCopy arguments still cross the Windows process boundary;
-        // only the test runner's selector is prepended. No installed app needed.
-        let mut helper = Command::new(env::current_exe()?);
-        helper
-            .args([
-                "--exact",
-                "file_ops::fastcopy::tests::copy_process_fixture",
-                "--ignored",
-                "--",
-            ])
-            .args(actual.get_args())
-            .env("FOLDER_TEST_COPY_MODE", mode)
-            .env(
-                "FOLDER_TEST_COPY_VERIFY",
-                if options.verify_hash { "yes" } else { "no" },
+    fixture_copy_cancellable(source, destination, mode, options, &AtomicBool::new(false))
+}
+
+fn fixture_copy_cancellable(
+    source: &Path,
+    destination: &Path,
+    mode: &str,
+    options: CopyOptions,
+    cancelled: &AtomicBool,
+) -> io::Result<()> {
+    copy_with_cancellable(
+        source,
+        destination,
+        options,
+        cancelled,
+        |source, staging, _| {
+            let actual = command(
+                Path::new("FastCopy.exe"),
+                source,
+                staging,
+                options.verify_hash,
+            );
+            // Reuse this test executable as an isolated subprocess fixture. All
+            // actual FastCopy arguments still cross the Windows process boundary;
+            // only the test runner's selector is prepended. No installed app needed.
+            let mut helper = Command::new(env::current_exe()?);
+            helper
+                .args([
+                    "--exact",
+                    "file_ops::fastcopy::tests::copy_process_fixture",
+                    "--ignored",
+                    "--",
+                ])
+                .args(actual.get_args())
+                .env("FOLDER_TEST_COPY_MODE", mode)
+                .env(
+                    "FOLDER_TEST_COPY_VERIFY",
+                    if options.verify_hash { "yes" } else { "no" },
+                )
+                .creation_flags(0x08000000)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            run_command(
+                &mut helper,
+                Duration::from_secs(if mode == "hang" { 1 } else { 10 }),
+                cancelled,
             )
-            .creation_flags(0x08000000)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        run_command(
-            &mut helper,
-            Duration::from_secs(if mode == "hang" { 1 } else { 10 }),
-        )
-    })
+        },
+    )
+}
+
+#[test]
+fn cancellation_prevents_fastcopy_fallback_and_publication() {
+    for copied in [false, true] {
+        let fixture = CopyFixture::new();
+        let source = fixture.0.join("source.mp4");
+        let destination = fixture.0.join("destination.mp4");
+        fs::write(&source, b"preserved original").unwrap();
+        let cancelled = AtomicBool::new(false);
+        let result = copy_with_cancellable(
+            &source,
+            &destination,
+            CopyOptions::default(),
+            &cancelled,
+            |source, staging, _| {
+                fs::copy(source, staging.join(source.file_name().unwrap()))?;
+                cancelled.store(true, std::sync::atomic::Ordering::Release);
+                Ok(copied)
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(fs::read(&source).unwrap(), b"preserved original");
+        assert!(!destination.exists());
+        assert_no_staging(&fixture.0);
+    }
+}
+
+#[test]
+fn unconfirmed_cleanup_retains_staging_and_preserves_the_source() {
+    let fixture = CopyFixture::new();
+    let source = fixture.0.join("source.mp4");
+    let destination = fixture.0.join("destination.mp4");
+    fs::write(&source, b"preserved original").unwrap();
+    let mut retained = None;
+    let result = copy_with_cancellable(
+        &source,
+        &destination,
+        CopyOptions::default(),
+        &AtomicBool::new(false),
+        |source, staging, _| {
+            fs::copy(source, staging.join(source.file_name().unwrap()))?;
+            retained = Some(staging.to_path_buf());
+            Err(io::Error::other(CleanupUnconfirmed(
+                "test query failure".into(),
+            )))
+        },
+    );
+    let retained = retained.unwrap();
+    let error = result.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert!(error.to_string().contains(&retained.display().to_string()));
+    assert_eq!(
+        fs::read(retained.join("source.mp4")).unwrap(),
+        b"preserved original"
+    );
+    assert_eq!(fs::read(&source).unwrap(), b"preserved original");
+    assert!(!destination.exists());
+}
+
+#[test]
+fn cancellation_terminates_fastcopy_and_its_descendant_before_returning() {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
+    };
+
+    let fixture = CopyFixture::new();
+    let source = fixture.0.join("source.mp4");
+    let destination = fixture.0.join("destination.mp4");
+    let ready = source.with_extension("copy-ready");
+    fs::write(&source, b"preserved original").unwrap();
+    let cancelled = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            fixture_copy_cancellable(
+                &source,
+                &destination,
+                "cancel_tree",
+                CopyOptions::default(),
+                &cancelled,
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let pid = loop {
+            if let Ok(pid) = fs::read_to_string(&ready)
+                && let Ok(pid) = pid.parse::<u32>()
+            {
+                break Some(pid);
+            }
+            if Instant::now() >= deadline {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let descendant = pid.and_then(|pid| {
+            let handle = unsafe { OpenProcess(SYNCHRONIZATION_SYNCHRONIZE, 0, pid) };
+            (!handle.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(handle) })
+        });
+        let stopping = Instant::now();
+        cancelled.store(true, std::sync::atomic::Ordering::Release);
+        let result = worker.join().unwrap();
+        assert!(stopping.elapsed() < Duration::from_secs(3));
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        let descendant = descendant.expect("FastCopy fixture descendant did not start");
+        assert_eq!(
+            unsafe { WaitForSingleObject(descendant.as_raw_handle(), 0) },
+            WAIT_OBJECT_0
+        );
+    });
+    assert_eq!(fs::read(&source).unwrap(), b"preserved original");
+    assert!(!destination.exists());
+    assert_no_staging(&fixture.0);
 }
 
 #[test]
@@ -300,6 +430,40 @@ fn copy_process_fixture() {
                 std::thread::sleep(Duration::from_secs(60));
             }
         }
+        "cancel_tree" => {
+            fs::write(&output, b"partial").unwrap();
+            let mut child = Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "file_ops::fastcopy::tests::copy_descendant_fixture",
+                    "--ignored",
+                ])
+                .env(
+                    "FOLDER_TEST_COPY_CHILD_FILE",
+                    output.with_extension("child"),
+                )
+                .creation_flags(0x08000000)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            fs::write(source.with_extension("copy-ready"), child.id().to_string()).unwrap();
+            child.wait().unwrap();
+        }
         mode => panic!("unknown fixture mode {mode}"),
+    }
+}
+
+#[test]
+#[ignore = "subprocess fixture; executed by the FastCopy cancellation test"]
+fn copy_descendant_fixture() {
+    use std::io::Write;
+
+    let path = env::var_os("FOLDER_TEST_COPY_CHILD_FILE").unwrap();
+    let mut file = fs::File::create(path).unwrap();
+    loop {
+        file.write_all(b"partial").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
     }
 }

@@ -4,6 +4,9 @@ use super::*;
 impl FolderApp {
     pub(crate) fn render_preview(&mut self, context: &egui::Context) {
         egui::CentralPanel::default().show(context, |ui| {
+            if self.controller.organization_running() {
+                ui.disable();
+            }
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {

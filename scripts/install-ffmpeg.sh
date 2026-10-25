@@ -8,6 +8,36 @@ check_tools() {
     [[ -x "$candidate/$tool" ]] && "$candidate/$tool" -version >/dev/null 2>&1 || return 1
   done
 }
+config="${FOLDER_MEDIA_TOOLS_CONFIG:-$HOME/.folder/media-tools.json}"
+if [[ "$config" != /* ]]; then
+  printf '%s\n' 'FOLDER_MEDIA_TOOLS_CONFIG must be an absolute file path.' >&2
+  exit 1
+fi
+# Validate saved settings before any package-manager or download side effects.
+if command -v python3 >/dev/null 2>&1; then
+  saved_directory="$(python3 - "$config" <<'PY'
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+if path.exists() or path.is_symlink():
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+        if (type(value) is not dict or set(value) != {'version', 'directory'}
+                or type(value['version']) is not int or value['version'] != 1
+                or not isinstance(value['directory'], str) or not pathlib.Path(value['directory']).is_absolute()):
+            raise ValueError('Unsupported config schema')
+    except (OSError, ValueError, TypeError) as error:
+        raise SystemExit(f'Invalid existing config; preserved: {path}: {error}')
+    print(value['directory'])
+PY
+)"
+  if [[ -n "$saved_directory" ]] && check_tools "$saved_directory"; then
+    printf '%s\n' 'FFmpeg is ready. In Folder DIT, click FFmpeg tools > Recheck.'
+    exit 0
+  fi
+elif [[ -e "$config" || -L "$config" ]]; then
+  printf 'Cannot validate existing config without Python 3; preserved: %s\nSelect an existing ffmpeg executable manually in Folder DIT.\n' "$config" >&2
+  exit 1
+fi
 if command -v ffmpeg >/dev/null 2>&1; then
   candidate="$(dirname "$(command -v ffmpeg)")"
   if check_tools "$candidate"; then directory="$candidate"; fi
@@ -84,7 +114,6 @@ fi
 for tool in ffmpeg ffprobe ffplay; do
   "$directory/$tool" -version >/dev/null
 done
-config="${FOLDER_MEDIA_TOOLS_CONFIG:-$HOME/.folder/media-tools.json}"
 if command -v python3 >/dev/null 2>&1; then
   python3 - "$config" "$directory" <<'PY'
 import json, os, pathlib, sys, tempfile

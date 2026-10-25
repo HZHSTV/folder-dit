@@ -27,6 +27,9 @@ impl Controller {
         })
     }
     pub(crate) fn update_selected_proxy(&mut self, context: &Repaint) {
+        if self.organization_running() {
+            return;
+        }
         let scope = self.selected_proxy_source().zip(self.proxy_cache.clone());
         let Some((source, cache)) = scope.filter(|(source, _)| {
             !self.model.scanning
@@ -69,6 +72,7 @@ impl Controller {
                 scan_generation: self.model.scan_generation,
                 source,
                 cache,
+                #[cfg(any(feature = "native-gui", test))]
                 start_chunk,
             });
         }
@@ -102,6 +106,9 @@ impl Controller {
         self.idle_proxy_scope = None;
     }
     pub(crate) fn set_idle_proxy_enabled(&mut self, enabled: bool) {
+        if self.organization_guard().is_err() {
+            return;
+        }
         let Some(root) = &self.model.project_root else {
             return;
         };
@@ -125,6 +132,9 @@ impl Controller {
         self.set_video_acceleration(video)
     }
     pub(crate) fn update_idle_proxy(&mut self, context: &Repaint) {
+        if self.organization_running() {
+            return;
+        }
         if !self.model.preferences.proxy.idle_render
             || self.model.media_tools_checking
             || self.model.media_tools_error.is_some()
@@ -230,6 +240,9 @@ impl Controller {
                 .is_some_and(|(previous, current)| Arc::ptr_eq(previous, current))
     }
     pub(crate) fn update_buffered_ranges(&mut self, context: &Repaint) {
+        if self.organization_running() {
+            return;
+        }
         let scope = self.selected_proxy_source().zip(self.proxy_cache.clone());
         let Some((source, cache)) = scope.filter(|_| !self.model.scanning) else {
             if self.model.buffered_source.is_some() {

@@ -11,12 +11,14 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, MoveFileExW};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
@@ -122,22 +124,57 @@ pub(super) fn copy(
     executable: &Path,
     options: CopyOptions,
 ) -> io::Result<()> {
-    copy_with(source, destination, options, |source, staging, length| {
-        // At least five minutes, plus one second per MiB for large/slow media.
-        let timeout = Duration::from_secs(300 + length / (1024 * 1024));
-        run_command(
-            &mut command(executable, source, staging, options.verify_hash),
-            timeout,
-        )
-    })
+    copy_cancellable(
+        source,
+        destination,
+        executable,
+        options,
+        &AtomicBool::new(false),
+    )
 }
 
+pub(super) fn copy_cancellable(
+    source: &Path,
+    destination: &Path,
+    executable: &Path,
+    options: CopyOptions,
+    cancelled: &AtomicBool,
+) -> io::Result<()> {
+    copy_with_cancellable(
+        source,
+        destination,
+        options,
+        cancelled,
+        |source, staging, length| {
+            // At least five minutes, plus one second per MiB for large/slow media.
+            let timeout = Duration::from_secs(300 + length / (1024 * 1024));
+            run_command(
+                &mut command(executable, source, staging, options.verify_hash),
+                timeout,
+                cancelled,
+            )
+        },
+    )
+}
+
+#[cfg(test)]
 fn copy_with(
     source: &Path,
     destination: &Path,
     options: CopyOptions,
     run: impl FnOnce(&Path, &Path, u64) -> io::Result<bool>,
 ) -> io::Result<()> {
+    copy_with_cancellable(source, destination, options, &AtomicBool::new(false), run)
+}
+
+fn copy_with_cancellable(
+    source: &Path,
+    destination: &Path,
+    options: CopyOptions,
+    cancelled: &AtomicBool,
+    run: impl FnOnce(&Path, &Path, u64) -> io::Result<bool>,
+) -> io::Result<()> {
+    super::check_copy_cancelled(cancelled)?;
     match fs::symlink_metadata(destination) {
         Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -162,11 +199,29 @@ fn copy_with(
         .file_name()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     let destination = parent.join(name);
-    let staging = Staging::new(&parent, source.file_name().unwrap())?;
-    if !run(&source, &staging.directory, metadata.len())? {
+    let mut staging = Staging::new(&parent, source.file_name().unwrap())?;
+    super::check_copy_cancelled(cancelled)?;
+    // A runner must confirm that all writers exited before staging is removed.
+    // Keep it on an unconfirmed shutdown (or panic), with its path in the error.
+    staging.cleanup = false;
+    let result = run(&source, &staging.directory, metadata.len());
+    if let Err(error) = &result
+        && error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<CleanupUnconfirmed>())
+    {
+        return Err(io::Error::other(format!(
+            "{error}；已保留临时目录 {}",
+            staging.directory.display()
+        )));
+    }
+    staging.cleanup = true;
+    let copied = result?;
+    super::check_copy_cancelled(cancelled)?;
+    if !copied {
         // Only a launch failure permits fallback. A started copy that fails,
         // times out, or produces invalid output must be reported to the caller.
-        return super::copy_file_native(&source, &destination, options);
+        return super::copy_file_native_cancellable(&source, &destination, options, cancelled);
     }
     let copied = fs::symlink_metadata(&staging.file)?;
     if !copied.is_file() || copied.len() != metadata.len() {
@@ -187,6 +242,7 @@ fn copy_with(
     }
     output.set_times(times)?;
     output.sync_all()?;
+    super::check_copy_cancelled(cancelled)?;
     output.set_permissions(metadata.permissions())?;
     drop(output);
     // Unlike std::fs::rename on Windows, flags=0 refuses an existing target.
@@ -194,6 +250,7 @@ fn copy_with(
     // where hard-link publication is unavailable.
     let from = wide(staging.file.as_os_str())?;
     let to = wide(destination.as_os_str())?;
+    super::check_copy_cancelled(cancelled)?;
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -233,36 +290,57 @@ fn command(executable: &Path, source: &Path, staging: &Path, verify_hash: bool) 
     command
 }
 
-fn run_command(command: &mut Command, timeout: Duration) -> io::Result<bool> {
+fn run_command(
+    command: &mut Command,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> io::Result<bool> {
+    super::check_copy_cancelled(cancelled)?;
     let job = new_job()?;
+    super::check_copy_cancelled(cancelled)?;
     let child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
+            super::check_copy_cancelled(cancelled)?;
             eprintln!("无法启动 FastCopy，使用内置复制：{error}");
             return Ok(false);
         }
     };
     let mut process = CopyProcess { child, job };
-    if unsafe {
-        AssignProcessToJobObject(process.job.as_raw_handle(), process.child.as_raw_handle())
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    let started = Instant::now();
-    loop {
-        if let Some(status) = process.child.try_wait()? {
-            return if status.success() {
-                Ok(true)
-            } else {
-                Err(io::Error::other(format!("FastCopy 复制失败（{status}）")))
-            };
+    let result = (|| {
+        if unsafe {
+            AssignProcessToJobObject(process.job.as_raw_handle(), process.child.as_raw_handle())
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
         }
-        if started.elapsed() >= timeout {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "FastCopy 复制超时"));
+        let started = Instant::now();
+        loop {
+            super::check_copy_cancelled(cancelled)?;
+            if let Some(status) = process.child.try_wait()? {
+                super::check_copy_cancelled(cancelled)?;
+                return if status.success() {
+                    Ok(true)
+                } else {
+                    Err(io::Error::other(format!("FastCopy 复制失败（{status}）")))
+                };
+            }
+            if started.elapsed() >= timeout {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "FastCopy 复制超时"));
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
-        std::thread::sleep(Duration::from_millis(20));
+    })();
+    if let Err(cleanup) = process.terminate_and_reap(Duration::from_secs(2)) {
+        let operation = result
+            .as_ref()
+            .err()
+            .map_or_else(String::new, |error| format!("{error}；"));
+        return Err(io::Error::other(CleanupUnconfirmed(format!(
+            "{operation}无法确认 FastCopy 进程已退出：{cleanup}"
+        ))));
     }
+    result
 }
 
 fn new_job() -> io::Result<OwnedHandle> {
@@ -292,17 +370,69 @@ struct CopyProcess {
     job: OwnedHandle,
 }
 
+impl CopyProcess {
+    fn terminate_and_reap(&mut self, timeout: Duration) -> io::Result<()> {
+        unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) };
+        let _ = self.child.kill(); // Also covers a failed job assignment.
+        let started = Instant::now();
+        loop {
+            let child_exited = self.child.try_wait()?.is_some();
+            // A query failure is not proof of exit: the caller retains staging.
+            if active_processes(&self.job)? == 0 && child_exited {
+                return Ok(());
+            }
+            if started.elapsed() >= timeout {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "FastCopy 进程清理超时",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 impl Drop for CopyProcess {
     fn drop(&mut self) {
         unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) };
-        let _ = self.child.kill(); // Also covers a failed job assignment.
-        let _ = self.child.wait(); // Stop writers before removing staged output.
+        let _ = self.child.kill();
+        // Closing the kill-on-close Job is a final termination request. All
+        // waits happen in terminate_and_reap; Drop must never block the worker.
     }
+}
+
+#[derive(Debug)]
+struct CleanupUnconfirmed(String);
+
+impl std::fmt::Display for CleanupUnconfirmed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CleanupUnconfirmed {}
+
+fn active_processes(job: &OwnedHandle) -> io::Result<u32> {
+    let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    if unsafe {
+        QueryInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectBasicAccountingInformation,
+            (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+            std::mem::size_of_val(&accounting) as u32,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(accounting.ActiveProcesses)
 }
 
 struct Staging {
     directory: PathBuf,
     file: PathBuf,
+    cleanup: bool,
 }
 
 impl Staging {
@@ -315,7 +445,11 @@ impl Staging {
             match fs::create_dir(&directory) {
                 Ok(()) => {
                     let file = directory.join(name);
-                    return Ok(Self { directory, file });
+                    return Ok(Self {
+                        directory,
+                        file,
+                        cleanup: true,
+                    });
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
@@ -327,6 +461,9 @@ impl Staging {
 
 impl Drop for Staging {
     fn drop(&mut self) {
+        if !self.cleanup {
+            return;
+        }
         // FastCopy can rename an output after a verification error. Clean
         // regular files in our unique staging directory, without traversing
         // subdirectories or following a replacement directory/link.

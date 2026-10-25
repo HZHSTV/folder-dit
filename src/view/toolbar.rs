@@ -4,6 +4,9 @@ use super::*;
 impl FolderApp {
     pub(crate) fn render_toolbar(&mut self, context: &egui::Context) {
         egui::TopBottomPanel::top("toolbar").show(context, |ui| {
+            if self.controller.organization_running() {
+                ui.disable();
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.heading("Folder DIT");
                 if ui.button("FFmpeg 工具").clicked() {
@@ -129,6 +132,12 @@ impl FolderApp {
         egui::TopBottomPanel::bottom("status").show(context, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(&self.controller.model.message);
+                if self.controller.organization_running() {
+                    ui.spinner();
+                    if ui.button("取消整理").clicked() {
+                        self.controller.cancel_organization();
+                    }
+                }
                 if let Some(job) = &self.controller.export_job {
                     ui.spinner();
                     if ui
@@ -184,6 +193,11 @@ impl FolderApp {
                     ui.monospace(root.display().to_string());
                 }
             });
+            if let Some(report) = &self.controller.model.organization_report {
+                ui.collapsing("目录整理结果", |ui| {
+                    ui.label(report);
+                });
+            }
         });
     }
 }

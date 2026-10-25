@@ -30,6 +30,7 @@ pub(super) enum Command {
     Refresh,
     PrepareOrganization,
     ExecuteOrganization,
+    CancelOrganization,
     CloseOrganization,
     CopyVerification {
         enabled: bool,

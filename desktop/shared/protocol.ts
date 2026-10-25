@@ -53,6 +53,8 @@ export interface AppState {
   scanning: boolean;
   organizePlan: OrganizeMove[] | null;
   exporting: boolean;
+  organizing: boolean;
+  organizationReport: string | null;
   tagError: string | null;
   configError: string | null;
   proxyLocationNeeded: boolean;
@@ -77,6 +79,7 @@ export type Command =
   | { type: 'refresh' }
   | { type: 'prepare_organization' }
   | { type: 'execute_organization' }
+  | { type: 'cancel_organization' }
   | { type: 'close_organization' }
   | { type: 'copy_verification'; enabled: boolean }
   | { type: 'select'; index: number }
