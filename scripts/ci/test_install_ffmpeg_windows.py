@@ -54,7 +54,8 @@ public static class FixtureTool {
         temporary = tempfile.TemporaryDirectory(prefix="folder-windows-installer-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.tools = self.root / "tools with spaces"
+        # Build the Unicode path in Python; never embed it in an ANSI-read PS1.
+        self.tools = self.root / "media \u5a92\u4f53 tools \u00e9"
         self.tools.mkdir()
         for tool in ("ffmpeg", "ffprobe", "ffplay"):
             shutil.copyfile(self.executable, self.tools / f"{tool}.exe")
@@ -87,7 +88,9 @@ function global:Invoke-WebRequest { Block-Installer 'Invoke-WebRequest' }
         self.env["FOLDER_INSTALLER_GUARD"] = str(self.installer_calls)
 
     def save_directory(self, directory):
-        original = json.dumps({"version": 1, "directory": str(directory)}).encode() + b"\n"
+        original = json.dumps(
+            {"version": 1, "directory": str(directory)}, ensure_ascii=False
+        ).encode("utf-8") + b"\n"
         self.config.write_bytes(original)
         return original
 
@@ -104,8 +107,10 @@ function global:Invoke-WebRequest { Block-Installer 'Invoke-WebRequest' }
             text=True, timeout=30, check=False,
         )
 
-    def test_saved_portable_directory_is_reused_even_with_direct_download(self):
+    def test_saved_utf8_portable_directory_is_reused_even_with_direct_download(self):
         original = self.save_directory(self.tools)
+        self.assertFalse(original.startswith(b"\xef\xbb\xbf"))
+        self.assertIn("\u5a92\u4f53".encode("utf-8"), original)
         for direct in (False, True):
             with self.subTest(direct_download=direct):
                 result = self.run_installer(direct)

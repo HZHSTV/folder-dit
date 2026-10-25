@@ -15,7 +15,7 @@ $InstallRoot = [IO.Path]::GetFullPath($InstallRoot)
 
 function Read-Config {
     if (Test-Path -LiteralPath $ConfigPath) {
-        $saved = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
+        $saved = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
         $keys = @($saved.PSObject.Properties.Name)
         if (-not ($saved.version -is [int] -or $saved.version -is [long]) -or
             $saved.version -ne 1 -or -not ($saved.directory -is [string]) -or
