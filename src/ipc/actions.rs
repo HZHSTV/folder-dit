@@ -146,6 +146,10 @@ impl Session {
                 self.require_settings()?;
                 self.controller.set_file_view(value);
             }
+            Command::CopyVerification { enabled } => {
+                self.require_settings()?;
+                self.controller.set_copy_verification(enabled)?;
+            }
             Command::IdleRender { enabled } => {
                 self.require_settings()?;
                 self.controller.set_idle_proxy_enabled(enabled);

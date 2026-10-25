@@ -80,6 +80,8 @@ The media panel defaults to **目录树** (Directory tree), with expandable fold
 
 Use **按分类整理媒体文件** (Organize by category) to preview source and destination paths before moving files. Categorized media move into nested category and shot-type folders; uncategorized media stay where they are. Name collisions receive `_1`, `_2`, and so on, without overwriting files. The operation updates moved media records and display labels in the project database, then rescans the project. Review the plan again if files change before execution. This action changes source file locations on disk.
 
+On Windows, when a move needs to copy file data (for example, across volumes), the app automatically uses an existing [FastCopy](https://fastcopy.jp/) installation. It checks registered installation paths, standard Program Files and Local AppData locations, and absolute directories in `PATH`; set `FOLDER_FASTCOPY` to the absolute path of `FastCopy.exe` for a custom or portable location. FastCopy is optional and is never installed automatically. If it is missing or cannot start, the built-in copy is used. FastCopy copies into a temporary directory on the destination volume; the app publishes the completed file without overwriting anything, then removes the source. A failed or timed-out copy keeps the source and reports an error. The organization preview's **复制后校验文件内容（哈希）** option defaults to on and is saved per project. It enables full-file verification for both engines; disabling it retains file-size, flush, and no-overwrite checks. Same-volume hard-link moves do not copy file data.
+
 Video thumbnails, including tree leaves, show a duration badge in the bottom-right corner: `MM:SS`, or `H:MM:SS` for clips lasting at least an hour. `…` means metadata is loading; `--:--` means the duration is unavailable. Image thumbnails have no duration badge.
 
 ### Video preview proxies
@@ -200,6 +202,7 @@ Playback, media view, and proxy settings use `.dit-folder/config.json`. For exam
   "version": 1,
   "autoplay": true,
   "file_view": "tree",
+  "copy_verify_hash": true,
   "video": { "decode": "software", "encode": "hardware" },
   "proxy": {
     "directory": ".dit-folder/proxies",

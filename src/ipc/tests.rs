@@ -238,6 +238,7 @@ fn ipc_settings_reject_invalid_authoritative_config_without_overwrite() {
         json!({"type": "idle_render", "enabled": false}),
         json!({"type": "hardware_decode", "enabled": false}),
         json!({"type": "file_view", "value": "list"}),
+        json!({"type": "copy_verification", "enabled": false}),
         json!({"type": "proxy_location", "path": fixture.0}),
     ] {
         assert!(execute(&mut session, command).is_err());
@@ -248,6 +249,12 @@ fn ipc_settings_reject_invalid_authoritative_config_without_overwrite() {
 fn ipc_settings_persist_only_in_temporary_project() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
+    assert_eq!(session.snapshot()["preferences"]["copyVerifyHash"], true);
+    execute(
+        &mut session,
+        json!({"type": "copy_verification", "enabled": false}),
+    )
+    .unwrap();
     execute(&mut session, json!({"type": "autoplay", "enabled": false})).unwrap();
     execute(
         &mut session,
@@ -273,6 +280,10 @@ fn ipc_settings_persist_only_in_temporary_project() {
     .unwrap();
     let settings = ProjectConfig::load(&fixture.0).unwrap();
     assert!(!settings.autoplay);
+    assert!(!settings.copy_verify_hash);
+    assert_eq!(session.snapshot()["preferences"]["copyVerifyHash"], false);
+    session.controller.load_project_config();
+    assert!(!session.controller.model.preferences.copy_verify_hash);
     assert!(!settings.proxy.idle_render);
     assert!(settings.proxy.hardware_decode);
     assert_eq!(settings.file_view, FileView::List);
@@ -288,6 +299,24 @@ fn ipc_settings_persist_only_in_temporary_project() {
         session.snapshot()["preferences"]["video"],
         json!({"decode":"hardware", "encode":"software"})
     );
+}
+
+#[test]
+fn failed_copy_setting_save_preserves_in_memory_preference() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let blocked_root = fixture.0.join("not-a-directory");
+    std::fs::write(&blocked_root, b"preserve").unwrap();
+    session.controller.model.project_root = Some(blocked_root.clone());
+    assert!(
+        execute(
+            &mut session,
+            json!({"type": "copy_verification", "enabled": false})
+        )
+        .is_err()
+    );
+    assert!(session.controller.model.preferences.copy_verify_hash);
+    assert_eq!(std::fs::read(blocked_root).unwrap(), b"preserve");
 }
 
 #[test]

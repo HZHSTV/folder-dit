@@ -48,6 +48,7 @@ export function App() {
   const [toolsDismissed, setToolsDismissed] = useState(false);
   const [videoDraft, setVideoDraft] = useState<{ decode: AccelerationMode; encode: AccelerationMode }>({ decode: "software", encode: "hardware" });
   const [closed, setClosed] = useState(false);
+  const [copySettingsBusy, setCopySettingsBusy] = useState(false);
   const appearance = state?.appearance.mode ?? "auto";
   const appearanceTheme = useAppearance(appearance);
   const proxyOpen = Boolean(state?.proxyLocationNeeded);
@@ -415,7 +416,7 @@ export function App() {
             <Button
               key="execute"
               type="primary"
-              disabled={movable === 0 || Boolean(state?.scanning)}
+              disabled={movable === 0 || Boolean(state?.scanning) || copySettingsBusy}
               onClick={() => { void send({ type: "execute_organization" }); }}
             >
               执行可移动项
@@ -424,6 +425,24 @@ export function App() {
         >
           <p>目标目录按分类层级、镜头类别层级依次生成；未分类素材保留在原位置。同名文件会追加序号，不会覆盖。</p>
           <p>计划 {organizePlan.length} 项：可移动 {movable}，预检受阻 {blocked}，无需移动 {organizePlan.length - movable - blocked}。</p>
+          <p>
+            <Checkbox
+              checked={state?.preferences.copyVerifyHash ?? true}
+              disabled={!configReady || copySettingsBusy}
+              onChange={async (event) => {
+                setCopySettingsBusy(true);
+                try {
+                  await send({ type: "copy_verification", enabled: event.target.checked });
+                } finally {
+                  setCopySettingsBusy(false);
+                }
+              }}
+            >
+              复制后校验文件内容（哈希）
+            </Checkbox>
+            <br />
+            <span>需要复制文件数据时生效。校验会增加读取时间；关闭后仍检查文件大小。此设置保存在当前项目。</span>
+          </p>
           <div className="organize-plan-list" role="table" aria-label="目录整理计划">
             <div className="organize-plan-row organize-plan-heading" role="row">
               <span role="columnheader">当前路径</span><span role="columnheader">目标路径</span><span role="columnheader">状态</span>

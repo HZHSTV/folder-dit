@@ -165,6 +165,13 @@ impl FolderApp {
                 let blocked = self.controller.model.organize_plan.iter().filter(|entry| entry.state.is_err()).count();
                 ui.add_space(6.0);
                 ui.label(format!("计划 {} 项：可移动 {}，已在目标位置 {}，预检受阻 {}", self.controller.model.organize_plan.len(), ready, unchanged, blocked));
+                let mut verify_hash = self.controller.model.preferences.copy_verify_hash;
+                if ui.add_enabled(self.controller.model.config_error.is_none(), egui::Checkbox::new(&mut verify_hash, "复制后校验文件内容（哈希）")).changed() {
+                    if let Err(error) = self.controller.set_copy_verification(verify_hash) {
+                        self.controller.model.message = error;
+                    }
+                }
+                ui.add(egui::Label::new("需要复制文件数据时生效。校验会增加读取时间；关闭后仍检查文件大小。此设置保存在当前项目。").wrap());
                 ui.separator();
                 egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
                     egui::Grid::new("organize-plan-grid").striped(true).show(ui, |ui| {

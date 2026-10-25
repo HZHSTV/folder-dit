@@ -31,6 +31,9 @@ pub(super) enum Command {
     PrepareOrganization,
     ExecuteOrganization,
     CloseOrganization,
+    CopyVerification {
+        enabled: bool,
+    },
     Select {
         index: usize,
     },
