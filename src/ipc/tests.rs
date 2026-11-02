@@ -1301,3 +1301,51 @@ fn ipc_filter_expression_rejects_untyped_leaves_and_nested_criteria_expressions(
         );
     }
 }
+
+#[test]
+fn ipc_filter_expression_ingress_enforces_depth_and_node_boundaries_atomically() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let leaf = json!({"op":"filter","filters":{"query":"source"}});
+    let mut at_depth_limit = leaf.clone();
+    for _ in 0..7 {
+        at_depth_limit = json!({"op":"not","expr":at_depth_limit});
+    }
+    let at_node_limit = json!({"op":"or","children":vec![leaf.clone(); 63]});
+    for valid in [at_depth_limit.clone(), at_node_limit] {
+        execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":valid})).unwrap();
+    }
+    let baseline = session.snapshot();
+    for invalid in [
+        json!({"op":"not","expr":at_depth_limit}),
+        json!({"op":"or","children":vec![leaf; 64]}),
+    ] {
+        let error = execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":invalid})).unwrap_err();
+        assert!(error.contains("64") && error.contains("8"), "{error}");
+        let after = session.snapshot();
+        assert_eq!(after["filters"], baseline["filters"]);
+        assert_eq!(after["filterRevision"], baseline["filterRevision"]);
+    }
+}
+
+#[test]
+fn ipc_json_preparse_rejects_deep_expressions_before_typed_deserialization() {
+    // Construct raw JSON, so the test itself never recursively builds or drops a
+    // 2,000-node Value/FilterExpression before exercising the actual IPC parser.
+    let expression = format!(
+        "{}{}{}",
+        r#"{"op":"not","expr":"#.repeat(2_000),
+        r#"{"op":"filter","filters":{}}"#,
+        "}".repeat(2_000)
+    );
+    let request = format!(
+        r#"{{"id":1,"command":{{"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":{expression}}}}}"#
+    );
+    let (id, error) = parse_request(request.as_bytes()).unwrap_err();
+    assert_eq!(id, 0);
+    assert!(error.starts_with("Invalid JSON:"), "{error}");
+    assert!(error.contains("recursion limit exceeded"), "{error}");
+    let next = parse_request(br#"{"id":2,"command":{"type":"snapshot"}}"#).unwrap();
+    assert_eq!(next.id, 2);
+    assert!(matches!(next.command, Command::Snapshot));
+}
