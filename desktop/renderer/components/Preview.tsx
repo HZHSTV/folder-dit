@@ -278,7 +278,7 @@ export function Preview({ state, item, image, send, run }: Props) {
             </div>
             <span className="muted">{t("分段代理预览")}</span>
           </div>
-          <div className="range-controls">
+          <details className="range-disclosure"><summary>{t("片段范围与导出")} <span className="muted">I / O</span></summary><div className="range-controls">
             <div className="button-row">
               <Button
                 disabled={!canMark}
@@ -357,7 +357,7 @@ export function Preview({ state, item, image, send, run }: Props) {
               >{t("分割视频")}</Button>
               <span className="muted export-caption">{t("导出新 MP4 · 保留原文件")}</span>
             </div>
-          </div>
+          </div></details>
         </div>
       )}
     </section>

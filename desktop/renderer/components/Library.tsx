@@ -24,7 +24,7 @@ interface RowProps {
   requestThumbnail: (index: number) => void;
 }
 
-function MediaRow({
+export function MediaRow({
   item,
   selected,
   thumbnail,
@@ -50,7 +50,7 @@ function MediaRow({
     return () => observer.disconnect();
   }, [item.index, thumbnail, requestThumbnail]);
   useEffect(() => {
-    if (selected) ref.current?.scrollIntoView({ block: "nearest" });
+    if (selected) ref.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [selected]);
   return (
     <button
@@ -160,7 +160,7 @@ export function Library({ state, send, thumbnails, requestThumbnail }: Props) {
   return (
     <aside className="library panel">
       <div className="panel-heading">
-        <h2>{t("素材区")}{" "}
+        <h2>{t("素材管理")}{" "}
           <span className="count">
             {visible.length}
             <span> / {state.items.length}</span>

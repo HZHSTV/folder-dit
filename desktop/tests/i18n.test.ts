@@ -52,7 +52,8 @@ test('every source-language translation key used by the browser interface has an
   for (const name of await readdir(components)) if (name.endsWith('.tsx')) paths.push(new URL(name, components));
   const { componentEnglish } = await import('../renderer/translations');
   const { appEnglish } = await import('../renderer/app-translations');
-  const entries = { ...componentEnglish, ...appEnglish };
+  const { workspaceEnglish } = await import('../renderer/workspace-translations');
+  const entries = { ...componentEnglish, ...appEnglish, ...workspaceEnglish };
   const missing: string[] = [];
   for (const path of paths) {
     const source = await readFile(path, 'utf8');

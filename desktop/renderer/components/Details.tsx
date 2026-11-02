@@ -10,17 +10,19 @@ interface Props {
   state: AppState;
   item: MediaItem | undefined;
   send: Send;
+  mode: "classification" | "information";
 }
 
-export function Details({ state, item, send }: Props) {
+export function Details({ state, item, send, mode }: Props) {
   const { t, locale } = useI18n();
   const [manualDate, setManualDate] = useState(item?.manualDate || "");
   const tagReady = Boolean(state.projectRoot && !state.tagError);
+  const classification = mode === "classification";
   if (!item)
     return (
-      <aside className="details-panel panel">
+      <aside className={`details-panel panel ${mode}-panel`}>
         <div className="panel-heading">
-          <h2>{t("分类与镜头")}</h2>
+          <h2>{classification ? t("分类操作区") : t("素材信息")}</h2>
         </div>
         <Empty
           image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -91,13 +93,13 @@ export function Details({ state, item, send }: Props) {
     );
   }
   return (
-    <aside className="details-panel panel">
+    <aside className={`details-panel panel ${mode}-panel`}>
       <div className="panel-heading">
-        <h2>{t("分类与镜头")}</h2>
+        <h2>{classification ? t("分类操作区") : t("素材信息")}</h2>
       </div>
       <div className="details-scroll">
-        {tagGroup("category", t("分类"))}
-        {tagGroup("shot", t("镜头类别"))}
+        {classification && <div className="classification-groups">{tagGroup("category", t("分类"))}{tagGroup("shot", t("镜头类别"))}</div>}
+        {!classification && <details className="metadata-disclosure"><summary>{t("素材信息与拍摄参数")}<span className="muted">{t("点击展开")}</span></summary>
         <div className="section-label metadata-heading">
           <h3>{t("素材信息")}</h3>
           <span className="media-kind">{types[item.mediaType]}</span>
@@ -150,7 +152,7 @@ export function Details({ state, item, send }: Props) {
             </>
           )}
           <dt>{t("拍摄时间（本地）")}</dt>
-          <dd>{item.captureTime?.replace(/（原始值，无有效时区）$/, locale === "en" ? " (original value; no valid timezone)" : "（原始值，无有效时区）") || <span className="muted">{t("未读取到")}</span>}</dd>
+          <dd>{(item.captureTime?.replace(/（原始值，无有效时区）$/, locale === "en" ? " (original value; no valid timezone)" : "（原始值，无有效时区）")) || <span className="muted">{t("未读取到")}</span>}</dd>
           <dt>{t("名称日期")}</dt>
           <dd>
             {item.automaticDate || item.manualDate || (
@@ -159,6 +161,9 @@ export function Details({ state, item, send }: Props) {
           </dd>
         </dl>
         {item.error && <p className="inline-error">{t("媒体分析：")}{translateBackend(item.error, locale)}</p>}
+        </details>}
+        {!classification && <>
+        <div className="selected-source"><span className="muted">{t("磁盘文件")}</span><span title={item.path}>{item.path}</span></div>
         <div className="label-actions">
           <Tooltip title={t("生成显示名称并保存到 SQLite，保留原文件名")}>
             <Button
@@ -168,7 +173,7 @@ export function Details({ state, item, send }: Props) {
               onClick={() => {
                 void send({ type: "generate_label" });
               }}
-            >{t("生成名称")}<kbd>R</kbd>
+            >{t("生成名称")}{" "}<kbd>R</kbd>
             </Button>
           </Tooltip>
           <Button
@@ -214,9 +219,10 @@ export function Details({ state, item, send }: Props) {
             onClick={() => {
               void send({ type: "trash" });
             }}
-          >{t("移入回收站")}<kbd>D</kbd>
+          >{t("移入回收站")}{" "}<kbd>D</kbd>
           </Button>
         </div>
+        </>}
       </div>
     </aside>
   );

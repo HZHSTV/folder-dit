@@ -1,4 +1,3 @@
-import { I18nProvider, resolveLocale, useI18n, translateBackend, type LanguagePreference } from "./i18n";
 import { useEffect, useState } from "react";
 import {
   Alert,
@@ -9,17 +8,16 @@ import {
   Modal,
   Select,
   Spin,
-  Tooltip,
 } from "antd";
 import zhCN from "antd/locale/zh_CN";
 import enUS from "antd/locale/en_US";
+import { I18nProvider, useI18n, resolveLocale, translateBackend } from "./i18n";
+import { Workspace, useWorkspaceLayout } from "./components/Workspace";
+import type { WorkspacePanel, WorkspacePreset } from "./workspace";
 import type { AccelerationMode, AppearanceMode } from "../shared/protocol";
 import {
-  DatabaseOutlined,
+  CheckOutlined,
   FolderOpenOutlined,
-  MoreOutlined,
-  ReloadOutlined,
-  SettingOutlined,
   PoweroffOutlined,
 } from "@ant-design/icons";
 import { useBackend } from "./useBackend";
@@ -27,9 +25,11 @@ import { useKeyboard } from "./useKeyboard";
 import { Library } from "./components/Library";
 import { Preview } from "./components/Preview";
 import { Details } from "./components/Details";
+import { MediaStrip } from "./components/MediaStrip";
 import { RulesDialog } from "./components/RulesDialog";
 import { useAppearance } from "./useAppearance";
 
+type LanguagePreference = "auto" | "zh-CN" | "en";
 export function App() {
   const [language, setLanguage] = useState<LanguagePreference>("auto");
   const [browserLanguages, setBrowserLanguages] = useState(() => [...navigator.languages]);
@@ -44,7 +44,8 @@ export function App() {
 }
 
 function AppContent({ language, setLanguage }: { language: LanguagePreference; setLanguage: (value: LanguagePreference) => void }) {
-  const { t, locale } = useI18n();
+  const { locale, t } = useI18n();
+  const { layout, setLayout, applyPreset, togglePanel } = useWorkspaceLayout();
   const {
     state,
     error,
@@ -55,13 +56,13 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
     run,
     requestThumbnail,
   } = useBackend();
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [nativeBusy, setNativeBusy] = useState(false);
+  const [menuOpen, setMenuOpen] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   useEffect(() => {
     if (state?.appearance.language && state.appearance.language !== language) setLanguage(state.appearance.language);
   }, [state?.appearance.language, language, setLanguage]);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [rulesOpen, setRulesOpen] = useState(false);
-  const [nativeBusy, setNativeBusy] = useState(false);
-  const [databaseMenuOpen, setDatabaseMenuOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [videoOpen, setVideoOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -73,9 +74,9 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   const appearanceTheme = useAppearance(appearance);
   const proxyOpen = Boolean(state?.proxyLocationNeeded);
   const organizeOpen = state?.organizePlan !== null && state?.organizePlan !== undefined;
-  const toolsVisible = toolsOpen || Boolean(state?.mediaTools.error && !toolsDismissed);
+  const toolsVisible = (toolsOpen || Boolean(state?.mediaTools.error && !toolsDismissed));
   const localDialogOpen =
-    settingsOpen || rulesOpen || proxyOpen || organizeOpen || databaseMenuOpen || appearanceOpen || videoOpen || toolsVisible;
+    rulesOpen || proxyOpen || organizeOpen || menuOpen !== null || settingsOpen || appearanceOpen || videoOpen || toolsVisible;
   const dialogOpen = localDialogOpen || nativeBusy || closed || Boolean(state?.organizing);
   useKeyboard(state, dialogOpen, send);
   useEffect(() => {
@@ -114,157 +115,78 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
     <ConfigProvider locale={locale === "en" ? enUS : zhCN} theme={appearanceTheme}>
       <div className="application">
         <header className="app-header">
-          <div className="brand">
-            <span className="brand-mark">
-              <FolderOpenOutlined />
-            </span>
-            <div>
-              <h1>Folder DIT</h1>
-              <span>{t("素材整理工作台")}</span>
-            </div>
-          </div>
           <div className="project-heading">
-            <span className="project-eyebrow">{t("当前项目")}</span>
-            <strong title={state?.projectRoot || undefined}>
-              {projectName || t("尚未打开项目")}
-            </strong>
-            {state?.projectRoot && (
-              <span className="project-location" title={state.projectRoot}>
-                {state.projectRoot}
-              </span>
-            )}
+            <strong title={state?.projectRoot || undefined}>{projectName || t("尚未打开项目")}</strong>
           </div>
-          <div className="header-actions">
-            <Button disabled={!state || nativeBusy || closed} onClick={() => setSettingsOpen(true)}>{t("偏好设置")}</Button>
-            <label className="appearance-setting">
-              <span>{t("外观")}</span>
-              <Select<AppearanceMode>
-                aria-label={t("外观")}
-                value={appearance}
-                open={appearanceOpen}
-                onOpenChange={setAppearanceOpen}
-                disabled={!state || nativeBusy || closed}
-                options={[
-                  { value: "auto", label: t("跟随系统") },
-                  { value: "light", label: t("浅色") },
-                  { value: "dark", label: t("深色") },
-                ]}
-                onChange={(mode) => {
-                  setAppearanceOpen(false);
-                  void send({ type: "appearance", mode });
-                }}
-              />
-            </label>
-            <Button
-              icon={<FolderOpenOutlined />}
-              disabled={nativeBusy || closed || state?.organizing}
-              onClick={() => {
-                void native(() => window.folder.chooseProject());
-              }}
-            >{t("选择项目文件夹")}</Button>
-            <Tooltip title={t("刷新扫描")}>
-              <Button
-                aria-label={t("刷新扫描")}
-                icon={<ReloadOutlined spin={state?.scanning} />}
-                disabled={!projectReady || state?.scanning}
-                onClick={() => {
-                  void send({ type: "refresh" });
-                }}
-              />
-            </Tooltip>
-            <Tooltip title={t("停止本地应用并释放后台进程")}>
-              <Button
-                aria-label={t("关闭应用")}
-                icon={<PoweroffOutlined />}
-                disabled={closed}
-                onClick={() => {
-                  void run(async () => {
-                    await window.folder.shutdown();
-                    setClosed(true);
-                  });
-                }}
-              />
-            </Tooltip>
-          </div>
+          <nav className="app-menu" aria-label={t("应用菜单")}>
+            <Dropdown open={menuOpen === "file"} onOpenChange={(open) => setMenuOpen(open ? "file" : null)} trigger={["click"]} menu={{
+              items: [
+                { key: "open", label: t("选择项目文件夹…"), disabled: nativeBusy || closed || state?.organizing },
+                { key: "refresh", label: t("刷新扫描"), disabled: !projectReady || state?.scanning },
+                { type: "divider" },
+                { key: "import", label: t("导入 SQLite…"), disabled: !tagReady },
+                { key: "export", label: t("导出 SQLite…"), disabled: !tagReady },
+                { type: "divider" },
+                { key: "close", label: t("关闭应用"), disabled: closed },
+              ],
+              onClick: ({ key }) => {
+                setMenuOpen(null);
+                if (key === "open") void native(() => window.folder.chooseProject());
+                if (key === "refresh") void send({ type: "refresh" });
+                if (key === "import") void native(() => window.folder.importDatabase());
+                if (key === "export") void native(() => window.folder.exportDatabase());
+                if (key === "close") void run(async () => { await window.folder.shutdown(); setClosed(true); });
+              },
+            }}><Button type="text">{t("文件")}</Button></Dropdown>
+            <Dropdown open={menuOpen === "project"} onOpenChange={(open) => setMenuOpen(open ? "project" : null)} trigger={["click"]} menu={{
+              items: [
+                { key: "rules", label: t("标签规则…"), disabled: !tagReady },
+                { key: "labels", label: t("批量生成名称"), disabled: !tagReady || state?.scanning },
+                { key: "organize", label: t("按分类整理媒体文件…"), disabled: !tagReady || state?.scanning },
+              ],
+              onClick: ({ key }) => {
+                setMenuOpen(null);
+                if (key === "rules") setRulesOpen(true);
+                if (key === "labels") void send({ type: "generate_all_labels" });
+                if (key === "organize") void send({ type: "prepare_organization" });
+              },
+            }}><Button type="text">{t("项目")}</Button></Dropdown>
+            <Dropdown open={menuOpen === "settings"} onOpenChange={(open) => setMenuOpen(open ? "settings" : null)} trigger={["click"]} menu={{
+              items: [
+                { key: "preferences", label: t("偏好设置…"), disabled: !state || nativeBusy || closed },
+                { key: "video", label: t("视频处理…"), disabled: !configReady || state?.exporting },
+                { key: "proxy", label: t("代理位置…"), disabled: !projectReady },
+                { key: "tools", label: t("FFmpeg 工具…"), disabled: !state || nativeBusy || closed || state.exporting || state.organizing },
+              ],
+              onClick: ({ key }) => {
+                setMenuOpen(null);
+                if (key === "preferences") setSettingsOpen(true);
+                if (key === "video") { if (state) setVideoDraft(state.preferences.video); setVideoOpen(true); }
+                if (key === "proxy") void send({ type: "open_proxy_dialog" });
+                if (key === "tools") setToolsOpen(true);
+              },
+            }}><Button type="text">{t("设置")}</Button></Dropdown>
+            <Dropdown open={menuOpen === "workspace"} onOpenChange={(open) => setMenuOpen(open ? "workspace" : null)} trigger={["click"]} menu={{
+              items: [
+                { key: "preset:balanced", label: t("均衡布局") },
+                { key: "preset:preview", label: t("预览优先") },
+                { key: "preset:classification", label: t("分类优先") },
+                { type: "divider" },
+                ...([["preview", t("显示预览")], ["library", t("显示素材管理")], ["strip", t("显示素材串")], ["classification", t("显示分类操作区")], ["information", t("显示素材信息")]] as const).map(([panel, label]) => ({
+                  key: `panel:${panel}`, label, icon: <CheckOutlined style={{ opacity: layout.visible[panel] ? 1 : 0 }} />,
+                })),
+                { type: "divider" },
+                { key: "reset", label: t("重置工作区布局") },
+              ],
+              onClick: ({ key }) => {
+                setMenuOpen(null);
+                if (key.startsWith("preset:")) applyPreset(key.slice(7) as WorkspacePreset);
+                else if (key.startsWith("panel:")) togglePanel(key.slice(6) as WorkspacePanel);
+                else applyPreset("balanced");
+              },
+            }}><Button type="text" disabled={!state?.projectRoot || closed}>{t("工作区")}</Button></Dropdown>
+          </nav>
         </header>
-        <div className="app-toolbar">
-          <div className="button-row">
-            <Button
-              icon={<SettingOutlined />}
-              disabled={!tagReady}
-              onClick={() => setRulesOpen(true)}
-            >{t("标签规则")}</Button>
-            <Button
-              disabled={!tagReady || state?.scanning}
-              onClick={() => {
-                void send({ type: "generate_all_labels" });
-              }}
-            >{t("批量生成名称")}</Button>
-            <Button
-              disabled={!tagReady || state?.scanning}
-              onClick={() => {
-                void send({ type: "prepare_organization" });
-              }}
-            >{t("按分类整理媒体文件")}</Button>
-            <Dropdown
-              open={databaseMenuOpen}
-              onOpenChange={setDatabaseMenuOpen}
-              menu={{
-                items: [
-                  { key: "import", label: t("导入 SQLite"), disabled: !tagReady },
-                  { key: "export", label: t("导出 SQLite"), disabled: !tagReady },
-                ],
-                onClick: ({ key }) => {
-                  setDatabaseMenuOpen(false);
-                  void native(() =>
-                    key === "import"
-                      ? window.folder.importDatabase()
-                      : window.folder.exportDatabase(),
-                  );
-                },
-              }}
-              trigger={["click"]}
-            >
-              <Button icon={<DatabaseOutlined />} disabled={!tagReady}>{t("项目数据库")}<MoreOutlined />
-              </Button>
-            </Dropdown>
-          </div>
-          <div className="preferences">
-            <Button disabled={!state || nativeBusy || closed || state.exporting || state.organizing} onClick={() => setToolsOpen(true)}>{t("FFmpeg 工具")}</Button>
-            <Button
-              disabled={!configReady || state?.exporting}
-              onClick={() => {
-                if (state) setVideoDraft(state.preferences.video);
-                setVideoOpen(true);
-              }}
-            >{t("视频处理")}</Button>
-            <Checkbox
-              disabled={!configReady}
-              checked={state?.preferences.autoplay ?? true}
-              onChange={(event) => {
-                void send({ type: "autoplay", enabled: event.target.checked });
-              }}
-            >{t("自动播放视频")}</Checkbox>
-            <Tooltip title={t("当前视频持续缓冲；其他视频在电脑闲置 60 秒后逐个准备")}>
-              <Checkbox
-                disabled={!configReady}
-                checked={state?.preferences.idleRender ?? true}
-                onChange={(event) => {
-                  void send({
-                    type: "idle_render",
-                    enabled: event.target.checked,
-                  });
-                }}
-              >{t("闲时准备代理")}</Checkbox>
-            </Tooltip>
-            <Button
-              disabled={!projectReady}
-              onClick={() => {
-                void send({ type: "open_proxy_dialog" });
-              }}
-            >{t("代理位置")}</Button>
-          </div>
-        </div>
         {error && (
           <Alert
             className="app-alert"
@@ -332,7 +254,6 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             <span className="welcome-icon">
               <FolderOpenOutlined />
             </span>
-            <span className="welcome-eyebrow">FOLDER DIT</span>
             <h2>{t("从一个素材文件夹开始")}</h2>
             <p>{t("预览、分类与命名，让素材井然有序。")}<br />{t("所有代理、标签和显示名称都保存在本地。")}</p>
             <Button
@@ -352,34 +273,19 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
           </main>
         ) : (
           <main className="workspace" inert={state.organizing} aria-busy={state.organizing}>
-            <Library
-              key={state.projectGeneration}
-              state={state}
-              send={send}
-              thumbnails={thumbnails}
-              requestThumbnail={requestThumbnail}
-            />
-            <div className="center-scroll">
-              <Preview
-                state={state}
-                item={selected}
-                image={preview}
-                send={send}
-                run={native}
-              />
-            </div>
-            <Details
-              key={`${state.projectGeneration}:${state.selected}`}
-              state={state}
-              item={selected}
-              send={send}
-            />
+            <Workspace layout={layout} setLayout={setLayout} panels={{
+              preview: <Preview state={state} item={selected} image={preview} send={send} run={native} />,
+              library: <Library key={state.projectGeneration} state={state} send={send} thumbnails={thumbnails} requestThumbnail={requestThumbnail} />,
+              strip: <MediaStrip state={state} send={send} thumbnails={thumbnails} requestThumbnail={requestThumbnail} />,
+              classification: <Details key={`tags:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="classification" />,
+              information: <Details key={`info:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="information" />,
+            }} />
           </main>
         )}
         <footer className="status-bar" role="status">
           <span className={`status-dot ${error || closed ? "inactive" : ""}`} />
           <span className="status-message">
-            {closed ? t("本地服务已停止") : translateBackend(state?.message, locale) || t("正在连接…")}
+            {closed ? t("本地服务已停止") : (state?.message ? translateBackend(state.message, locale) : t("正在连接…"))}
           </span>
           {state?.scanning && <Spin size="small" />}
           {state?.organizing && (
@@ -407,6 +313,28 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
           )}
           <span className="status-local">{t("本地 · 无云端上传")}</span>
         </footer>
+        <Modal title={t("偏好设置")} open={settingsOpen} onCancel={() => setSettingsOpen(false)} footer={<Button onClick={() => setSettingsOpen(false)}>{t("完成")}</Button>}>
+          <div className="settings-form">
+            <label className="setting-row"><span>{t("语言 / Language")}</span>
+              <Select<LanguagePreference> aria-label={t("语言 / Language")} value={language}
+                options={[{ value: "auto", label: t("跟随浏览器") }, { value: "zh-CN", label: t("简体中文") }, { value: "en", label: "English" }]}
+                onChange={(value) => { void run(async () => {
+                  await window.folder.command({ type: "language", language: value });
+                  setLanguage(value);
+                }); }} />
+            </label>
+            <>
+            <label className="setting-row"><span>{t("外观")}</span>
+              <Select<AppearanceMode> aria-label={t("外观")} value={appearance} open={appearanceOpen} onOpenChange={setAppearanceOpen}
+                options={[{ value: "auto", label: t("跟随系统") }, { value: "light", label: t("浅色") }, { value: "dark", label: t("深色") }]}
+                onChange={(mode) => { setAppearanceOpen(false); void send({ type: "appearance", mode }); }} />
+            </label>
+            <Checkbox disabled={!configReady} checked={state?.preferences.autoplay ?? true} onChange={(event) => { void send({ type: "autoplay", enabled: event.target.checked }); }}>{t("自动播放视频")}</Checkbox>
+            <Checkbox disabled={!configReady} checked={state?.preferences.idleRender ?? true} onChange={(event) => { void send({ type: "idle_render", enabled: event.target.checked }); }}>{t("闲时准备代理")}</Checkbox>
+            <p className="muted">{t("当前视频持续缓冲；其他视频在电脑闲置 60 秒后逐个准备")}</p>
+            </>
+          </div>
+        </Modal>
         {state && rulesOpen && (
           <RulesDialog
             state={state}
@@ -414,14 +342,6 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             close={() => setRulesOpen(false)}
           />
         )}
-        <Modal title={t("偏好设置")} open={settingsOpen} onCancel={() => setSettingsOpen(false)}
-          footer={<Button onClick={() => setSettingsOpen(false)}>{t("关闭")}</Button>}>
-          <label>{t("语言 / Language")}
-            <Select<LanguagePreference> aria-label={t("语言 / Language")} value={language} style={{ width: "100%", marginTop: 8 }}
-              options={[{ value: "auto", label: t("跟随浏览器") }, { value: "zh-CN", label: "简体中文" }, { value: "en", label: "English" }]}
-              onChange={(value) => { void send({ type: "language", language: value }); }} />
-          </label>
-        </Modal>
         <Modal
           title={t("按分类与镜头整理目录")}
           open={organizeOpen}
@@ -465,7 +385,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 <span role="cell" title={entry.source}>{entry.source}</span>
                 <span role="cell" title={entry.destination}>{entry.destination}</span>
                 <span role="cell" className={entry.error ? "organize-plan-error" : ""}>
-                  {translateBackend(entry.error, locale) || (entry.source === entry.destination ? t("无需移动") : t("待整理"))}
+                  {entry.error ? translateBackend(entry.error, locale) : (entry.source === entry.destination ? t("无需移动") : t("待整理"))}
                 </span>
               </div>
             ))}

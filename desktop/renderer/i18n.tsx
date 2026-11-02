@@ -1,6 +1,7 @@
 import { createContext, createElement, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { componentEnglish } from "./translations";
 import { appEnglish } from "./app-translations";
+import { workspaceEnglish } from "./workspace-translations";
 import { backendEnglish, backendPatterns } from "./backend-translations";
 
 export type Locale = "zh-CN" | "en";
@@ -8,7 +9,7 @@ export type LanguagePreference = "auto" | Locale;
 export type TranslationValues = Readonly<Record<string, string | number>>;
 export type Translate = (key: string, values?: TranslationValues) => string;
 
-const english: Record<string, string> = { ...componentEnglish, ...appEnglish };
+const english: Record<string, string> = { ...componentEnglish, ...appEnglish, ...workspaceEnglish };
 
 export function resolveLocale(preference: LanguagePreference, languages: readonly string[]): Locale {
   if (preference !== "auto") return preference;

@@ -94,6 +94,8 @@
 
 ## Current implementation boundaries
 
+- The browser uses compact menus and a resizable workspace: preview/library above a full-width media strip, with classification and collapsed media information below. `Workspace.tsx` and `workspace.ts` own pointer/keyboard dividers, presets, and panel visibility; layout is current-page state only. Preserve minimum sizes, narrow-window stacking, recovery when every panel is hidden, and isolation of divider arrow keys from media shortcuts. Keep settings in top menus, with language and appearance under Settings → Preferences.
+
 - `npm run dev` builds and opens the browser/React interface; the Rust executable also defaults to browser mode without arguments and waits for project selection. In `browser [--no-open] [--project <directory>]`, `--project` supplies a startup project through the CLI, and `--no-open` suppresses browser launch. This does not expose filesystem paths through the HTTP API. `gui` opens the original egui view when built with `--features native-gui`; `init`, `scan`, `projects`, `help`, and `ipc` are other CLI commands. Both views use the same Rust controller and project metadata.
 - Selecting a video autoplays by default; **自动播放视频** persists the choice per project in `.dit-folder/config.json`. Prompt for proxy location only when it is missing; **代理位置** reopens the chooser and saves to the same config.
 - The browser's **外观** selector offers **跟随系统** (default), **浅色**, and **深色**. Its saved choice applies across projects and app launches; Auto updates when the browser/system color scheme changes.

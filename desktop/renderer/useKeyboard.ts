@@ -15,7 +15,7 @@ export function useKeyboard(
       const timeline = target?.dataset.timeline === "true";
       const textFocus = Boolean(
         target?.closest(
-          'textarea, select, [contenteditable="true"], .ant-select, [role="dialog"], [role="menu"]',
+          '[role="separator"], .ant-splitter-bar, summary, textarea, select, [contenteditable="true"], .ant-select, [role="dialog"], [role="menu"]',
         ) ||
           (target instanceof HTMLInputElement && !timeline),
       );
