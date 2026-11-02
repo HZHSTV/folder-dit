@@ -111,7 +111,7 @@ function Timeline({ state, send }: Pick<Props, "state" | "send">) {
         <span
           className="buffer-caption"
           title={t("蓝色底线表示已完成且匹配当前源文件和预览尺寸的代理片段")}
-        >{t("已代理")}{" "}{duration(completed)} / {duration(length)} ·{" "}
+        >{t("已代理 {completed} / {total}", { completed: duration(completed), total: duration(length) })} ·{" "}
           {validLength
             ? Math.min(100, Math.round((completed / total) * 100))
             : 0}

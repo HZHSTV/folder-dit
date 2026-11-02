@@ -1112,6 +1112,9 @@ summary > .muted { margin-left: 12px; }
 .strip-heading { display: flex; align-items: center; gap: 8px; padding: 4px 12px; border-bottom: 1px solid var(--border); }
 .strip-heading h2 { margin-right: auto; }
 .strip-scroll { display: flex; gap: 4px; overflow: auto; padding: 4px 8px; flex: 1; min-height: 0; }
+.strip-track { position: relative; flex: none; min-height: 88px; }
+.strip-cell { position: absolute; top: 0; bottom: 0; width: 136px; }
+.strip-cell .media-row { height: 100%; }
 .strip-scroll .media-row { flex: 0 0 136px; width: 136px; min-height: 0; padding: 4px !important; flex-direction: column; align-items: stretch; gap: 4px; border: 1px solid transparent; contain-intrinsic-size: 136px 88px; }
 .strip-scroll .media-row.selected { border-color: var(--focus); }
 .strip-scroll .thumbnail { height: 52px; width: 100%; border-radius: 2px; }

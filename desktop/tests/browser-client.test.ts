@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createBrowserClient } from '../browser/client';
-import type { AppState, ImageEvent } from '../shared/protocol';
+import type { AppState, BrowserSession, Command, ImageEvent } from '../shared/protocol';
 
 const state = (generation: number) => ({ projectGeneration: generation } as AppState);
 const response = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
@@ -12,6 +12,21 @@ async function until(condition: () => boolean) {
     await wait(5);
   }
   assert.fail('Timed out waiting for browser bridge');
+}
+
+function gate() {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  return { pending, release };
+}
+const sharedSession = (commandRevision: number, role: BrowserSession['role'] = 'host'): BrowserSession => ({
+  role, sharing: true, addresses: [], inviteUrl: null, commandRevision,
+});
+interface GuardedCommand {
+  command: Command;
+  projectGeneration: number;
+  expectedSelection: number | null;
+  commandRevision: number;
 }
 
 test('queued actions keep the project generation in which the user invoked them', async (t) => {
@@ -193,4 +208,182 @@ test('a delayed command response cannot overwrite a newer collaborator snapshot'
   release!();
   await selecting;
   assert.equal(published, 2);
+});
+
+test('queued frame steps and navigation advance guards only through their successful local repeats', async (t) => {
+  for (const role of ['host', 'guest'] as const) {
+    for (const type of ['step', 'navigate'] as const) {
+      await t.test(`${role} ${type}`, async (t) => {
+        let selected = 0;
+        let commandRevision = 0;
+        const firstGate = gate();
+        const secondGate = gate();
+        const commands: GuardedCommand[] = [];
+        const repeats: GuardedCommand[] = [];
+        const snapshot = () => ({ state: { ...state(1), selected }, session: sharedSession(commandRevision, role) });
+        const client = createBrowserClient({ token: 'shared', pollInterval: 1, fetch: async (url, init) => {
+          if (String(url).startsWith('/api/poll')) return response({ revision: commandRevision + 1, images: [], error: null, ...snapshot() });
+          const next: GuardedCommand = JSON.parse(String(init?.body));
+          commands.push(next);
+          if (next.command.type === 'thumbnails') return response({ ok: true, ...snapshot() });
+          repeats.push(next);
+          if (next.commandRevision !== commandRevision || next.expectedSelection !== selected) return response({ error: 'Stale shared edit' }, 409);
+          if (repeats.length === 1) await firstGate.pending;
+          if (repeats.length === 2) await secondGate.pending;
+          if (next.command.type === 'navigate') selected += next.command.forward ? 1 : -1;
+          commandRevision++;
+          return response({ ok: true, ...snapshot() });
+        } });
+        t.after(() => client.dispose());
+        let publishedRevision = -1;
+        client.onSession((next) => { publishedRevision = next.commandRevision; });
+        await until(() => publishedRevision === 0);
+        const first = client.command({ type, forward: true });
+        const second = client.command({ type, forward: true });
+        await until(() => repeats.length === 1);
+        firstGate.release();
+        await first;
+        await until(() => repeats.length === 2);
+        assert.equal(publishedRevision, 1);
+        // A later key repeat sees the first reply while the second is pending.
+        // Background thumbnails must not break that pending repeat sequence.
+        const thumbnails = client.command({ type: 'thumbnails', indices: [0, 1, 2] });
+        const third = client.command({ type, forward: false });
+        secondGate.release();
+        await Promise.all([second, thumbnails, third]);
+        assert.deepEqual(repeats.map(({ expectedSelection, commandRevision }) => [expectedSelection, commandRevision]),
+          type === 'navigate' ? [[0, 0], [1, 1], [2, 2]] : [[0, 0], [0, 1], [0, 2]]);
+        assert.deepEqual(commands.map(({ command }) => command.type), [type, type, 'thumbnails', type]);
+        assert.equal(commandRevision, 3);
+        assert.equal(selected, type === 'navigate' ? 1 : 0);
+      });
+    }
+  }
+});
+
+test('a repeat uses its exact predecessor reply and rejects a newer collaborator selection', async (t) => {
+  let selected = 0;
+  let commandRevision = 0;
+  const firstGate = gate();
+  const commands: GuardedCommand[] = [];
+  const snapshot = () => ({ state: { ...state(1), selected }, session: sharedSession(commandRevision) });
+  const client = createBrowserClient({ token: 'shared', pollInterval: 1, fetch: async (url, init) => {
+    if (String(url).startsWith('/api/poll')) return response({ revision: commandRevision + 1, images: [], error: null, ...snapshot() });
+    const next: GuardedCommand = JSON.parse(String(init?.body));
+    commands.push(next);
+    if (next.commandRevision !== commandRevision || next.expectedSelection !== selected) return response({ error: 'Stale shared edit' }, 409);
+    selected = 1; commandRevision = 1;
+    const result = { ok: true, ...snapshot() };
+    await firstGate.pending;
+    return response(result);
+  } });
+  t.after(() => client.dispose());
+  let published = -1;
+  client.onState((next) => { published = next.selected ?? -1; });
+  await until(() => published === 0);
+  const first = client.command({ type: 'navigate', forward: true });
+  const second = assert.rejects(client.command({ type: 'navigate', forward: true }), /Stale shared edit/);
+  await until(() => commands.length === 1);
+  selected = 9; commandRevision = 2;
+  await until(() => published === 9);
+  firstGate.release();
+  await Promise.all([first, second]);
+  assert.deepEqual(commands.map(({ expectedSelection, commandRevision }) => [expectedSelection, commandRevision]), [[0, 0], [1, 1]]);
+  assert.equal(published, 9);
+});
+
+test('a failed repeat cancels its dependent queued repeats without sending them', async (t) => {
+  const firstGate = gate();
+  let count = 0;
+  const client = createBrowserClient({ token: 'shared', pollInterval: 1, fetch: async (url) => {
+    if (String(url).startsWith('/api/poll')) return response({ revision: 1, state: { ...state(1), selected: 0 }, images: [], error: null, session: sharedSession(0) });
+    count++;
+    await firstGate.pending;
+    return response({ error: 'Playback failed' }, 400);
+  } });
+  t.after(() => client.dispose());
+  let ready = false;
+  client.onSession(() => { ready = true; });
+  await until(() => ready);
+  const results = Promise.allSettled([
+    client.command({ type: 'step', forward: true }),
+    client.command({ type: 'step', forward: true }),
+    client.command({ type: 'step', forward: true }),
+  ]);
+  await until(() => count === 1);
+  firstGate.release();
+  for (const result of await results) {
+    assert.equal(result.status, 'rejected');
+    if (result.status === 'rejected') assert.match(String(result.reason), /Playback failed/);
+  }
+  assert.equal(count, 1);
+});
+
+test('a repeat invoked after a project switch keeps its new project scope', async (t) => {
+  let generation = 1;
+  let selected = 0;
+  let commandRevision = 0;
+  const firstGate = gate();
+  const commands: GuardedCommand[] = [];
+  const snapshot = () => ({ state: { ...state(generation), selected }, session: sharedSession(commandRevision) });
+  const client = createBrowserClient({ token: 'shared', pollInterval: 1, fetch: async (url, init) => {
+    if (String(url).startsWith('/api/poll')) return response({ revision: commandRevision + 1, images: [], error: null, ...snapshot() });
+    const next: GuardedCommand = JSON.parse(String(init?.body));
+    commands.push(next);
+    if (commands.length === 1) {
+      await firstGate.pending;
+      return response({ ok: true, state: { ...state(1), selected: 1 }, session: sharedSession(1) });
+    }
+    if (next.projectGeneration !== generation || next.expectedSelection !== selected || next.commandRevision !== commandRevision) return response({ error: 'Stale shared edit' }, 409);
+    return response({ ok: true, ...snapshot() });
+  } });
+  t.after(() => client.dispose());
+  let publishedGeneration = 0;
+  client.onState((next) => { publishedGeneration = next.projectGeneration; });
+  await until(() => publishedGeneration === 1);
+  const first = client.command({ type: 'navigate', forward: true });
+  await until(() => commands.length === 1);
+  generation = 2; selected = 5; commandRevision = 2;
+  await until(() => publishedGeneration === 2);
+  const second = client.command({ type: 'navigate', forward: true });
+  firstGate.release();
+  await Promise.all([first, second]);
+  assert.deepEqual(commands.map(({ projectGeneration, expectedSelection, commandRevision }) => [projectGeneration, expectedSelection, commandRevision]), [[1, 0, 0], [2, 5, 2]]);
+});
+
+test('metadata, settings and different actions do not inherit a pending repeat guard', async (t) => {
+  for (const command of [
+    { type: 'manual_date', value: '20260101' },
+    { type: 'autoplay', enabled: false },
+    { type: 'step', forward: true },
+  ] satisfies Command[]) {
+    await t.test(command.type, async (t) => {
+      const firstGate = gate();
+      let selected = 0;
+      let commandRevision = 0;
+      const commands: GuardedCommand[] = [];
+      const snapshot = () => ({ state: { ...state(1), selected }, session: sharedSession(commandRevision) });
+      const client = createBrowserClient({ token: 'shared', pollInterval: 1, fetch: async (url, init) => {
+        if (String(url).startsWith('/api/poll')) return response({ revision: commandRevision + 1, images: [], error: null, ...snapshot() });
+        const next: GuardedCommand = JSON.parse(String(init?.body));
+        commands.push(next);
+        if (next.commandRevision !== commandRevision || next.expectedSelection !== selected) return response({ error: 'Stale shared edit' }, 409);
+        await firstGate.pending;
+        selected++; commandRevision++;
+        return response({ ok: true, ...snapshot() });
+      } });
+      t.after(() => client.dispose());
+      let ready = false;
+      client.onSession(() => { ready = true; });
+      await until(() => ready);
+      const first = client.command({ type: 'navigate', forward: true });
+      const next = assert.rejects(client.command(command), /Stale shared edit/);
+      // The intervening nonmatching command also ends the navigation sequence.
+      const later = assert.rejects(client.command({ type: 'navigate', forward: true }), /Stale shared edit/);
+      await until(() => commands.length === 1);
+      firstGate.release();
+      await Promise.all([first, next, later]);
+      assert.deepEqual(commands.map(({ expectedSelection, commandRevision }) => [expectedSelection, commandRevision]), [[0, 0], [0, 0], [0, 0]]);
+    });
+  }
 });

@@ -11,6 +11,11 @@ interface CommandResponse {
   state?: AppState;
   session?: BrowserSession;
 }
+interface PendingRepeat {
+  type: 'step' | 'navigate';
+  projectGeneration: number;
+  result: Promise<CommandResponse>;
+}
 interface ClientOptions {
   token: string;
   fetch: typeof fetch;
@@ -103,6 +108,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
 
   async function action(name: string, useProject = false): Promise<void> {
     if (session?.role === 'guest') throw new Error('此操作只能由主机执行');
+    pendingRepeat = null;
     const projectGeneration = state?.projectGeneration ?? 0;
     const expectedSelection = state?.selected ?? null;
     const commandRevision = session?.commandRevision ?? 0;
@@ -113,6 +119,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
 
   // Serialize commands so quick selection/mark/seek actions preserve user order.
   let queue: Promise<void> = Promise.resolve();
+  let pendingRepeat: PendingRepeat | null = null;
   const api: DesktopAPI & { dispose(): void } = {
     command(command: Command) {
       // Guest dialogs and viewport size are browser-local. They must not pause
@@ -121,14 +128,38 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
       const projectGeneration = state?.projectGeneration ?? 0;
       const expectedSelection = state?.selected ?? null;
       const commandRevision = session?.commandRevision ?? 0;
+      const repeatType = command.type === 'step' || command.type === 'navigate' ? command.type : null;
+      const predecessor = repeatType && pendingRepeat?.type === repeatType
+        && pendingRepeat.projectGeneration === projectGeneration ? pendingRepeat : null;
+      // Thumbnail/viewport traffic does not change the shared command revision.
+      // Other actions end the repeat sequence and retain their original guards.
+      if (command.type !== 'thumbnails' && command.type !== 'preview_width') pendingRepeat = null;
       const run = async (): Promise<CommandResponse> => {
-        const result = await request<CommandResponse>('/api/command', { command, projectGeneration, expectedSelection, commandRevision });
+        let selection = expectedSelection;
+        let guardedRevision = commandRevision;
+        if (predecessor) {
+          // Rebase only on this client's exact successful predecessor, never a
+          // newer poll. An intervening collaborator still makes the guard stale.
+          const previous = await predecessor.result;
+          if (!previous.state || !previous.session || previous.state.projectGeneration !== projectGeneration) {
+            throw new Error('项目或素材列表已更新，请等待界面刷新后重试');
+          }
+          selection = previous.state.selected;
+          guardedRevision = previous.session.commandRevision;
+        }
+        const result = await request<CommandResponse>('/api/command', { command, projectGeneration, expectedSelection: selection, commandRevision: guardedRevision });
         const current = !result.session || !session || result.session.commandRevision >= session.commandRevision;
         if (current) acceptSession(result.session);
         if (result.state && current) acceptState(result.state);
         return result;
       };
       const response = queue.then(run);
+      if (repeatType) {
+        const pending = { type: repeatType, projectGeneration, result: response };
+        pendingRepeat = pending;
+        const clear = () => { if (pendingRepeat === pending) pendingRepeat = null; };
+        void response.then(clear, clear);
+      }
       const result = response.then(() => {});
       queue = result.catch(() => {});
       return result;
@@ -139,6 +170,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
       return session ?? next;
     },
     async setSharing(enabled, address) {
+      pendingRepeat = null;
       if (session?.role === 'guest') throw new Error('共享只能由主机控制');
       await queue;
       const next = await request<BrowserSession>('/api/sharing', { enabled, address });
