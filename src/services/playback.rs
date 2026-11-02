@@ -519,6 +519,65 @@ mod supervision_tests {
     }
 
     #[test]
+    fn single_resume_rebases_audio_once_and_the_next_frame_waits() {
+        use std::cell::Cell;
+
+        let control = PlaybackControl::default();
+        control.pause();
+        let interval = Duration::from_secs_f64(1.0 / PROXY_FPS);
+        let mut deadline = Instant::now() - Duration::from_secs(1);
+        let polls = Cell::new(0);
+        let rebases = Cell::new(0);
+        assert!(
+            control
+                .wait_for_frame_with_rebase(
+                    &mut deadline,
+                    interval,
+                    || {
+                        polls.set(polls.get() + 1);
+                        if polls.get() == 2 {
+                            control.resume();
+                        }
+                        Ok(())
+                    },
+                    || rebases.set(rebases.get() + 1),
+                )
+                .unwrap()
+        );
+        assert_eq!(polls.get(), 2);
+        assert_eq!(rebases.get(), 1);
+
+        // A new frame wait must not retain the preceding call's resume flag.
+        // A distant deadline lets the poll stop it deterministically without
+        // imposing a wall-clock upper bound on a loaded test machine.
+        deadline += Duration::from_secs(60);
+        let next_polls = Cell::new(0);
+        assert!(
+            !control
+                .wait_for_frame_with_rebase(
+                    &mut deadline,
+                    interval,
+                    || {
+                        next_polls.set(next_polls.get() + 1);
+                        if next_polls.get() == 2 {
+                            control.stop();
+                        }
+                        Ok(())
+                    },
+                    || rebases.set(rebases.get() + 1),
+                )
+                .unwrap(),
+            "a resumed frame incorrectly made the next frame publish early"
+        );
+        assert_eq!(next_polls.get(), 2);
+        assert_eq!(
+            rebases.get(),
+            1,
+            "one resume restarted audio more than once"
+        );
+    }
+
+    #[test]
     fn delayed_decoder_poll_rebases_the_frame_deadline() {
         let control = PlaybackControl::default();
         let mut deadline = Instant::now();
