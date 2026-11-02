@@ -101,8 +101,8 @@ impl Controller {
             // EOF/error cleanup can retain the receiver after the worker stops.
             // Restart from the paused visible position instead of reviving its
             // terminal state and interpreting an old EOF as fresh tape progress.
-            if self.playback.is_some() {
-                self.stop_foreground_playback();
+            if let Some(playback) = self.playback.take() {
+                playback.control.stop();
             }
             self.start_playback(
                 item.absolute_path.clone(),
