@@ -249,16 +249,32 @@ impl PlaybackControl {
 
     #[cfg(test)]
     pub(crate) fn wait_for_frame(&self, deadline: &mut Instant) -> bool {
-        self.wait_for_frame_with_poll(deadline, || Ok(()))
-            .unwrap_or(false)
+        self.wait_for_frame_with_poll(
+            deadline,
+            Duration::from_secs_f64(1.0 / PROXY_FPS),
+            || Ok(()),
+        )
+        .unwrap_or(false)
     }
 
     fn wait_for_frame_with_poll(
         &self,
         deadline: &mut Instant,
+        frame_interval: Duration,
+        poll: impl FnMut() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        self.wait_for_frame_with_rebase(deadline, frame_interval, poll, || self.stop_audio())
+    }
+
+    fn wait_for_frame_with_rebase(
+        &self,
+        deadline: &mut Instant,
+        frame_interval: Duration,
         mut poll: impl FnMut() -> Result<(), String>,
+        mut rebase_audio: impl FnMut(),
     ) -> Result<bool, String> {
         const POLL: Duration = Duration::from_millis(20);
+        let mut was_paused = false;
         loop {
             // Supervise outside the pause lock: validation/recovery can perform
             // file I/O and read the clock while UI pause/resume/stop stay free.
@@ -271,10 +287,30 @@ impl PlaybackControl {
                 return Ok(false);
             }
             let delay = if *paused {
-                *deadline = Instant::now();
+                was_paused = true;
                 POLL
             } else {
-                let remaining = deadline.saturating_duration_since(Instant::now());
+                let now = Instant::now();
+                // Polling, mutex contention or a paused wait can outlast a frame.
+                // Rebase here, after that work, so the next frame does not catch
+                // up to a deadline from before the stall or the resume.
+                if was_paused || now.saturating_duration_since(*deadline) > frame_interval {
+                    drop(paused);
+                    // Keep audio and video aligned without holding the UI's
+                    // pause lock while waiting for the audio process to exit.
+                    rebase_audio();
+                    let paused = self.paused.lock().map_err(|_| "播放状态不可用")?;
+                    if self.stop.load(Ordering::Relaxed) {
+                        return Ok(false);
+                    }
+                    *deadline = Instant::now();
+                    if *paused {
+                        was_paused = true;
+                        continue;
+                    }
+                    return Ok(true);
+                }
+                let remaining = deadline.saturating_duration_since(now);
                 if remaining.is_zero() {
                     return Ok(true);
                 }
@@ -399,12 +435,9 @@ pub(crate) fn run_proxy_decoder(
                 if frame_index < skip {
                     continue;
                 }
-                // A cold chunk or a slow decoder can stall. Rebase video and audio together.
-                if Instant::now().saturating_duration_since(deadline) > frame_interval {
-                    control.stop_audio();
-                    deadline = Instant::now();
-                }
-                if !control.wait_for_frame_with_poll(&mut deadline, || decoder.poll())? {
+                if !control
+                    .wait_for_frame_with_poll(&mut deadline, frame_interval, || decoder.poll())?
+                {
                     return Ok(());
                 }
                 let seconds = chunk.start_seconds + frame_index as f64 / PROXY_FPS;
@@ -454,6 +487,104 @@ mod supervision_tests {
     use super::*;
 
     #[test]
+    fn resumed_frame_rebases_after_a_delayed_paused_poll() {
+        let control = PlaybackControl::default();
+        control.pause();
+        let mut deadline = Instant::now();
+        let mut polls = 0;
+        let mut resumed_at = None;
+        assert!(
+            control
+                .wait_for_frame_with_poll(
+                    &mut deadline,
+                    Duration::from_secs_f64(1.0 / PROXY_FPS),
+                    || {
+                        polls += 1;
+                        if polls == 2 {
+                            // The worker was descheduled after its last paused poll.
+                            // Resume must not retain that old wall-clock deadline.
+                            thread::sleep(Duration::from_millis(100));
+                            control.resume();
+                            resumed_at = Some(Instant::now());
+                        }
+                        Ok(())
+                    }
+                )
+                .unwrap()
+        );
+        assert!(
+            deadline >= resumed_at.unwrap(),
+            "resume retained a stale frame deadline"
+        );
+    }
+
+    #[test]
+    fn delayed_decoder_poll_rebases_the_frame_deadline() {
+        let control = PlaybackControl::default();
+        let mut deadline = Instant::now();
+        let mut poll_finished_at = None;
+        assert!(
+            control
+                .wait_for_frame_with_poll(
+                    &mut deadline,
+                    Duration::from_secs_f64(1.0 / PROXY_FPS),
+                    || {
+                        // Recovery or scheduling may stall after the caller's clock
+                        // check. The final pacing decision must observe this delay.
+                        thread::sleep(Duration::from_millis(100));
+                        poll_finished_at = Some(Instant::now());
+                        Ok(())
+                    }
+                )
+                .unwrap()
+        );
+        assert!(
+            deadline >= poll_finished_at.unwrap(),
+            "decoder poll retained a stale frame deadline"
+        );
+    }
+
+    #[test]
+    fn audio_rebase_rechecks_pause_before_publishing_a_frame() {
+        use std::cell::Cell;
+
+        let control = PlaybackControl::default();
+        let mut deadline = Instant::now() - Duration::from_secs(1);
+        let polls = Cell::new(0);
+        let rebases = Cell::new(0);
+        assert!(
+            control
+                .wait_for_frame_with_rebase(
+                    &mut deadline,
+                    Duration::from_secs_f64(1.0 / PROXY_FPS),
+                    || {
+                        polls.set(polls.get() + 1);
+                        if polls.get() == 2 {
+                            assert!(*control.paused.lock().unwrap());
+                            control.resume();
+                        }
+                        Ok(())
+                    },
+                    || {
+                        rebases.set(rebases.get() + 1);
+                        assert!(control.paused.try_lock().is_ok());
+                        if rebases.get() == 1 {
+                            // The UI pauses while audio cleanup is in progress.
+                            control.pause();
+                        }
+                    },
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            polls.get(),
+            2,
+            "a frame escaped the new pause during audio cleanup"
+        );
+        assert_eq!(rebases.get(), 2);
+    }
+
+    #[test]
     fn paused_pacing_supervises_without_holding_the_control_lock() {
         let control = PlaybackControl::default();
         control.pause();
@@ -462,15 +593,19 @@ mod supervision_tests {
         let mut deadline = Instant::now();
         assert!(
             control
-                .wait_for_frame_with_poll(&mut deadline, || {
-                    assert!(control.paused.try_lock().is_ok());
-                    assert_eq!(control.decode_elapsed(), frozen);
-                    polls += 1;
-                    if polls == 3 {
-                        control.resume();
+                .wait_for_frame_with_poll(
+                    &mut deadline,
+                    Duration::from_secs_f64(1.0 / PROXY_FPS),
+                    || {
+                        assert!(control.paused.try_lock().is_ok());
+                        assert_eq!(control.decode_elapsed(), frozen);
+                        polls += 1;
+                        if polls == 3 {
+                            control.resume();
+                        }
+                        Ok(())
                     }
-                    Ok(())
-                })
+                )
                 .unwrap()
         );
         assert_eq!(polls, 3);

@@ -172,6 +172,14 @@ impl Fixture {
     }
 
     fn playback(&self, seconds: f64) -> PlaybackRun {
+        self.playback_observed(seconds, || {})
+    }
+
+    fn playback_observed(
+        &self,
+        seconds: f64,
+        published: impl Fn() + Send + 'static,
+    ) -> PlaybackRun {
         let control = Arc::new(PlaybackControl::default());
         let (sender, receiver) = mpsc::sync_channel(64);
         let worker_control = Arc::clone(&control);
@@ -188,7 +196,7 @@ impl Fixture {
                 },
                 worker_control,
                 sender,
-                || {},
+                published,
             )
         });
         PlaybackRun {
@@ -711,7 +719,10 @@ fn pause_resume_keeps_decoder_and_paces_frames() {
     let Some(fixture) = Fixture::new() else {
         return;
     };
-    let mut playback = fixture.playback(0.5);
+    let (published, timestamps) = mpsc::channel();
+    let mut playback = fixture.playback_observed(0.5, move || {
+        let _ = published.send(Instant::now());
+    });
     let first = playback.frame();
     let process_id = playback
         .control
@@ -742,16 +753,23 @@ fn pause_resume_keeps_decoder_and_paces_frames() {
             Err(mpsc::RecvTimeoutError::Timeout)
         ));
     }
+    // Observe delivery on the producer: a busy test consumer may receive several
+    // correctly paced frames from its queue at once after being descheduled.
+    while timestamps.try_recv().is_ok() {}
     playback.control.resume();
     let resumed = playback.frame();
     assert!(resumed.seconds > first.seconds);
-    let start = Instant::now();
+    let start = timestamps.recv_timeout(Duration::from_secs(5)).unwrap();
+    // Deliberately delay the consumer to cover the hosted-runner scheduling case.
+    thread::sleep(Duration::from_millis(200));
+    let mut last_published = start;
     for offset in 1..=3 {
         let next = playback.frame();
+        last_published = timestamps.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!((next.seconds - resumed.seconds - offset as f64 / 24.0).abs() < 1e-8);
     }
     assert!(
-        start.elapsed() >= Duration::from_millis(80),
+        last_published.duration_since(start) >= Duration::from_millis(80),
         "frames burst after resume instead of following the playback clock"
     );
     let resumed_process = playback
