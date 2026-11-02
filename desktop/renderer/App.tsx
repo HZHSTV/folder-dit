@@ -11,6 +11,7 @@ import {
 } from "antd";
 import zhCN from "antd/locale/zh_CN";
 import enUS from "antd/locale/en_US";
+import { workspacePanelMenuItems } from "./workspaceMenu";
 import { I18nProvider, useI18n, resolveLocale, translateBackend } from "./i18n";
 import { Workspace, useWorkspaceLayout } from "./components/Workspace";
 import type { WorkspacePanel, WorkspacePreset } from "./workspace";
@@ -77,8 +78,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   const organizeOpen = state?.organizePlan !== null && state?.organizePlan !== undefined;
   const toolsVisible = (toolsOpen || Boolean(state?.mediaTools.error && !toolsDismissed));
   const localDialogOpen =
-    rulesOpen || proxyOpen || organizeOpen || menuOpen !== null || settingsOpen || appearanceOpen || videoOpen || toolsVisible;
-  const dialogOpen = localDialogOpen || nativeBusy || closed || Boolean(state?.organizing);
+    rulesOpen || proxyOpen || organizeOpen || settingsOpen || appearanceOpen || videoOpen || toolsVisible;
+  const dialogOpen = localDialogOpen || menuOpen !== null || nativeBusy || closed || Boolean(state?.organizing);
   useKeyboard(state, dialogOpen, send);
   useEffect(() => {
     // Native pickers own their backend dialog guard; restore local modal state
@@ -173,8 +174,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 { key: "preset:preview", label: t("预览优先") },
                 { key: "preset:classification", label: t("分类优先") },
                 { type: "divider" },
-                ...([["preview", t("显示预览")], ["library", t("显示素材管理")], ["strip", t("显示素材串")], ["classification", t("显示分类操作区")], ["information", t("显示素材信息")]] as const).map(([panel, label]) => ({
-                  key: `panel:${panel}`, label, icon: <CheckOutlined style={{ opacity: layout.visible[panel] ? 1 : 0 }} />,
+                ...workspacePanelMenuItems(layout, t).map((item) => ({
+                  ...item, icon: <CheckOutlined aria-hidden="true" style={{ opacity: item["aria-checked"] ? 1 : 0 }} />,
                 })),
                 { type: "divider" },
                 { key: "reset", label: t("重置工作区布局") },

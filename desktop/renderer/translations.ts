@@ -1,7 +1,7 @@
 /** Source-language keys keep existing Simplified Chinese copy authoritative. */
 export const componentEnglish: Record<string, string> = {
   "分类操作区": "Classification",
-  "素材信息": "Media details",
+  "素材信息": "Media information",
   "尚未选择素材": "No media selected",
   "视频": "Video",
   "图片": "Image",
@@ -38,7 +38,7 @@ export const componentEnglish: Record<string, string> = {
   "移入回收站": "Move to Trash",
   "已分类": "Categorized",
   "未分类": "Uncategorized",
-  "素材管理": "Media library",
+  "素材管理": "Media browser",
   "目录树": "Folder tree",
   "列表": "List",
   "搜索文件名或显示名称": "Search filenames or display names",
@@ -94,7 +94,7 @@ export const componentEnglish: Record<string, string> = {
   "导出选中范围…": "Export selected range…",
   "分割视频": "Split video",
   "导出新 MP4 · 保留原文件": "Export a new MP4 · Preserve the source",
-  "素材串": "Media strip",
+  "素材串": "Filmstrip",
   "上一素材": "Previous media",
   "下一素材": "Next media",
   "暂无符合筛选的素材": "No media matches these filters",
