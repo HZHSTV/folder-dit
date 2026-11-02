@@ -29,8 +29,8 @@ const OPERATORS = new Map([
   ["AND", "同时匹配条件"], ["OR", "匹配任一条件"], ["NOT", "排除条件"],
 ]);
 
-/** A tolerant scan lets incomplete quoted values be completed while preventing
- * qualifier-like text inside quoted filenames from counting as used keys. */
+/** A tolerant scan completes unfinished values while keeping quoted filenames
+ * and their qualifier-like text literal. */
 function scanTokens(query: string): Token[] {
   const tokens: Token[] = [];
   let position = 0;
@@ -75,16 +75,6 @@ export function suggestSearch(query: string, caret: number, rules: readonly TagR
     raw = "";
   }
   if (raw === ")") return [];
-  const booleanContext = tokens.some(({ start, end }) => {
-    const text = query.slice(start, end);
-    return text === "(" || text === ")" || OPERATORS.has(text);
-  });
-  const used = new Set<string>();
-  for (const token of tokens) {
-    if (token === active) continue;
-    const match = /^([a-z]+):/i.exec(query.slice(token.start, token.end));
-    if (match && QUALIFIERS.has(match[1].toLowerCase())) used.add(match[1].toLowerCase());
-  }
   const sourceBefore = query.slice(0, active.start);
   const before = sourceBefore + (active.start === active.end && sourceBefore !== "" && !/[\s(]$/.test(sourceBefore) ? " " : "");
   const after = query.slice(active.end);
@@ -103,7 +93,7 @@ export function suggestSearch(query: string, caret: number, rules: readonly TagR
 
   if (colon < 0 || caret <= active.start + colon) {
     if (raw.includes('"') || /[^a-z]/i.test(prefix)) return [];
-    const names = [...QUALIFIERS].filter(([key]) => (booleanContext || key === "tag" || !used.has(key)) && key.startsWith(prefix.toLowerCase()))
+    const names = [...QUALIFIERS].filter(([key]) => key.startsWith(prefix.toLowerCase()))
       .map(([key, { hintKey }]) => ({
         ...replacement(`${key}:`, true), label: `${key}:`, context: "", hintKey,
       }));
