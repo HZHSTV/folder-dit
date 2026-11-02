@@ -31,6 +31,7 @@ import { SessionDialog, useBrowserSession } from "./components/SessionDialog";
 import { RulesDialog } from "./components/RulesDialog";
 import { IdleDelayInput } from "./components/IdleDelayInput";
 import { useAppearance } from "./useAppearance";
+import { createPreferenceSaver, type PreferenceCommand } from "./preferenceSaves";
 
 type LanguagePreference = "auto" | "zh-CN" | "en";
 export function App() {
@@ -71,7 +72,13 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   const [sharingOpen, setSharingOpen] = useState(false);
   const session = useBrowserSession(run);
   const isHost = session?.role === "host";
-  const [languageSaving, setLanguageSaving] = useState(false);
+  const [preferenceSaving, setPreferenceSaving] = useState(false);
+  const [savePreference] = useState(() => createPreferenceSaver(
+    (command) => window.folder.command(command), setPreferenceSaving,
+  ));
+  function sendPreference(command: PreferenceCommand) {
+    void run(async () => { await savePreference(command); });
+  }
   useEffect(() => {
     if (isHost && state?.appearance.language && state.appearance.language !== language) setLanguage(state.appearance.language);
   }, [isHost, state?.appearance.language, language, setLanguage]);
@@ -333,27 +340,25 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
         <Modal title={t("偏好设置")} open={settingsOpen} onCancel={() => setSettingsOpen(false)} footer={<Button onClick={() => setSettingsOpen(false)}>{t("完成")}</Button>}>
           <div className="settings-form">
             <label className="setting-row"><span>{t("语言 / Language")}</span>
-              <Select<LanguagePreference> aria-label={t("语言 / Language")} loading={languageSaving} disabled={languageSaving} value={language}
+              <Select<LanguagePreference> aria-label={t("语言 / Language")} loading={preferenceSaving} disabled={preferenceSaving} value={language}
                 options={[{ value: "auto", label: t("跟随浏览器") }, { value: "zh-CN", label: t("简体中文") }, { value: "en", label: "English" }]}
-                onChange={(value) => { setLanguageSaving(true); void run(async () => {
-                  try {
-                    if (isHost) await window.folder.command({ type: "language", language: value });
-                    setLanguage(value);
-                  } finally { setLanguageSaving(false); }
+                onChange={(value) => { void run(async () => {
+                  if (isHost && !await savePreference({ type: "language", language: value })) return;
+                  setLanguage(value);
                 }); }} />
             </label>
             {isHost && <>
             <label className="setting-row"><span>{t("外观")}</span>
-              <Select<AppearanceMode> aria-label={t("外观")} value={appearance} open={appearanceOpen} onOpenChange={setAppearanceOpen}
+              <Select<AppearanceMode> aria-label={t("外观")} disabled={preferenceSaving} value={appearance} open={appearanceOpen} onOpenChange={setAppearanceOpen}
                 options={[{ value: "auto", label: t("跟随系统") }, { value: "light", label: t("浅色") }, { value: "dark", label: t("深色") }]}
-                onChange={(mode) => { setAppearanceOpen(false); void send({ type: "appearance", mode }); }} />
+                onChange={(mode) => { setAppearanceOpen(false); sendPreference({ type: "appearance", mode }); }} />
             </label>
-            <Checkbox disabled={!configReady} checked={state?.preferences.autoplay ?? true} onChange={(event) => { void send({ type: "autoplay", enabled: event.target.checked }); }}>{t("自动播放视频")}</Checkbox>
-            <Checkbox disabled={!configReady} checked={state?.preferences.idleRender ?? true} onChange={(event) => { void send({ type: "idle_render", enabled: event.target.checked }); }}>{t("闲时准备代理")}</Checkbox>
+            <Checkbox disabled={!configReady || preferenceSaving} checked={state?.preferences.autoplay ?? true} onChange={(event) => { sendPreference({ type: "autoplay", enabled: event.target.checked }); }}>{t("自动播放视频")}</Checkbox>
+            <Checkbox disabled={!configReady || preferenceSaving} checked={state?.preferences.idleRender ?? true} onChange={(event) => { sendPreference({ type: "idle_render", enabled: event.target.checked }); }}>{t("闲时准备代理")}</Checkbox>
             <label className="setting-row"><span>{t("后台准备延迟（秒）")}</span>
               <IdleDelayInput key={`${state?.projectGeneration}:${settingsOpen}`} label={t("后台准备延迟（秒）")}
-                disabled={!configReady} seconds={state?.preferences.idleSeconds ?? 15}
-                run={run} />
+                disabled={!configReady} busy={preferenceSaving} seconds={state?.preferences.idleSeconds ?? 15}
+                run={run} save={savePreference} />
             </label>
             <p className="muted">{t("当前视频持续缓冲；其他视频在电脑闲置 {seconds} 秒后逐个准备。播放与代理设置保存在当前项目，外观应用于本机所有项目。", { seconds: state?.preferences.idleSeconds ?? 15 })}</p>
             </>}
