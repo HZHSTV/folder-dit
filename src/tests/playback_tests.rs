@@ -820,11 +820,21 @@ fn still_preview_reuses_chunk_and_cleans_decoder() {
     let Some(fixture) = Fixture::new() else {
         return;
     };
+    // This checks cache reuse, not equality between native and software decoders.
+    // Hardware contention can select a different decoder for the second read,
+    // and their RGBA conversion need not be bit-identical for the same frame.
+    let cache = ProxyCache::with_video_preferences(
+        fixture.directory.join("cache"),
+        folder::preferences::VideoPreferences {
+            decode: AccelerationMode::Software,
+            ..fixture.cache.video_preferences()
+        },
+    );
     let control = PlaybackControl::default();
-    let first =
-        extract_video_frame(&fixture.source, 5.14, &control, &fixture.cache, TEST_SIZE).unwrap();
-    let second =
-        extract_video_frame(&fixture.source, 5.14, &control, &fixture.cache, TEST_SIZE).unwrap();
+    let first = extract_video_frame(&fixture.source, 5.14, &control, &cache, TEST_SIZE).unwrap();
+    assert_eq!(cache.revision(), 1, "the first read publishes one chunk");
+    let second = extract_video_frame(&fixture.source, 5.14, &control, &cache, TEST_SIZE).unwrap();
+    assert_eq!(cache.revision(), 1, "the second read reuses that chunk");
     assert_eq!(first.0.size, [160, 90]);
     assert_eq!(first.0.rgba, second.0.rgba);
     assert!((first.1.unwrap() - 124.0 / PROXY_FPS).abs() < 1e-8);
