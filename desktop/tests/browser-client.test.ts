@@ -544,6 +544,54 @@ test('Space queued immediately after a tape seek uses that seek response, never 
   assert.equal(published, 2, 'the old seek response must not replace the newer displayed state');
 });
 
+test('a tape seek keeps its exact Space predecessor without rolling back an equal-command-revision newer snapshot', async (t) => {
+  const tape = 'a'.repeat(64);
+  const next = (selected: number) => ({ ...state(1), selected, sourceTape: { revision: tape } });
+  const seekGate = gate();
+  let currentSelected = 0;
+  let commandRevision = 1;
+  let stateRevision = 10;
+  const commands: GuardedCommand[] = [];
+  const client = createBrowserClient({ token: 'host-token', pollInterval: 1, fetch: async (url, init) => {
+    if (String(url).startsWith('/api/poll')) return response({
+      revision: stateRevision,
+      stateRevision,
+      state: next(currentSelected),
+      session: sharedSession(commandRevision),
+      images: [],
+      error: null,
+    });
+    commands.push(JSON.parse(String(init?.body)));
+    if (commands.length === 1) {
+      await seekGate.pending;
+      return response({ ok: true, stateRevision: 20, state: next(1), session: sharedSession(2) });
+    }
+    return response({ ok: true });
+  } });
+  t.after(() => client.dispose());
+  const published: (number | null)[] = [];
+  client.onState((value) => { published.push(value.selected); });
+  await until(() => published.at(-1) === 0);
+  const seeking = client.command({ type: 'source_tape_seek', seconds: 4, revision: tape });
+  const toggle = client.command({ type: 'toggle_playback' });
+  await until(() => commands.length === 1);
+  // The seek was acknowledged at selection 1, but an autonomous tape transition
+  // has already published selection 2 without another command revision.
+  currentSelected = 2;
+  commandRevision = 2;
+  stateRevision = 30;
+  await until(() => published.at(-1) === 2);
+  seekGate.release();
+  await Promise.all([seeking, toggle]);
+  assert.deepEqual(commands.map(({ command, projectGeneration, expectedSelection, commandRevision }) =>
+    [command.type, projectGeneration, expectedSelection, commandRevision]), [
+    ['source_tape_seek', 1, 0, 1],
+    ['toggle_playback', 1, 1, 2],
+  ]);
+  assert.equal(published.includes(1), false, 'a stale seek reply must never publish over the newer autonomous snapshot');
+  assert.equal(published.at(-1), 2);
+});
+
 test('a failed tape seek cancels its immediately queued playback toggle', async (t) => {
   const tape = 'e'.repeat(64);
   let release: (() => void) | undefined;
