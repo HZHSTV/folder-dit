@@ -1,9 +1,5 @@
 export const workspaceEnglish: Record<string, string> = {
   "预览": "Preview",
-  "素材管理": "Media browser",
-  "素材串": "Filmstrip",
-  "分类操作区": "Classification",
-  "素材信息": "Media information",
   "预览与素材管理": "preview and media browser",
   "分类与素材信息": "classification and media information",
   "调整{first}与{second}的大小": "Resize {first} and {second}",

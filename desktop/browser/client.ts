@@ -11,6 +11,11 @@ interface CommandResponse {
   state?: AppState;
   session?: BrowserSession;
 }
+interface PendingRepeat {
+  type: 'step' | 'navigate';
+  projectGeneration: number;
+  result: Promise<CommandResponse>;
+}
 interface PendingTapeSeek {
   projectGeneration: number;
   revision: string;
@@ -109,6 +114,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
   async function action(name: string, useProject = false): Promise<void> {
     if (session?.role === 'guest') throw new Error('此操作只能由主机执行');
     pendingTapeSeek = null;
+    pendingRepeat = null;
     const projectGeneration = state?.projectGeneration ?? 0;
     const expectedSelection = state?.selected ?? null;
     const commandRevision = session?.commandRevision ?? 0;
@@ -120,6 +126,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
   // Serialize commands so quick selection/mark/seek actions preserve user order.
   let queue: Promise<void> = Promise.resolve();
   let pendingTapeSeek: PendingTapeSeek | null = null;
+  let pendingRepeat: PendingRepeat | null = null;
   const api: DesktopAPI & { dispose(): void } = {
     command(command: Command) {
       if (command.type === 'playback_mode') {
@@ -135,6 +142,11 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
       const projectGeneration = state?.projectGeneration ?? 0;
       const expectedSelection = state?.selected ?? null;
       const commandRevision = session?.commandRevision ?? 0;
+      const repeatType = command.type === 'step' || command.type === 'navigate' ? command.type : null;
+      const repeatPredecessor = repeatType && pendingRepeat?.type === repeatType
+        && pendingRepeat.projectGeneration === projectGeneration ? pendingRepeat : null;
+      // Thumbnail/viewport traffic is transparent; other commands end repeats.
+      if (command.type !== 'thumbnails' && command.type !== 'preview_width') pendingRepeat = null;
       // Home/End followed immediately by Space may be queued before the seek's
       // new selection arrives. Only that playback toggle may use the exact
       // successful predecessor response. Metadata edits retain their original
@@ -157,6 +169,15 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
           selection = previous.state.selected;
           revision = previous.session.commandRevision;
         }
+        if (repeatPredecessor) {
+          // Use only this local predecessor, never a newer collaborator poll.
+          const previous = await repeatPredecessor.result;
+          if (!previous.state || !previous.session || previous.state.projectGeneration !== projectGeneration) {
+            throw new Error('项目或素材列表已更新，请等待界面刷新后重试');
+          }
+          selection = previous.state.selected;
+          revision = previous.session.commandRevision;
+        }
         const result = await request<CommandResponse>('/api/command', { command, projectGeneration, expectedSelection: selection, commandRevision: revision });
         const current = !result.session || !session || result.session.commandRevision >= session.commandRevision;
         if (current) acceptSession(result.session);
@@ -164,6 +185,12 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
         return result;
       };
       const response = queue.then(run);
+      if (repeatType) {
+        const pending = { type: repeatType, projectGeneration, result: response };
+        pendingRepeat = pending;
+        const clear = () => { if (pendingRepeat === pending) pendingRepeat = null; };
+        void response.then(clear, clear);
+      }
       if (command.type === 'source_tape_seek') {
         const pending = { projectGeneration, revision: command.revision, result: response };
         pendingTapeSeek = pending;
@@ -181,6 +208,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     },
     async setSharing(enabled, address) {
       pendingTapeSeek = null;
+      pendingRepeat = null;
       if (session?.role === 'guest') throw new Error('共享只能由主机控制');
       await queue;
       const next = await request<BrowserSession>('/api/sharing', { enabled, address });
