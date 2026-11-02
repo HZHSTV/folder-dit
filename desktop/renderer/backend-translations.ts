@@ -294,7 +294,6 @@ function translateCopyError(message: string): string | null {
   return status ? `FastCopy failed (${status[1]})` : null;
 }
 
-const fastCopyCleanupPattern = /^(?:(.*?)；)?无法确认 FastCopy 进程已退出：(.*)$/s;
 const knownFastCopyCleanupPattern = new RegExp(
   `^(?:(${Object.keys(copyErrors).map(escapeRegExp).join("|")}|FastCopy 复制失败（[^（）\\r\\n]+）)；)?无法确认 FastCopy 进程已退出：(.*)$`, "s",
 );
@@ -332,16 +331,12 @@ function translateOrganizationIssue(message: string, nested: NestedTranslation):
   for (let separator = message.indexOf("："); separator >= 0; separator = message.indexOf("：", separator + 1)) {
     const failure = message.slice(separator + 1);
     const direct = translateCopyError(failure);
-    const cleanup = fastCopyCleanupPattern.exec(failure);
-    if (direct !== null || (cleanup && (!cleanup[1] || translateCopyError(cleanup[1]) !== null))) {
-      return `${message.slice(0, separator)}: ${direct ?? translateFastCopyCleanup(cleanup!)}`;
-    }
+    if (direct !== null) return `${message.slice(0, separator)}: ${direct}`;
   }
-  // Within the report the operation may be an opaque OS error, preceded by the
-  // source path. Keep that entire prefix literal instead of guessing its split.
-  const cleanup = fastCopyCleanupPattern.exec(message);
-  if (cleanup) return translateFastCopyCleanup(cleanup);
-  return nested(message);
+  // Cleanup envelopes have free-form tails and cannot establish a source-path
+  // boundary here. Do not run the standalone cleanup parser on a possible
+  // filename; retain the existing validation-message translations otherwise.
+  return knownFastCopyCleanupPattern.test(message) ? message : nested(message);
 }
 
 export const backendPatterns: readonly BackendPattern[] = [
