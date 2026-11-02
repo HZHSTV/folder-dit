@@ -384,6 +384,24 @@ pub(crate) struct ProxyDecoderInput {
     pub(crate) cache: Arc<ProxyCache>,
 }
 
+struct FramePacing {
+    deadline: Instant,
+    interval: Duration,
+}
+
+impl FramePacing {
+    fn new(speed: PlaybackSpeed, deadline: Instant) -> Self {
+        Self {
+            deadline,
+            interval: Duration::from_secs_f64(1.0 / (PROXY_FPS * speed.multiplier())),
+        }
+    }
+
+    fn advance(&mut self) {
+        self.deadline += self.interval;
+    }
+}
+
 pub(crate) fn run_proxy_decoder(
     input: ProxyDecoderInput,
     control: Arc<PlaybackControl>,
@@ -401,10 +419,8 @@ pub(crate) fn run_proxy_decoder(
     let mut prefetch: Option<thread::JoinHandle<Result<Option<ProxyChunk>, String>>> = None;
     let result = (|| -> Result<bool, String> {
         let (mut index, mut skip) = seek_frame(offset_seconds)?;
-        let frame_interval =
-            Duration::from_secs_f64(1.0 / (PROXY_FPS * playback_speed.multiplier()));
+        let mut pacing = FramePacing::new(playback_speed, Instant::now());
         let mut audio_enabled = has_audio;
-        let mut deadline = Instant::now();
         loop {
             if !control.wait_until_playing() {
                 return Ok(false);
@@ -457,9 +473,11 @@ pub(crate) fn run_proxy_decoder(
                 if frame_index < skip {
                     continue;
                 }
-                if !control
-                    .wait_for_frame_with_poll(&mut deadline, frame_interval, || decoder.poll())?
-                {
+                if !control.wait_for_frame_with_poll(
+                    &mut pacing.deadline,
+                    pacing.interval,
+                    || decoder.poll(),
+                )? {
                     return Ok(false);
                 }
                 let seconds = chunk.start_seconds + frame_index as f64 / PROXY_FPS;
@@ -480,7 +498,7 @@ pub(crate) fn run_proxy_decoder(
                     Err(mpsc::TrySendError::Full(_)) => {}
                     Err(mpsc::TrySendError::Disconnected(_)) => return Ok(false),
                 }
-                deadline += frame_interval;
+                pacing.advance();
             }
             decoder.finish()?;
             drop(decoder);
@@ -514,6 +532,35 @@ mod supervision_tests {
     use super::*;
 
     #[test]
+    fn playback_speed_scales_frame_deadlines_without_a_wall_clock_limit() {
+        let origin = Instant::now();
+        // One second of source frames must occupy these wall-clock durations.
+        // Checking the production schedule catches ignored/reversed fast rates
+        // without requiring the OS or a decoder to finish within a time limit.
+        for (rate, expected_micros) in [
+            (0.25, 4_000_000),
+            (0.5, 2_000_000),
+            (0.75, 1_333_333),
+            (1.0, 1_000_000),
+            (1.25, 800_000),
+            (1.5, 666_667),
+            (2.0, 500_000),
+            (4.0, 250_000),
+        ] {
+            let mut pacing = FramePacing::new(PlaybackSpeed::try_from(rate).unwrap(), origin);
+            for _ in 0..24 {
+                pacing.advance();
+            }
+            let expected = Duration::from_micros(expected_micros);
+            let actual = pacing.deadline.duration_since(origin);
+            assert!(
+                actual.abs_diff(expected) < Duration::from_micros(1),
+                "{rate}× scheduled one source second as {actual:?}, expected {expected:?}"
+            );
+        }
+    }
+
+    #[test]
     fn resumed_frame_rebases_after_a_delayed_paused_poll() {
         let control = PlaybackControl::default();
         control.pause();
@@ -542,6 +589,65 @@ mod supervision_tests {
         assert!(
             deadline >= resumed_at.unwrap(),
             "resume retained a stale frame deadline"
+        );
+    }
+
+    #[test]
+    fn single_resume_rebases_audio_once_and_the_next_frame_waits() {
+        use std::cell::Cell;
+
+        let control = PlaybackControl::default();
+        control.pause();
+        let interval = Duration::from_secs_f64(1.0 / PROXY_FPS);
+        let mut deadline = Instant::now() - Duration::from_secs(1);
+        let polls = Cell::new(0);
+        let rebases = Cell::new(0);
+        assert!(
+            control
+                .wait_for_frame_with_rebase(
+                    &mut deadline,
+                    interval,
+                    || {
+                        polls.set(polls.get() + 1);
+                        if polls.get() == 2 {
+                            control.resume();
+                        }
+                        Ok(())
+                    },
+                    || rebases.set(rebases.get() + 1),
+                )
+                .unwrap()
+        );
+        assert_eq!(polls.get(), 2);
+        assert_eq!(rebases.get(), 1);
+
+        // A new frame wait must not retain the preceding call's resume flag.
+        // A distant deadline lets the poll stop it deterministically without
+        // imposing a wall-clock upper bound on a loaded test machine.
+        deadline += Duration::from_secs(60);
+        let next_polls = Cell::new(0);
+        assert!(
+            !control
+                .wait_for_frame_with_rebase(
+                    &mut deadline,
+                    interval,
+                    || {
+                        next_polls.set(next_polls.get() + 1);
+                        if next_polls.get() == 2 {
+                            control.stop();
+                        }
+                        Ok(())
+                    },
+                    || rebases.set(rebases.get() + 1),
+                )
+                .unwrap(),
+            "a resumed frame incorrectly made the next frame publish early"
+        );
+        assert_eq!(next_polls.get(), 2);
+        assert_eq!(
+            rebases.get(),
+            1,
+            "one resume restarted audio more than once"
         );
     }
 

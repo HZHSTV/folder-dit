@@ -8,6 +8,28 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
+use std::time::{Duration, Instant};
+
+const ADDRESS_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+pub(super) struct LocalAddresses {
+    refreshed_at: Option<Instant>,
+    addresses: Vec<String>,
+}
+
+impl LocalAddresses {
+    fn get(&mut self, now: Instant, discover: impl FnOnce() -> Vec<String>) -> Vec<String> {
+        if self
+            .refreshed_at
+            .is_none_or(|last| now.saturating_duration_since(last) >= ADDRESS_REFRESH_INTERVAL)
+        {
+            self.addresses = discover();
+            self.refreshed_at = Some(now);
+        }
+        self.addresses.clone()
+    }
+}
 
 pub(super) struct Sharing {
     pub(super) origin: String,
@@ -86,6 +108,19 @@ pub(super) fn permitted_peer(address: std::net::IpAddr) -> bool {
 }
 
 pub(super) fn session(bridge: &Bridge, guest: bool) -> Value {
+    // Routine polling must not enumerate interfaces at preview frame rate.
+    // Cache even an empty result, but refresh soon after network changes. These
+    // are suggestions only: Sharing::start still validates and binds the chosen
+    // private address afresh, regardless of the cached list.
+    let addresses = if guest {
+        Vec::new()
+    } else {
+        bridge
+            .local_addresses
+            .lock()
+            .unwrap()
+            .get(Instant::now(), local_addresses)
+    };
     let sharing = bridge.sharing.lock().unwrap();
     let active = sharing
         .as_ref()
@@ -93,7 +128,7 @@ pub(super) fn session(bridge: &Bridge, guest: bool) -> Value {
     json!({
         "role": if guest { "guest" } else { "host" },
         "sharing": active.is_some(),
-        "addresses": if guest { Vec::<String>::new() } else { local_addresses() },
+        "addresses": addresses,
         "inviteUrl": if guest { None } else { active.map(Sharing::invite_url) },
         "commandRevision": bridge.command_revision.load(Ordering::Acquire),
     })
@@ -141,6 +176,53 @@ pub(super) fn local_addresses() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_polls_reuse_addresses_until_the_refresh_interval() {
+        let mut cache = LocalAddresses::default();
+        let now = Instant::now();
+        let mut calls = 0;
+        for poll in 0..125 {
+            let addresses = cache.get(now + Duration::from_millis(poll * 40), || {
+                calls += 1;
+                vec!["192.168.1.2".into()]
+            });
+            assert_eq!(addresses, ["192.168.1.2"]);
+        }
+        assert_eq!(calls, 1, "40 ms polls must share one interface lookup");
+        let addresses = cache.get(now + ADDRESS_REFRESH_INTERVAL, || {
+            calls += 1;
+            vec!["10.0.0.3".into()]
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(addresses, ["10.0.0.3"], "network changes become visible");
+        assert_eq!(
+            cache.get(now + ADDRESS_REFRESH_INTERVAL, || panic!("cache hit")),
+            ["10.0.0.3"]
+        );
+    }
+
+    #[test]
+    fn empty_addresses_are_cached_and_removed_interfaces_expire() {
+        let mut cache = LocalAddresses::default();
+        let now = Instant::now();
+        assert!(cache.get(now, Vec::new).is_empty());
+        assert!(
+            cache
+                .get(now + Duration::from_secs(1), || panic!("empty cache hit"))
+                .is_empty()
+        );
+        assert_eq!(
+            cache.get(now + ADDRESS_REFRESH_INTERVAL, || vec!["10.0.0.4".into()]),
+            ["10.0.0.4"]
+        );
+        assert!(
+            cache
+                .get(now + ADDRESS_REFRESH_INTERVAL * 2, Vec::new)
+                .is_empty()
+        );
+    }
+
     #[test]
     fn only_private_interfaces_and_private_peers_are_allowed() {
         for value in ["10.1.2.3", "172.16.0.1", "192.168.1.10", "169.254.10.2"] {
