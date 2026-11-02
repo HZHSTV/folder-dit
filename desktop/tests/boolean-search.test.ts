@@ -48,6 +48,28 @@ test("plain phrases keep substring semantics and quoted operators or parentheses
   assert.equal(parse("and or not").query, "and or not");
 });
 
+test("quoted colons and qualifier-like terms remain literal in Boolean expressions", () => {
+  for (const [query, literal, qualifier] of [
+    ['"camera: interview" OR type:video', 'camera: interview', 'type:video'],
+    ['"type:video" OR tag:x', 'type:video', 'tag:x'],
+    ['"tag:x" OR type:image', 'tag:x', 'type:image'],
+    ['camera "type:video" archive OR audio:yes', 'camera type:video archive', 'audio:yes'],
+  ]) {
+    const filters = parse(query);
+    assert.deepEqual(filters.expression, {
+      op: "or", children: [{ op: "filter", filters: { ...emptyMediaFilters(), query: literal } }, leaf(qualifier)],
+    });
+    assert.deepEqual(parse(formatMediaSearch(filters)), filters);
+  }
+  const filters = parse('NOT ("type:video" AND tag:x)');
+  assert.deepEqual(filters.expression, {
+    op: "not", expr: { op: "and", children: [
+      { op: "filter", filters: { ...emptyMediaFilters(), query: "type:video" } }, leaf("tag:x"),
+    ] },
+  });
+  assert.deepEqual(parse(formatMediaSearch(filters)), filters);
+});
+
 test("formatting preserves grouping and all typed filter values in mixed expressions", () => {
   for (const query of [
     'type:video AND (tag:"采访" OR fps:>=50)',

@@ -185,6 +185,7 @@ export const backendEnglish: Record<string, string> = {
   "Rust 后端已退出，请关闭应用后重新启动": "The Rust backend exited; close and restart the application",
   "Rust 操作失败": "The Rust operation failed",
   "状态同步超时，请等待界面刷新后重试": "State synchronization timed out; wait for the interface to refresh, then try again",
+  "状态同步超时，请关闭应用后重新启动": "State synchronization timed out; close and restart the application",
   "操作过于频繁，请稍后重试": "Too many operations; try again shortly",
   "Rust IPC 已关闭": "The Rust backend connection has closed",
   "Rust 操作超时，请检查应用状态后再试": "The Rust operation timed out; check the application state before retrying",

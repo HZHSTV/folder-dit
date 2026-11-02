@@ -199,7 +199,36 @@ fn delayed_job_assignment_cannot_admit_an_unowned_copy_descendant() {
         0
     );
     assert_ne!(member, 0, "copy descendant escaped the cancellation Job");
+    let members = seal_and_capture_job_processes(&process.job).unwrap();
+    assert!(
+        members.len() >= 2,
+        "retain both parent and descendant handles"
+    );
+    // Setting the shutdown limit below the existing member count must retain
+    // those members while refusing any later admission into the same Job.
+    let mut late = CopyProcess {
+        child: spawn_suspended(
+            &mut fixture_command(&source, &staging, "cancel_tree", true).unwrap(),
+        )
+        .unwrap(),
+        job: new_job().unwrap(),
+    };
+    let admitted = unsafe {
+        AssignProcessToJobObject(process.job.as_raw_handle(), late.child.as_raw_handle())
+    };
+    late.terminate_and_reap(Duration::from_secs(2)).unwrap();
+    // Rejected admission can retain its accounting slot until the last process
+    // handle closes, even after the process itself has terminated.
+    drop(late);
+    assert_eq!(admitted, 0, "shutdown Job admitted another process");
     process.terminate_and_reap(Duration::from_secs(2)).unwrap();
+    for member in members {
+        assert_eq!(
+            unsafe { WaitForSingleObject(member.as_raw_handle(), 0) },
+            WAIT_OBJECT_0,
+            "cleanup returned before a retained Job member terminated"
+        );
+    }
     assert_eq!(
         unsafe { WaitForSingleObject(descendant.as_raw_handle(), 0) },
         WAIT_OBJECT_0

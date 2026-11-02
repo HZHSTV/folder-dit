@@ -208,6 +208,10 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
             _ => return Err("未知的本地操作".into()),
         };
         if let Some(path) = path {
+            // The dialog guard already excludes collaborator edits. Serialize
+            // final dispatch with snapshots so its acknowledgement/revision and
+            // synchronized state are published together, just like HTTP edits.
+            let _serial = bridge.command_gate.lock().unwrap();
             // A save result must never be redirected to a different project.
             let current = bridge
                 .state()

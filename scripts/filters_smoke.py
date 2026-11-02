@@ -97,9 +97,43 @@ def create_video(path: Path, *, size: str, rate: int, seconds: int, audio: bool)
     subprocess.run([*args, str(path)], check=True, capture_output=True, timeout=30)
 
 
+def check_expression_ingress(binary: Path, root: Path) -> None:
+    """Malformed expressions must not terminate the actual JSONL command loop."""
+    environment = os.environ.copy()
+    for key, name in [("FOLDER_PROJECT_REGISTRY", "ingress-registry.tsv"),
+                      ("FOLDER_APPEARANCE_CONFIG", "ingress-appearance.json"),
+                      ("FOLDER_MEDIA_TOOLS_CONFIG", "ingress-tools.json")]:
+        environment[key] = str(root / name)
+    requests = []
+    for index, depth in enumerate([8, 32, 120, 2000]):
+        # Build raw text rather than asking Python's recursive JSON encoder to
+        # serialize the malicious depth. The last proposal is only ~40 KiB.
+        expression = '{"op":"not","expr":' * depth + '{"op":"filter","filters":{}}' + '}' * depth
+        requests.append('{"id":' + str(index * 2 + 1) + ',"command":{"type":"filters",'
+                        '"query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":'
+                        + expression + '}}')
+        requests.append(json.dumps({"id": index * 2 + 2, "command": {"type": "snapshot"}}))
+    process = subprocess.run([str(binary), "ipc"], input="\n".join(requests) + "\n",
+                             text=True, capture_output=True, env=environment, timeout=20)
+    require(process.returncode == 0, f"Expression ingress terminated the IPC process: {process.stderr}")
+    replies = [json.loads(line) for line in process.stdout.splitlines()]
+    for request_id in [1, 3, 5]:
+        result = next((reply for reply in replies if reply.get("id") == request_id), {})
+        require(result.get("ok") is False and "64" in result.get("error", "")
+                and "8" in result.get("error", ""), "Over-depth AST bypassed semantic validation")
+    require(any(reply.get("id") == 0 and reply.get("ok") is False
+                and "recursion limit exceeded" in reply.get("error", "") for reply in replies),
+            "Deep JSON reached typed deserialization instead of failing bounded preparse")
+    for request_id in [2, 4, 6, 8]:
+        require(any(reply.get("id") == request_id and reply.get("ok") is True for reply in replies),
+                f"IPC loop stopped responding after rejected expression (snapshot {request_id})")
+    print("PASS expression depth rejection and continued JSONL command-loop liveness", flush=True)
+
+
 def run(binary: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="folder-filters-smoke-") as directory:
         root = Path(directory)
+        check_expression_ingress(binary, root)
         project = root / "media"
         project.mkdir()
         create_video(project / "alpha-one.mp4", size="640x360", rate=24, seconds=1, audio=True)
