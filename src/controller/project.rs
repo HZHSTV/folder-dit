@@ -83,6 +83,10 @@ impl Controller {
         if self.organization_guard().is_err() {
             return;
         }
+        if let Err(error) = self.reset_filters_for_project(&path) {
+            self.model.message = error;
+            return;
+        }
         self.model.organization_report = None;
         self.model.show_organize_plan = false;
         self.model.organize_plan.clear();

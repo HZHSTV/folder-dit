@@ -57,6 +57,7 @@ fn media(
         probe_error: None,
         metadata: duration.map(|duration| folder::MediaMetadata {
             duration_seconds: Some(duration),
+            frame_rate: None,
             width: Some(4),
             height: Some(4),
             video_codec: Some("h264".into()),

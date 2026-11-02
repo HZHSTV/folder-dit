@@ -4,8 +4,37 @@
 export type TagTree = 'category' | 'shot';
 export type AppearanceMode = 'auto' | 'light' | 'dark';
 export type Language = 'auto' | 'zh-CN' | 'en';
-export type PlaybackMode = 'clip' | 'source_tape';
 export type AccelerationMode = 'software' | 'hardware';
+export type PlaybackMode = 'clip' | 'source_tape';
+export type FilterExpression =
+  | { op: 'filter'; filters: FilterCriteria }
+  | { op: 'not'; expr: FilterExpression }
+  | { op: 'and' | 'or'; children: FilterExpression[] };
+export interface AdvancedFilters {
+  mediaType: 'all' | 'video' | 'image';
+  durationMin: number | null;
+  durationMax: number | null;
+  durationMinExclusive: boolean;
+  durationMaxExclusive: boolean;
+  resolution: 'all' | 'sd' | 'hd' | 'full_hd' | 'uhd';
+  frameRateMin: number | null;
+  frameRateMax: number | null;
+  frameRateMinExclusive: boolean;
+  frameRateMaxExclusive: boolean;
+  videoCodec: string;
+  audio: 'all' | 'with' | 'without';
+  classification: 'all' | 'marked' | 'unmarked';
+}
+export interface FilterCriteria {
+  query: string;
+  tagQuery: string;
+  dateFrom: string;
+  dateTo: string;
+  advanced: AdvancedFilters;
+}
+export interface MediaFilters extends FilterCriteria {
+  expression?: FilterExpression;
+}
 export interface SourceTapeSegment {
   index: number;
   start: number;
@@ -38,6 +67,7 @@ export interface MediaItem {
   bytes: number;
   width: number | null;
   height: number | null;
+  frameRate: number | null;
   videoCodec: string | null;
   audioCodec: string | null;
   hasAudio: boolean | null;
@@ -75,7 +105,8 @@ export interface AppState {
   proxyLocationNeeded: boolean;
   proxyStatus: string | null;
   preferences: { autoplay: boolean; playbackSpeed: number; playbackMode: PlaybackMode; fileView: 'tree' | 'list'; copyVerifyHash: boolean; idleRender: boolean; hardwareDecode: boolean; hardwareDecodeAvailable: boolean; video: { decode: AccelerationMode; encode: AccelerationMode } };
-  filters: { query: string; tagQuery: string; dateFrom: string; dateTo: string };
+  filters: MediaFilters;
+  filterRevision: string;
   preview: {
     seconds: number;
     duration: number | null;
@@ -101,11 +132,10 @@ export type Command =
   | { type: 'copy_verification'; enabled: boolean }
   | { type: 'select'; index: number }
   | { type: 'navigate'; forward: boolean }
-  | { type: 'filters'; query: string; tagQuery: string; dateFrom: string; dateTo: string }
-  | { type: 'playback_mode'; mode: PlaybackMode }
-  | { type: 'source_tape_seek'; seconds: number; revision: string }
-  | { type: 'playback_speed'; speed: number }
+  | { type: 'filters'; query: string; tagQuery: string; expression?: FilterExpression; dateFrom: string; dateTo: string; advanced?: AdvancedFilters; expectedRevision?: string }
   | { type: 'autoplay'; enabled: boolean }
+  | { type: 'playback_speed'; speed: number }
+  | { type: 'playback_mode'; mode: PlaybackMode }
   | { type: 'file_view'; value: 'tree' | 'list' }
   | { type: 'idle_render'; enabled: boolean }
   | { type: 'hardware_decode'; enabled: boolean }
@@ -113,6 +143,7 @@ export type Command =
   | { type: 'preview_width'; width: number }
   | { type: 'toggle_playback' }
   | { type: 'seek'; seconds: number }
+  | { type: 'source_tape_seek'; seconds: number; revision: string }
   | { type: 'step'; forward: boolean }
   | { type: 'mark'; markIn: boolean }
   | { type: 'clear_mark'; markIn: boolean }

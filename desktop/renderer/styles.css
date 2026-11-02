@@ -324,6 +324,39 @@ kbd,
   max-height: 70%;
   overflow: auto;
 }
+.media-filter-controls { min-width: 0; }
+.media-search-row { display: flex; align-items: center; gap: 6px; }
+.media-search-field { position: relative; flex: 1; min-width: 0; }
+.media-search-field > .ant-select { width: 100%; }
+.media-search-field-chips input { opacity: 0; }
+.search-chips { position: absolute; inset: 3px 9px 3px 27px; display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; cursor: text; }
+.search-chips::-webkit-scrollbar { display: none; }
+.search-chip { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; max-width: 100%; min-width: 0; height: 23px; padding: 1px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-toolbar); color: var(--text); font: inherit; font-size: 11px; line-height: 18px; cursor: text; }
+.search-chip:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+.search-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.search-chip:disabled { opacity: .55; cursor: default; }
+.search-chip-label { color: var(--text-muted); flex-shrink: 0; }
+.search-chip-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-chip-operator, .search-chip-group { color: var(--accent); border-color: transparent; background: transparent; padding-inline: 3px; font-weight: 600; }
+.search-chip-group { color: var(--text-secondary); font-size: 14px; }
+.search-chip-implicit { color: var(--text-subtle); font-size: 10px; padding-inline: 2px; flex-shrink: 0; }
+.search-chip-draft { border-style: dashed; color: var(--text-muted); }
+.search-chip-draft-mark { font-size: 9px; color: var(--text-subtle); flex-shrink: 0; }
+.search-meta { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 5px; }
+.search-syntax { flex: 1; min-width: 120px; }
+.search-syntax > summary { color: var(--text-muted); font-size: 11px; list-style: none; padding: 2px 0; }
+.search-syntax > summary::-webkit-details-marker { display: none; }
+.search-syntax-help { color: var(--text-secondary); font-size: 11px; padding: 6px 0; }
+.search-syntax-help p { margin: 4px 0 8px; }
+.search-syntax-help > code { display: block; overflow-wrap: anywhere; font-size: 10px; padding: 4px 7px; background: var(--surface-toolbar); border: 1px solid var(--border); margin-bottom: 4px; }
+.search-syntax-help dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 12px; margin: 10px 0; }
+.search-syntax-help dt { font-family: ui-monospace, monospace; }
+.search-syntax-help dd { margin: 0; overflow-wrap: anywhere; }
+.filter-count { background: var(--surface-selected); color: var(--text-secondary); border-radius: 3px; padding: 1px 5px; font-size: 10px; }
+.filter-draft-label { font-size: 10px; color: var(--accent); padding-top: 2px; }
+.search-suggestion { display: flex; flex-direction: column; gap: 2px; }
+.search-suggestion small { color: var(--text-muted); font-size: 10px; white-space: normal; }
+.media-filter-controls > .ant-alert { margin-top: 8px; font-size: 11px; }
 .library-filters .ant-input-affix-wrapper,
 .library-filters > .ant-input {
   font-size: 12px;
@@ -568,6 +601,23 @@ kbd,
 .timeline-block {
   width: 100%;
 }
+.timeline-mode-switch { display: flex; gap: 2px; flex-shrink: 0; }
+.tape-heading { display: flex; align-items: center; gap: 8px; font-size: 11px; }
+.tape-heading > :nth-child(2) { margin-right: auto; }
+.source-tape-track.timeline { height: 46px; margin-top: 4px; }
+.tape-segments { position: absolute; inset: 6px 0 6px; overflow: hidden; }
+.tape-segment { position: absolute; height: 100%; background: var(--surface-hover); border: 1px solid var(--timeline-base); border-right: 2px solid var(--text-secondary); overflow: hidden; min-width: 1px; }
+.tape-segment:nth-child(even) { background: var(--surface-toolbar); }
+.tape-segment.active { background: var(--surface-selected); border-top-color: var(--focus); }
+.tape-segment > span { display: block; padding: 7px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); font-size: 10px; }
+.source-tape-track .playhead { height: 37px; }
+.source-tape-track .timeline-input { height: 46px; }
+.source-tape-track .buffer-track { top: 39px; }
+.source-tape-track .range-band { top: 29px; }
+.source-tape-track .range-bracket { height: 34px; }
+.tape-readouts { gap: 10px; }
+.tape-current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--text-secondary); }
+.tape-note { font-size: 10px; margin: 4px 0; }
 .timeline {
   background: var(--timeline-surface);
   position: relative;
@@ -692,6 +742,11 @@ kbd,
   padding: 5px 0;
   gap: 0;
 }
+.transport-row { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.transport-row .ant-btn { width: 32px; height: 32px; padding: 0; color: var(--text-secondary); font-size: 19px; }
+.transport-row .ant-btn:disabled { color: var(--text-subtle); opacity: 0.4; }
+.transport-row .transport-play { font-size: 23px; }
+.speed-readout.ant-btn { height: 22px; min-width: 48px; padding: 0 8px; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .range-controls {
   border-top: 1px solid var(--border);
   padding-top: 8px;
@@ -1123,6 +1178,8 @@ summary > .muted { margin-left: 12px; }
 .settings-form { display: flex; flex-direction: column; gap: 16px; padding-block: 12px; }
 .setting-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
 .setting-row .ant-select, .setting-row .ant-input { width: 220px; }
+.invite-link { overflow-wrap: anywhere; padding: 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-toolbar); }
+.invite-link .ant-typography { margin: 8px 0 0; font-family: ui-monospace, monospace; font-size: 12px; }
 
 
 .workspace-layout { width: 100%; height: 100%; min-width: 0; min-height: 0; }
@@ -1138,30 +1195,3 @@ summary > .muted { margin-left: 12px; }
 .workspace-compact .workspace-slot-classification, .workspace-compact .workspace-slot-information { max-height: 360px; }
 .workspace-empty { display: grid; place-content: center; gap: 12px; background: var(--surface); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-
-.invite-link { overflow-wrap: anywhere; padding: 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-toolbar); }
-.invite-link .ant-typography { margin: 8px 0 0; font-family: ui-monospace, monospace; font-size: 12px; }
-
-.transport-row { display: flex; align-items: center; justify-content: center; gap: 8px; }
-.transport-row .ant-btn { width: 32px; height: 32px; padding: 0; color: var(--text-secondary); font-size: 19px; }
-.transport-row .ant-btn:disabled { color: var(--text-subtle); opacity: 0.4; }
-.transport-row .transport-play { font-size: 23px; }
-.speed-readout.ant-btn { height: 22px; min-width: 48px; padding: 0 8px; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-
-.timeline-mode-switch { display: flex; gap: 2px; flex-shrink: 0; }
-.tape-heading { display: flex; align-items: center; gap: 8px; font-size: 11px; }
-.tape-heading > :nth-child(2) { margin-right: auto; }
-.source-tape-track.timeline { height: 46px; margin-top: 4px; }
-.tape-segments { position: absolute; inset: 6px 0 6px; overflow: hidden; }
-.tape-segment { position: absolute; height: 100%; background: var(--surface-hover); border: 1px solid var(--timeline-base); border-right: 2px solid var(--text-secondary); overflow: hidden; min-width: 1px; }
-.tape-segment:nth-child(even) { background: var(--surface-toolbar); }
-.tape-segment.active { background: var(--surface-selected); border-top-color: var(--focus); }
-.tape-segment > span { display: block; padding: 7px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); font-size: 10px; }
-.source-tape-track .playhead { height: 37px; }
-.source-tape-track .timeline-input { height: 46px; }
-.source-tape-track .buffer-track { top: 39px; }
-.source-tape-track .range-band { top: 29px; }
-.source-tape-track .range-bracket { height: 34px; }
-.tape-readouts { gap: 10px; }
-.tape-current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--text-secondary); }
-.tape-note { font-size: 10px; margin: 4px 0; }

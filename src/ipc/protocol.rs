@@ -1,4 +1,5 @@
 //! Validated JSONL wire messages. Keep synchronized with desktop/shared/protocol.ts.
+use crate::model::{AdvancedFilters, FilterExpression};
 use folder::appearance::{AppearanceMode, Language};
 use folder::preferences::{AccelerationMode, FileView, PlaybackMode};
 use folder::tagging::{TagRule, TagTree};
@@ -55,8 +56,20 @@ pub(super) enum Command {
     Filters {
         query: String,
         tag_query: String,
+        #[serde(default)]
+        expression: Option<Box<FilterExpression>>,
         date_from: String,
         date_to: String,
+        #[serde(default)]
+        advanced: AdvancedFilters,
+        #[serde(default)]
+        expected_revision: Option<String>,
+    },
+    Autoplay {
+        enabled: bool,
+    },
+    PlaybackSpeed {
+        speed: f64,
     },
     PlaybackMode {
         mode: PlaybackMode,
@@ -64,12 +77,6 @@ pub(super) enum Command {
     SourceTapeSeek {
         seconds: f64,
         revision: String,
-    },
-    PlaybackSpeed {
-        speed: f64,
-    },
-    Autoplay {
-        enabled: bool,
     },
     FileView {
         value: FileView,

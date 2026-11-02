@@ -169,6 +169,7 @@ fn video_app() -> FolderApp {
         modified: None,
         metadata: Some(folder::MediaMetadata {
             duration_seconds: Some(20.0),
+            frame_rate: None,
             width: Some(640),
             height: Some(360),
             video_codec: Some("h264".into()),

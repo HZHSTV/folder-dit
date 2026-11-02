@@ -6,7 +6,6 @@ export const backendEnglish: Record<string, string> = {
   "AND 和 OR 至少需要两个搜索条件": "AND and OR require at least two conditions",
   "使用搜索表达式时，普通筛选条件必须为空": "Expression searches must use empty top-level filter fields",
   "搜索表达式中的日期范围无效": "Invalid date range in search expression",
-  "后台准备延迟必须为 5 到 3600 秒的整数": "Background preparation delay must be a whole number from 5 to 3600 seconds.",
   "筛选条件已在其他窗口更新，请重新加载后再应用": "Filters changed in another window. Reload them before applying.",
   "时长筛选范围必须为非负数，且最小值不能大于最大值": "Duration values must be nonnegative, with minimum no greater than maximum",
   "帧率筛选范围必须为非负数，且最小值不能大于最大值": "Frame rate values must be nonnegative, with minimum no greater than maximum",

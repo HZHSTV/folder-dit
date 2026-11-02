@@ -1,6 +1,7 @@
 //! Application orchestration. No egui widgets, textures, or native file dialogs.
 mod actions;
 mod appearance;
+mod filters;
 mod media_tools;
 mod navigation;
 mod organization;

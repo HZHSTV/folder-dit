@@ -1,18 +1,18 @@
-import { useI18n, translateBackend } from "../i18n";
+import { useI18n } from "../i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button, Empty, Input, Segmented, Tooltip } from "antd";
+import { Empty, Segmented } from "antd";
 import {
   CaretDownOutlined,
   CaretRightOutlined,
   FileImageOutlined,
   FolderOutlined,
   PlayCircleOutlined,
-  SearchOutlined,
   SoundOutlined,
 } from "@ant-design/icons";
 import type { AppState, MediaItem } from "../../shared/protocol";
 import type { Send } from "../useBackend";
-import { badgeDuration, validDate } from "../format";
+import { badgeDuration } from "../format";
+import { MediaFilters } from "./MediaFilters";
 import { buildMediaTree, mediaTreeRows, visibleMediaItems } from "../mediaTree";
 
 interface RowProps {
@@ -32,7 +32,7 @@ export function MediaRow({
   select,
   requestThumbnail,
 }: RowProps) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const node = ref.current;
@@ -89,21 +89,15 @@ export function MediaRow({
 
 interface Props {
   state: AppState;
-  isHost: boolean;
   send: Send;
   thumbnails: Map<number, string | null>;
   requestThumbnail: (index: number) => void;
+  isHost: boolean;
 }
 
 export function Library({ state, send, thumbnails, requestThumbnail, isHost }: Props) {
-  const { t, locale } = useI18n();
-  const [filters, setFilters] = useState(state.filters);
+  const { t } = useI18n();
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const filterDirty = useRef(false);
-  const savedFilters = JSON.stringify(state.filters);
-  const [filterBase, setFilterBase] = useState(savedFilters);
-  const filterConflict = filterDirty.current && filterBase !== savedFilters
-    && JSON.stringify(filters) !== savedFilters;
   const visible = useMemo(
     () => visibleMediaItems(state.items, state.visibleIndices),
     [state.items, state.visibleIndices],
@@ -114,29 +108,7 @@ export function Library({ state, send, thumbnails, requestThumbnail, isHost }: P
     ?.pathComponents.slice(0, -1)
     .join("/");
 
-  useEffect(() => {
-    setFilters(state.filters);
-    setCollapsed(new Set());
-    setFilterBase(JSON.stringify(state.filters));
-    filterDirty.current = false;
-    // The backend owns filters; initialize each newly opened/scanned project.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.projectGeneration]);
-  useEffect(() => {
-    if (!filterDirty.current || JSON.stringify(filters) === savedFilters) {
-      filterDirty.current = false;
-      setFilters(state.filters);
-      setFilterBase(savedFilters);
-    }
-  }, [state.filters, savedFilters, filters]);
-  useEffect(() => {
-    if (!filterDirty.current || filterConflict) return;
-    const timer = setTimeout(() => {
-      filterDirty.current = false;
-      void send({ type: "filters", ...filters });
-    }, 180);
-    return () => clearTimeout(timer);
-  }, [filters, send, filterConflict]);
+  useEffect(() => { setCollapsed(new Set()); }, [state.projectGeneration]);
   useEffect(() => {
     if (!selectedParents) return;
     const parts = selectedParents.split("/");
@@ -148,11 +120,6 @@ export function Library({ state, send, thumbnails, requestThumbnail, isHost }: P
     });
   }, [selectedParents]);
 
-  function updateFilters(next: Partial<AppState["filters"]>) {
-    if (!filterDirty.current) setFilterBase(savedFilters);
-    filterDirty.current = true;
-    setFilters((previous) => ({ ...previous, ...next }));
-  }
   function row(item: MediaItem, depth: number) {
     return (
       <MediaRow
@@ -168,9 +135,6 @@ export function Library({ state, send, thumbnails, requestThumbnail, isHost }: P
       />
     );
   }
-  const invalidDates =
-    (filters.dateFrom && !validDate(filters.dateFrom)) ||
-    (filters.dateTo && !validDate(filters.dateTo));
   return (
     <aside className="library panel">
       <div className="panel-heading">
@@ -194,63 +158,7 @@ export function Library({ state, send, thumbnails, requestThumbnail, isHost }: P
             void send({ type: "file_view", value: value as "tree" | "list" });
           }}
         />
-        <Input
-          prefix={<SearchOutlined />}
-          placeholder={t("搜索文件名或显示名称")}
-          aria-label={t("搜索文件名或显示名称")}
-          allowClear
-          value={filters.query}
-          onChange={(event) => updateFilters({ query: event.target.value })}
-        />
-        <Input
-          placeholder={t("搜索已应用的分类或镜头标签")}
-          aria-label={t("搜索已应用的标签")}
-          allowClear
-          value={filters.tagQuery}
-          onChange={(event) => updateFilters({ tagQuery: event.target.value })}
-        />
-        <div className="date-filter">
-          <Input
-            placeholder={t("起始 YYYYMMDD")}
-            aria-label={t("起始日期")}
-            value={filters.dateFrom}
-            onChange={(event) =>
-              updateFilters({ dateFrom: event.target.value })
-            }
-          />
-          <span>—</span>
-          <Input
-            placeholder={t("结束 YYYYMMDD")}
-            aria-label={t("结束日期")}
-            value={filters.dateTo}
-            onChange={(event) => updateFilters({ dateTo: event.target.value })}
-          />
-          <Tooltip title={t("清除所有筛选")}>
-            <Button
-              type="text"
-              onClick={() =>
-                updateFilters({
-                  query: "",
-                  tagQuery: "",
-                  dateFrom: "",
-                  dateTo: "",
-                })
-              }
-            >{t("清除")}</Button>
-          </Tooltip>
-        </div>
-        {filterConflict && <p className="inline-error">{t("筛选条件已在其他窗口更新，请重新加载后再应用")}<Button type="link" size="small" onClick={() => {
-          filterDirty.current = false;
-          setFilters(state.filters);
-          setFilterBase(savedFilters);
-        }}>{t("重新加载筛选")}</Button></p>}
-        {invalidDates ? (
-          <p className="inline-error">{t("日期请使用有效的 YYYYMMDD 格式")}</p>
-        ) : filters.dateFrom &&
-          filters.dateTo &&
-          filters.dateFrom > filters.dateTo ? (
-          <p className="inline-error">{t("起始日期不能晚于结束日期")}</p>
-        ) : null}
+        <MediaFilters state={state} />
       </div>
       <div className="media-scroll" aria-label={t("项目素材")}>
         {visible.length ? (
@@ -302,7 +210,7 @@ export function Library({ state, send, thumbnails, requestThumbnail, isHost }: P
       </div>
       <div className="library-footer">
         <span>
-          <span className="marked-dot has-category" />{t("已分类")}</span>
+          <span className="marked-dot has-category" />{" "}{t("已分类")}</span>
         <span>{t("↑ ↓ 切换素材")}</span>
       </div>
     </aside>

@@ -152,6 +152,9 @@ export function Details({ state, item, send, mode, isHost }: Props) {
             <>
               <dt>{t("视频编码")}</dt>
               <dd>{item.videoCodec || t("未知")}</dd>
+              <dt>{t("帧率")}</dt>
+              <dd>{item.frameRate !== null && Number.isFinite(item.frameRate) && item.frameRate > 0
+                ? `${Number(item.frameRate.toFixed(3))} fps` : t("未知")}</dd>
             </>
           )}
           {(item.mediaType === "video" || item.mediaType === "audio") && (

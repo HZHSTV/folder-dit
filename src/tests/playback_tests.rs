@@ -845,6 +845,7 @@ fn eof_still_uses_actual_proxy_timestamp_for_marking_and_backward_step() {
         modified: None,
         metadata: Some(folder::MediaMetadata {
             duration_seconds: Some(8.96),
+            frame_rate: None,
             width: Some(160),
             height: Some(90),
             video_codec: Some("mpeg4".into()),

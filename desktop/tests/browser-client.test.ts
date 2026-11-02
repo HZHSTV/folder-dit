@@ -263,7 +263,6 @@ test('invalid Source Tape coordinates, missing revisions, and unknown modes fail
   assert.equal(writes, 0);
 });
 
-
 test('Space queued immediately after a tape seek uses that seek response, never a newer poll', async (t) => {
   const tape = 'd'.repeat(64);
   const next = (selected: number) => ({ ...state(1), selected, sourceTape: { revision: tape } });

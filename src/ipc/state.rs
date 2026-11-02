@@ -9,6 +9,10 @@ impl Session {
         let model = &self.controller.model;
         let visible = model.visible_media_indices();
         let source_tape = model.source_tape();
+        let mut filters = json!({ "advanced": model.advanced_filters, "query": model.query, "tagQuery": model.tag_query, "dateFrom": model.date_from_query, "dateTo": model.date_to_query });
+        if let Some(expression) = &model.filter_expression {
+            filters["expression"] = json!(expression);
+        }
         let items: Vec<Value> = model.items.iter().enumerate().map(|(index, item)| {
             let duration = item.metadata.as_ref().and_then(|metadata| metadata.duration_seconds).filter(|seconds| seconds.is_finite() && *seconds >= 0.0 && *seconds < u64::MAX as f64);
             let duration_state = if duration.is_some() { "ready" } else if self.controller.pending_probes.contains(&item.absolute_path) { "loading" } else { "unavailable" };
@@ -27,6 +31,7 @@ impl Session {
                 "width": item.metadata.as_ref().and_then(|metadata| metadata.width),
                 "height": item.metadata.as_ref().and_then(|metadata| metadata.height),
                 "videoCodec": item.metadata.as_ref().and_then(|metadata| metadata.video_codec.as_deref()),
+                "frameRate": item.metadata.as_ref().and_then(|metadata| metadata.frame_rate).filter(|value| value.is_finite() && *value > 0.0),
                 "audioCodec": item.metadata.as_ref().and_then(|metadata| metadata.audio_codec.as_deref()),
                 "hasAudio": item.metadata.as_ref().map(|metadata| metadata.has_audio),
                 "status": item.status.label(),
@@ -91,7 +96,8 @@ impl Session {
             "mediaTools": { "checking": model.media_tools_checking, "error": model.media_tools_error, "platform": std::env::consts::OS },
             "sourceTape": source_tape,
             "preferences": { "autoplay": model.preferences.autoplay, "playbackSpeed": model.preferences.playback_speed, "playbackMode": model.preferences.playback_mode, "fileView": model.preferences.file_view, "copyVerifyHash": model.preferences.copy_verify_hash, "idleRender": model.preferences.proxy.idle_render, "hardwareDecode": model.preferences.video.decode == folder::preferences::AccelerationMode::Hardware, "hardwareDecodeAvailable": cfg!(any(target_os = "macos", target_os = "windows")), "video": model.preferences.video },
-            "filters": { "query": model.query, "tagQuery": model.tag_query, "dateFrom": model.date_from_query, "dateTo": model.date_to_query },
+            "filterRevision": model.filter_revision(),
+            "filters": filters,
             "preview": {
                 "seconds": model.preview_seconds,
                 "duration": model.selected_video_duration(),

@@ -345,7 +345,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             </label>
             <Checkbox disabled={!configReady} checked={state?.preferences.autoplay ?? true} onChange={(event) => { void send({ type: "autoplay", enabled: event.target.checked }); }}>{t("自动播放视频")}</Checkbox>
             <Checkbox disabled={!configReady} checked={state?.preferences.idleRender ?? true} onChange={(event) => { void send({ type: "idle_render", enabled: event.target.checked }); }}>{t("闲时准备代理")}</Checkbox>
-            <p className="muted">{t("当前视频持续缓冲；其他视频在电脑闲置 60 秒后逐个准备")}</p>
+            <p className="muted">{t("当前视频持续缓冲；其他视频在电脑闲置 60 秒后逐个准备。播放与代理设置保存在当前项目，外观应用于本机所有项目。")}</p>
             </>}
           </div>
         </Modal>

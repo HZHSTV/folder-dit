@@ -44,6 +44,7 @@ impl Fixture {
             probe_error: None,
             metadata: Some(folder::MediaMetadata {
                 duration_seconds: Some(10.0),
+                frame_rate: None,
                 width: Some(4),
                 height: Some(4),
                 video_codec: Some("h264".into()),
@@ -682,6 +683,72 @@ fn ipc_appearance_protocol_rejects_unknown_modes() {
 }
 
 #[test]
+fn ipc_language_is_global_persisted_and_preserved_by_appearance_changes() {
+    use folder::appearance::{self, AppearanceMode, Language};
+    let fixture = Fixture::new();
+    let path = fixture.0.join("global/appearance.json");
+    let mut session = Session::default();
+    session.controller.load_appearance(Ok(path.clone()));
+    assert_eq!(session.snapshot()["appearance"]["language"], "auto");
+    session
+        .execute_scoped(
+            Command::Language {
+                language: Language::English,
+            },
+            Some(9999),
+            &Repaint::default(),
+        )
+        .unwrap();
+    execute(&mut session, json!({"type":"appearance","mode":"dark"})).unwrap();
+    assert_eq!(
+        session.snapshot()["appearance"],
+        json!({"mode":"dark","language":"en","error":null})
+    );
+    let saved = appearance::load_config(&path).unwrap();
+    assert_eq!(saved.mode, AppearanceMode::Dark);
+    assert_eq!(saved.language, Language::English);
+    for project in ["project-one", "project-two"] {
+        let root = fixture.0.join(project);
+        std::fs::create_dir_all(&root).unwrap();
+        session.controller.model.project_root = Some(root.clone());
+        session.controller.load_project_config();
+        assert_eq!(session.snapshot()["appearance"]["language"], "en");
+        assert!(!root.join("appearance.json").exists());
+    }
+    let mut reopened = Session::default();
+    reopened.controller.load_appearance(Ok(path.clone()));
+    assert_eq!(
+        reopened.snapshot()["appearance"],
+        json!({"mode":"dark","language":"en","error":null})
+    );
+    let invalid = r#"{"version":1,"mode":"dark","language":"invalid"}"#;
+    std::fs::write(&path, invalid).unwrap();
+    assert!(execute(&mut reopened, json!({"type":"language","language":"zh-CN"})).is_err());
+    assert_eq!(reopened.controller.model.language, Language::English);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+    assert!(reopened.controller.model.appearance_error.is_some());
+}
+
+#[test]
+fn ipc_language_rejects_unsupported_or_malformed_values() {
+    for language in [
+        json!("fr"),
+        json!("en-US"),
+        json!("zh"),
+        json!(""),
+        json!(null),
+        json!(1),
+    ] {
+        let request = json!({"id":1,"command":{"type":"language","language":language}});
+        assert!(parse_request(&serde_json::to_vec(&request).unwrap()).is_err());
+    }
+    for language in ["auto", "zh-CN", "en"] {
+        let request = json!({"id":1,"command":{"type":"language","language":language}});
+        assert!(parse_request(&serde_json::to_vec(&request).unwrap()).is_ok());
+    }
+}
+
+#[test]
 fn ipc_completed_rescan_invalidates_thumbnails_even_with_same_paths() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
@@ -823,113 +890,6 @@ fn ipc_stale_browser_generation_cannot_select_or_trash_current_media() {
 }
 
 #[test]
-fn ipc_modifier_shortcuts_save_and_apply_without_changing_capitalization() {
-    let fixture = Fixture::new();
-    let mut session = fixture.session();
-    for (index, shortcut) in [
-        "Ctrl+A",
-        "Alt+2",
-        "Shift+3",
-        "Cmd+4",
-        "Ctrl+Alt+Shift+Cmd+5",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let rule = json!({"id": 0, "tree": "category", "parent": null, "name": format!("Tag {index}"), "shortcut": format!(" {shortcut} "), "order": index, "ignoreShortMedia": null});
-        execute(&mut session, json!({"type": "save_rule", "rule": rule})).unwrap();
-        let saved = session.controller.model.tags.rules.last().unwrap();
-        assert_eq!(saved.shortcut.as_deref(), Some(*shortcut));
-        let id = saved.id;
-        execute(&mut session, json!({"type": "shortcut", "key": shortcut})).unwrap();
-        assert_eq!(
-            session.controller.model.tags.marks[std::path::Path::new("source.mp4")].category,
-            vec![id]
-        );
-        let persisted = folder::tagging::TagStore::load_sqlite_readonly(
-            session.controller.model.tag_path.as_ref().unwrap(),
-        )
-        .unwrap();
-        assert_eq!(persisted.shortcut_target(shortcut), Some(id));
-        assert_eq!(
-            persisted.marks[std::path::Path::new("source.mp4")].category,
-            vec![id]
-        );
-    }
-    let before = session.controller.model.tags.marks.clone();
-    for invalid in ["CTRL+A", "Ctrl+Ctrl+A", "Ctrl+", "Ctrl+Space", "a"] {
-        assert!(execute(&mut session, json!({"type": "shortcut", "key": invalid})).is_err());
-    }
-    assert_eq!(session.controller.model.tags.marks, before);
-}
-
-#[test]
-fn ipc_language_is_global_persisted_and_preserved_by_appearance_changes() {
-    use folder::appearance::{self, AppearanceMode, Language};
-    let fixture = Fixture::new();
-    let path = fixture.0.join("global/appearance.json");
-    let mut session = Session::default();
-    session.controller.load_appearance(Ok(path.clone()));
-    assert_eq!(session.snapshot()["appearance"]["language"], "auto");
-    session
-        .execute_scoped(
-            Command::Language {
-                language: Language::English,
-            },
-            Some(9999),
-            &Repaint::default(),
-        )
-        .unwrap();
-    execute(&mut session, json!({"type":"appearance","mode":"dark"})).unwrap();
-    assert_eq!(
-        session.snapshot()["appearance"],
-        json!({"mode":"dark","language":"en","error":null})
-    );
-    let saved = appearance::load_config(&path).unwrap();
-    assert_eq!(saved.mode, AppearanceMode::Dark);
-    assert_eq!(saved.language, Language::English);
-    for project in ["project-one", "project-two"] {
-        let root = fixture.0.join(project);
-        std::fs::create_dir_all(&root).unwrap();
-        session.controller.model.project_root = Some(root.clone());
-        session.controller.load_project_config();
-        assert_eq!(session.snapshot()["appearance"]["language"], "en");
-        assert!(!root.join("appearance.json").exists());
-    }
-    let mut reopened = Session::default();
-    reopened.controller.load_appearance(Ok(path.clone()));
-    assert_eq!(
-        reopened.snapshot()["appearance"],
-        json!({"mode":"dark","language":"en","error":null})
-    );
-    let invalid = r#"{"version":1,"mode":"dark","language":"invalid"}"#;
-    std::fs::write(&path, invalid).unwrap();
-    assert!(execute(&mut reopened, json!({"type":"language","language":"zh-CN"})).is_err());
-    assert_eq!(reopened.controller.model.language, Language::English);
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
-    assert!(reopened.controller.model.appearance_error.is_some());
-}
-
-#[test]
-fn ipc_language_rejects_unsupported_or_malformed_values() {
-    for language in [
-        json!("fr"),
-        json!("en-US"),
-        json!("zh"),
-        json!(""),
-        json!(null),
-        json!(1),
-    ] {
-        let request = json!({"id":1,"command":{"type":"language","language":language}});
-        assert!(parse_request(&serde_json::to_vec(&request).unwrap()).is_err());
-    }
-    for language in ["auto", "zh-CN", "en"] {
-        let request = json!({"id":1,"command":{"type":"language","language":language}});
-        assert!(parse_request(&serde_json::to_vec(&request).unwrap()).is_ok());
-    }
-}
-
-#[test]
 fn ipc_stale_selection_cannot_change_another_sources_metadata_or_range() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
@@ -1021,6 +981,47 @@ fn ipc_selection_guard_distinguishes_no_selection_from_no_guard() {
             .is_err()
         );
     }
+}
+
+#[test]
+fn ipc_modifier_shortcuts_save_and_apply_without_changing_capitalization() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for (index, shortcut) in [
+        "Ctrl+A",
+        "Alt+2",
+        "Shift+3",
+        "Cmd+4",
+        "Ctrl+Alt+Shift+Cmd+5",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let rule = json!({"id": 0, "tree": "category", "parent": null, "name": format!("Tag {index}"), "shortcut": format!(" {shortcut} "), "order": index, "ignoreShortMedia": null});
+        execute(&mut session, json!({"type": "save_rule", "rule": rule})).unwrap();
+        let saved = session.controller.model.tags.rules.last().unwrap();
+        assert_eq!(saved.shortcut.as_deref(), Some(*shortcut));
+        let id = saved.id;
+        execute(&mut session, json!({"type": "shortcut", "key": shortcut})).unwrap();
+        assert_eq!(
+            session.controller.model.tags.marks[std::path::Path::new("source.mp4")].category,
+            vec![id]
+        );
+        let persisted = folder::tagging::TagStore::load_sqlite_readonly(
+            session.controller.model.tag_path.as_ref().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(persisted.shortcut_target(shortcut), Some(id));
+        assert_eq!(
+            persisted.marks[std::path::Path::new("source.mp4")].category,
+            vec![id]
+        );
+    }
+    let before = session.controller.model.tags.marks.clone();
+    for invalid in ["CTRL+A", "Ctrl+Ctrl+A", "Ctrl+", "Ctrl+Space", "a"] {
+        assert!(execute(&mut session, json!({"type": "shortcut", "key": invalid})).is_err());
+    }
+    assert_eq!(session.controller.model.tags.marks, before);
 }
 
 #[test]
@@ -1135,4 +1136,158 @@ fn ipc_source_tape_can_start_without_selection_and_pause_after_filters_remove_ev
     execute(&mut session, json!({"type":"toggle_playback"})).unwrap();
     assert!(!session.controller.model.is_playing);
     assert!(execute(&mut session, json!({"type":"toggle_playback"})).is_err());
+}
+
+#[test]
+fn ipc_advanced_filters_defaults_and_atomic_validation_preserve_sources_and_selection() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let original = session.snapshot();
+    assert_eq!(
+        original["filters"]["advanced"],
+        json!({
+            "mediaType":"all", "durationMin":null, "durationMax":null,
+            "durationMinExclusive":false, "durationMaxExclusive":false,
+            "resolution":"all", "frameRateMin":null, "frameRateMax":null,
+            "frameRateMinExclusive":false, "frameRateMaxExclusive":false,
+            "videoCodec":"", "audio":"all", "classification":"all"
+        })
+    );
+    let revision = original["filterRevision"].as_str().unwrap();
+    assert_eq!(revision.len(), 64);
+    // Older clients can omit advanced filters and the optional revision guard.
+    execute(
+        &mut session,
+        json!({"type":"filters", "query":"source", "tagQuery":"", "dateFrom":"", "dateTo":""}),
+    )
+    .unwrap();
+    let baseline = session.snapshot();
+    for advanced in [
+        json!({"durationMin":-1}),
+        json!({"durationMin":11,"durationMax":10}),
+        json!({"frameRateMin":30,"frameRateMax":24}),
+        json!({"durationMinExclusive":true}),
+        json!({"durationMin":10,"durationMax":10,"durationMaxExclusive":true}),
+        json!({"frameRateMin":24,"frameRateMax":24,"frameRateMinExclusive":true}),
+        json!({"videoCodec":"x".repeat(129)}),
+    ] {
+        assert!(execute(&mut session, json!({"type":"filters", "query":"replaced", "tagQuery":"new", "dateFrom":"20260101", "dateTo":"20261231", "advanced":advanced})).is_err());
+        let after = session.snapshot();
+        assert_eq!(after["filters"], baseline["filters"]);
+        assert_eq!(after["filterRevision"], baseline["filterRevision"]);
+    }
+    assert!(execute(&mut session, json!({"type":"filters", "query":"stale", "tagQuery":"", "dateFrom":"", "dateTo":"", "expectedRevision":revision})).unwrap_err().contains("筛选条件已在其他窗口更新"));
+    execute(&mut session, json!({"type":"filters", "query":"", "tagQuery":"", "dateFrom":"", "dateTo":"", "advanced":{"durationMin":11}, "expectedRevision":baseline["filterRevision"]})).unwrap();
+    let filtered = session.snapshot();
+    assert!(filtered["visibleIndices"].as_array().unwrap().is_empty());
+    assert_eq!(filtered["sourceTape"]["duration"], 0.0);
+    assert_ne!(
+        filtered["sourceTape"]["revision"],
+        original["sourceTape"]["revision"]
+    );
+    assert_eq!(session.controller.model.selected, Some(0));
+    assert_eq!(
+        session.controller.model.items[0].relative_path,
+        PathBuf::from("source.mp4")
+    );
+    assert_eq!(
+        std::fs::read(fixture.0.join("source.mp4")).unwrap(),
+        b"unchanged fixture source"
+    );
+    assert!(!fixture.0.join(".dit-folder/project.sqlite3").exists());
+}
+
+#[test]
+fn ipc_advanced_filters_reject_unknown_enums_fields_and_wrong_numeric_types() {
+    for advanced in [
+        json!({"mediaType":"audio"}),
+        json!({"resolution":"4k"}),
+        json!({"audio":"unknown"}),
+        json!({"classification":"tagged"}),
+        json!({"durationMin":"10"}),
+        json!({"frameRateMax":"NaN"}),
+        json!({"unsupported":true}),
+    ] {
+        let request = json!({"id":1, "command":{"type":"filters", "query":"", "tagQuery":"", "dateFrom":"", "dateTo":"", "advanced":advanced}});
+        assert!(
+            parse_request(&serde_json::to_vec(&request).unwrap()).is_err(),
+            "accepted {request}"
+        );
+    }
+}
+
+#[test]
+fn ipc_filter_expression_validates_atomically_and_omits_absent_expression() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    assert!(session.snapshot()["filters"].get("expression").is_none());
+    let expression = json!({"op":"or", "children":[
+        {"op":"filter","filters":{"query":"source"}},
+        {"op":"filter","filters":{"advanced":{"mediaType":"image"}}}
+    ]});
+    execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":expression})).unwrap();
+    let baseline = session.snapshot();
+    assert_eq!(
+        baseline["filters"]["expression"],
+        serde_json::to_value(&session.controller.model.filter_expression).unwrap()
+    );
+    assert_eq!(baseline["visibleIndices"], json!([0]));
+    for invalid in [
+        json!({"op":"and","children":[]}),
+        json!({"op":"or","children":[{"op":"filter","filters":{}}]}),
+        json!({"op":"filter","filters":{"query":"x".repeat(2049)}}),
+        json!({"op":"not","expr":{"op":"filter","filters":{"advanced":{"durationMin":-1}}}}),
+        json!({"op":"not","expr":{"op":"filter","filters":{"dateFrom":"20261301"}}}),
+        json!({"op":"filter","filters":{"dateFrom":"20260102","dateTo":"20260101"}}),
+        json!({"op":"filter","filters":{"dateTo":"20260230"}}),
+    ] {
+        assert!(execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":invalid})).is_err());
+        assert_eq!(session.snapshot()["filters"], baseline["filters"]);
+        assert_eq!(
+            session.snapshot()["filterRevision"],
+            baseline["filterRevision"]
+        );
+    }
+    for changes in [
+        json!({"query":"source"}),
+        json!({"tagQuery":"Nature"}),
+        json!({"dateFrom":"20260101"}),
+        json!({"advanced":{"durationMin":0}}),
+    ] {
+        let mut command = json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":expression});
+        command
+            .as_object_mut()
+            .unwrap()
+            .extend(changes.as_object().unwrap().clone());
+        assert!(
+            execute(&mut session, command)
+                .unwrap_err()
+                .contains("普通筛选条件必须为空")
+        );
+        assert_eq!(session.snapshot()["filters"], baseline["filters"]);
+    }
+    execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expectedRevision":baseline["filterRevision"]})).unwrap();
+    assert!(session.snapshot()["filters"].get("expression").is_none());
+    assert_eq!(
+        std::fs::read(fixture.0.join("source.mp4")).unwrap(),
+        b"unchanged fixture source"
+    );
+    assert!(!fixture.0.join(".dit-folder/project.sqlite3").exists());
+}
+
+#[test]
+fn ipc_filter_expression_rejects_untyped_leaves_and_nested_criteria_expressions() {
+    for expression in [
+        json!({"op":"tag","value":"Nature"}),
+        json!({"op":"filter","filters":{"expression":{"op":"filter","filters":{}}}}),
+        json!({"op":"filter","filters":{"advanced":{"mediaType":"invalid"}}}),
+        json!({"op":"not","children":[]}),
+        json!({"op":"or","children":[],"extra":true}),
+    ] {
+        let request = json!({"id":1,"command":{"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":expression}});
+        assert!(
+            parse_request(&serde_json::to_vec(&request).unwrap()).is_err(),
+            "accepted {request}"
+        );
+    }
 }

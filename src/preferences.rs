@@ -445,8 +445,8 @@ mod tests {
         let fixture = Fixture::new();
         let config = ProjectConfig::load(&fixture.0).unwrap();
         assert!(config.autoplay);
-        assert_eq!(config.playback_mode, PlaybackMode::Clip);
         assert_eq!(config.playback_speed.multiplier(), 1.0);
+        assert_eq!(config.playback_mode, PlaybackMode::Clip);
         assert!(config.copy_verify_hash);
         assert!(config.proxy.idle_render);
         assert_eq!(config.proxy.hardware_decode, cfg!(target_os = "macos"));
@@ -457,6 +457,53 @@ mod tests {
         assert_eq!(config.resolved_proxy_directory(&fixture.0), None);
         assert!(!fixture.path().exists());
         assert!(!fixture.0.join(".dit-folder").exists());
+    }
+
+    #[test]
+    fn source_tape_mode_defaults_roundtrips_and_rejects_invalid_existing_config() {
+        let fixture = Fixture::new();
+        assert_eq!(
+            ProjectConfig::load(&fixture.0).unwrap().playback_mode,
+            PlaybackMode::Clip
+        );
+        let config = ProjectConfig {
+            playback_mode: PlaybackMode::SourceTape,
+            ..ProjectConfig::default()
+        };
+        config.save(&fixture.0).unwrap();
+        assert_eq!(
+            ProjectConfig::load(&fixture.0).unwrap().playback_mode,
+            PlaybackMode::SourceTape
+        );
+        let invalid = r#"{"playback_mode":"unsupported"}"#;
+        fs::write(fixture.path(), invalid).unwrap();
+        assert!(ProjectConfig::load(&fixture.0).is_err());
+        assert_eq!(fs::read_to_string(fixture.path()).unwrap(), invalid);
+    }
+
+    #[test]
+    fn playback_speed_roundtrips_and_invalid_existing_values_are_preserved() {
+        let fixture = Fixture::new();
+        for rate in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0] {
+            let config = ProjectConfig {
+                playback_speed: PlaybackSpeed::try_from(rate).unwrap(),
+                ..ProjectConfig::default()
+            };
+            config.save(&fixture.0).unwrap();
+            assert_eq!(ProjectConfig::load(&fixture.0).unwrap(), config);
+            let json: serde_json::Value =
+                serde_json::from_slice(&fs::read(fixture.path()).unwrap()).unwrap();
+            assert_eq!(json["playback_speed"], rate);
+        }
+        for invalid in [0.0, -1.0, 3.0, 4.1, f64::NAN, f64::INFINITY] {
+            assert!(PlaybackSpeed::try_from(invalid).is_err());
+        }
+        for invalid in ["0", "-1", "3", "4.1", "null", "\"2\""] {
+            let contents = format!("{{\"playback_speed\":{invalid}}}");
+            fs::write(fixture.path(), &contents).unwrap();
+            assert!(ProjectConfig::load(&fixture.0).is_err());
+            assert_eq!(fs::read_to_string(fixture.path()).unwrap(), contents);
+        }
     }
 
     #[test]
@@ -718,52 +765,5 @@ mod tests {
         let migrated = ProjectConfig::migrate_legacy(&fixture.0).unwrap();
         assert_eq!(migrated.proxy.directory, Some(custom.clone()));
         assert_eq!(migrated.resolved_proxy_directory(&fixture.0), Some(custom));
-    }
-
-    #[test]
-    fn playback_speed_roundtrips_and_invalid_existing_values_are_preserved() {
-        let fixture = Fixture::new();
-        for rate in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0] {
-            let config = ProjectConfig {
-                playback_speed: PlaybackSpeed::try_from(rate).unwrap(),
-                ..ProjectConfig::default()
-            };
-            config.save(&fixture.0).unwrap();
-            assert_eq!(ProjectConfig::load(&fixture.0).unwrap(), config);
-            let json: serde_json::Value =
-                serde_json::from_slice(&fs::read(fixture.path()).unwrap()).unwrap();
-            assert_eq!(json["playback_speed"], rate);
-        }
-        for invalid in [0.0, -1.0, 3.0, 4.1, f64::NAN, f64::INFINITY] {
-            assert!(PlaybackSpeed::try_from(invalid).is_err());
-        }
-        for invalid in ["0", "-1", "3", "4.1", "null", "\"2\""] {
-            let contents = format!("{{\"playback_speed\":{invalid}}}");
-            fs::write(fixture.path(), &contents).unwrap();
-            assert!(ProjectConfig::load(&fixture.0).is_err());
-            assert_eq!(fs::read_to_string(fixture.path()).unwrap(), contents);
-        }
-    }
-
-    #[test]
-    fn source_tape_mode_defaults_roundtrips_and_rejects_invalid_existing_config() {
-        let fixture = Fixture::new();
-        assert_eq!(
-            ProjectConfig::load(&fixture.0).unwrap().playback_mode,
-            PlaybackMode::Clip
-        );
-        let config = ProjectConfig {
-            playback_mode: PlaybackMode::SourceTape,
-            ..ProjectConfig::default()
-        };
-        config.save(&fixture.0).unwrap();
-        assert_eq!(
-            ProjectConfig::load(&fixture.0).unwrap().playback_mode,
-            PlaybackMode::SourceTape
-        );
-        let invalid = r#"{"playback_mode":"unsupported"}"#;
-        fs::write(fixture.path(), invalid).unwrap();
-        assert!(ProjectConfig::load(&fixture.0).is_err());
-        assert_eq!(fs::read_to_string(fixture.path()).unwrap(), invalid);
     }
 }

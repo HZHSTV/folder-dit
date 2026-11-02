@@ -162,20 +162,27 @@ impl Session {
             Command::Filters {
                 query,
                 tag_query,
+                expression,
                 date_from,
                 date_to,
+                advanced,
+                expected_revision,
             } => {
-                if query.len() > 2048
-                    || tag_query.len() > 2048
-                    || date_from.len() > 8
-                    || date_to.len() > 8
-                {
-                    return Err("搜索条件过长".into());
-                }
-                self.controller.model.query = query;
-                self.controller.model.tag_query = tag_query;
-                self.controller.model.date_from_query = date_from;
-                self.controller.model.date_to_query = date_to;
+                self.controller.set_filters(
+                    crate::model::FilterCriteria {
+                        query,
+                        tag_query,
+                        date_from,
+                        date_to,
+                        advanced,
+                    },
+                    expression.map(|expression| *expression),
+                    expected_revision.as_deref(),
+                )?;
+            }
+            Command::Autoplay { enabled } => {
+                self.require_settings()?;
+                self.controller.set_autoplay(enabled);
             }
             Command::PlaybackMode { mode } => {
                 self.require_settings()?;
@@ -189,10 +196,6 @@ impl Session {
             Command::PlaybackSpeed { speed } => {
                 self.require_settings()?;
                 self.controller.set_playback_speed(speed)?;
-            }
-            Command::Autoplay { enabled } => {
-                self.require_settings()?;
-                self.controller.set_autoplay(enabled);
             }
             Command::FileView { value } => {
                 self.require_settings()?;

@@ -560,8 +560,8 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "select"
             | "navigate"
             | "filters"
-            | "playback_mode"
             | "playback_speed"
+            | "playback_mode"
             | "autoplay"
             | "file_view"
             | "idle_render"
@@ -570,8 +570,8 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "check_media_tools"
             | "preview_width"
             | "toggle_playback"
-            | "source_tape_seek"
             | "seek"
+            | "source_tape_seek"
             | "step"
             | "mark"
             | "clear_mark"
@@ -612,8 +612,8 @@ fn guest_command_allowed(kind: &str) -> bool {
             | "navigate"
             | "filters"
             | "toggle_playback"
-            | "source_tape_seek"
             | "seek"
+            | "source_tape_seek"
             | "step"
             | "mark"
             | "clear_mark"
@@ -628,6 +628,9 @@ fn guest_command_allowed(kind: &str) -> bool {
 }
 
 fn selection_command(kind: &str) -> bool {
+    // Source Tape seeks use absolute tape coordinates and an IPC-validated tape
+    // revision. Natural clip transitions must not invalidate an otherwise valid
+    // tape seek merely because the selected source has advanced.
     matches!(
         kind,
         "navigate"
@@ -742,6 +745,18 @@ mod tests {
         ));
     }
     #[test]
+    fn source_tape_seeking_is_shared_but_playback_mode_is_host_only() {
+        assert!(renderer_command_allowed("playback_mode"));
+        assert!(!guest_command_allowed("playback_mode"));
+        assert!(renderer_command_allowed("source_tape_seek"));
+        assert!(guest_command_allowed("source_tape_seek"));
+        // A tape seek owns its atomic revision guard in the IPC adapter; unlike
+        // a clip seek, it is independent of the currently selected clip.
+        assert!(!selection_command("source_tape_seek"));
+        assert!(selection_command("seek"));
+    }
+
+    #[test]
     fn guest_commands_exclude_file_mutations_settings_and_generic_shortcuts() {
         for command in [
             "trash",
@@ -752,6 +767,7 @@ mod tests {
             "execute_organization",
             "appearance",
             "language",
+            "playback_speed",
             "autoplay",
             "preview_width",
             "dialog",
@@ -790,17 +806,5 @@ mod tests {
         for command in ["select", "seek", "mark", "save_rule", "trash"] {
             assert!(renderer_command_allowed(command));
         }
-    }
-
-    #[test]
-    fn source_tape_seeking_is_shared_but_playback_mode_is_host_only() {
-        assert!(renderer_command_allowed("playback_mode"));
-        assert!(!guest_command_allowed("playback_mode"));
-        assert!(renderer_command_allowed("source_tape_seek"));
-        assert!(guest_command_allowed("source_tape_seek"));
-        // A tape seek owns its atomic revision guard in the IPC adapter; unlike
-        // a clip seek, it is independent of the currently selected clip.
-        assert!(!selection_command("source_tape_seek"));
-        assert!(selection_command("seek"));
     }
 }
