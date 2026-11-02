@@ -218,7 +218,10 @@ impl Controller {
                             thread::spawn(move || {
                                 for path in probe_paths {
                                     let result = folder::probe_media(&path);
-                                    if sender.send(WorkerResult::Probe(path, result)).is_err() {
+                                    if sender
+                                        .send(WorkerResult::Probe(generation, path, result))
+                                        .is_err()
+                                    {
                                         break;
                                     }
                                     context.request_repaint();
@@ -272,6 +275,9 @@ impl Controller {
                             }
                         }
                         Err(error) => {
+                            // Probes from the previous scan can no longer update
+                            // this generation. Let retained items be retried.
+                            self.pending_probes.clear();
                             self.model.message = format!("扫描失败：{error}");
                         }
                     }
@@ -287,7 +293,9 @@ impl Controller {
                         Err(error) => format!("视频导出：{error}"),
                     };
                 }
-                WorkerResult::Probe(path, result) => {
+                WorkerResult::Probe(generation, path, result)
+                    if generation == self.model.scan_generation =>
+                {
                     self.pending_probes.remove(&path);
                     if let Some(item) = self
                         .model
