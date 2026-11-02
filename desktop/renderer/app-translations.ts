@@ -107,4 +107,9 @@ export const appEnglish: Record<string, string> = {
   "当前视频持续缓冲；其他视频在电脑闲置 60 秒后逐个准备": "The selected video buffers continuously; other videos are prepared after 60 seconds of inactivity",
   "在左侧选择素材以开始预览": "Select media on the left to preview it",
   "分段代理预览": "Chunked proxy preview",
+  "局域网 · 共享选择与播放": "Local network · Shared selection and playback",
+  "局域网协作": "Local collaboration",
+  "协作成员": "Guest session",
+  "正在共享": "Sharing enabled",
+  "等待主机打开项目": "Waiting for the host to open a project",
 };

@@ -18,6 +18,7 @@ interface Props {
   image: ImageEvent | null;
   send: Send;
   run: Run;
+  isHost: boolean;
 }
 
 function Timeline({ state, send }: Pick<Props, "state" | "send">) {
@@ -135,11 +136,11 @@ function Timeline({ state, send }: Pick<Props, "state" | "send">) {
   );
 }
 
-export function Preview({ state, item, image, send, run }: Props) {
+export function Preview({ state, item, image, send, run, isHost }: Props) {
   const { t, locale } = useI18n();
   const stage = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!stage.current) return;
+    if (!stage.current || !isHost) return;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let previous = 0;
     const observer = new ResizeObserver(([entry]) => {
@@ -157,7 +158,7 @@ export function Preview({ state, item, image, send, run }: Props) {
       observer.disconnect();
       if (timeout) clearTimeout(timeout);
     };
-  }, [send]);
+  }, [send, isHost]);
   const visibleImage =
     image?.projectGeneration === state.projectGeneration &&
     image.index === state.selected
@@ -179,7 +180,7 @@ export function Preview({ state, item, image, send, run }: Props) {
             {item.displayLabel || item.name}
           </span>
         )}
-        <span className="local-label">{t("本地处理")}</span>
+        <span className="local-label">{isHost ? t("本地处理") : t("主机预览 · 音频在主机播放")}</span>
       </div>
       <div
         className={`preview-stage ${video ? "video-stage" : ""}`}
@@ -343,14 +344,14 @@ export function Preview({ state, item, image, send, run }: Props) {
             <div className="button-row">
               <Button
                 icon={<ExportOutlined />}
-                disabled={!preview.canExport || state.exporting}
+                disabled={!isHost || !preview.canExport || state.exporting}
                 loading={state.exporting}
                 onClick={() => {
                   void run(() => window.folder.exportRange());
                 }}
               >{t("导出选中范围…")}</Button>
               <Button
-                disabled={!preview.canExport || state.exporting}
+                disabled={!isHost || !preview.canExport || state.exporting}
                 onClick={() => {
                   void run(() => window.folder.exportRange());
                 }}

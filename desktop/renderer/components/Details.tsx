@@ -1,5 +1,5 @@
 import { useI18n, translateBackend } from "../i18n";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button, Empty, Input, Tooltip } from "antd";
 import { DeleteOutlined, EditOutlined } from "@ant-design/icons";
 import type { AppState, MediaItem, TagTree } from "../../shared/protocol";
@@ -11,11 +11,24 @@ interface Props {
   item: MediaItem | undefined;
   send: Send;
   mode: "classification" | "information";
+  isHost: boolean;
 }
 
-export function Details({ state, item, send, mode }: Props) {
+export function Details({ state, item, send, mode, isHost }: Props) {
   const { t, locale } = useI18n();
-  const [manualDate, setManualDate] = useState(item?.manualDate || "");
+  const savedDate = item?.manualDate || "";
+  const [manualDate, setManualDate] = useState(savedDate);
+  const [dateBase, setDateBase] = useState(savedDate);
+  const dateDirty = manualDate !== dateBase;
+  const dateConflict = dateDirty && dateBase !== savedDate && manualDate !== savedDate;
+  useEffect(() => {
+    // Keep an untouched field current across collaborators; retain an unsaved
+    // draft on conflict and require explicitly reloading before overwriting it.
+    if (!dateDirty || manualDate === savedDate) {
+      setManualDate(savedDate);
+      setDateBase(savedDate);
+    }
+  }, [savedDate, dateDirty, manualDate]);
   const tagReady = Boolean(state.projectRoot && !state.tagError);
   const classification = mode === "classification";
   if (!item)
@@ -199,19 +212,21 @@ export function Details({ state, item, send, mode }: Props) {
               />
               <Button
                 disabled={
-                  !tagReady || Boolean(manualDate && !validDate(manualDate))
+                  !tagReady || dateConflict || Boolean(manualDate && !validDate(manualDate))
                 }
                 onClick={() => {
                   void send({ type: "manual_date", value: manualDate });
                 }}
               >{t("保存")}</Button>
             </div>
+            {dateConflict && <p className="inline-error">{t("日期已由其他成员更新。")}<Button type="link" size="small" onClick={() => { setManualDate(savedDate); setDateBase(savedDate); }}>{t("重新载入日期")}</Button>
+            </p>}
             {manualDate && !validDate(manualDate) && (
               <p className="inline-error">{t("请输入有效的 YYYYMMDD 日期")}</p>
             )}
           </div>
         )}
-        <div className="trash-action">
+        {isHost && <div className="trash-action">
           <Button
             block
             danger
@@ -221,7 +236,7 @@ export function Details({ state, item, send, mode }: Props) {
             }}
           >{t("移入回收站")}{" "}<kbd>D</kbd>
           </Button>
-        </div>
+        </div>}
         </>}
       </div>
     </aside>

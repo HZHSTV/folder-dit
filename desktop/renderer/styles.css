@@ -1132,3 +1132,6 @@ summary > .muted { margin-left: 12px; }
 .workspace-compact .workspace-slot-classification, .workspace-compact .workspace-slot-information { max-height: 360px; }
 .workspace-empty { display: grid; place-content: center; gap: 12px; background: var(--surface); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+.invite-link { overflow-wrap: anywhere; padding: 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-toolbar); }
+.invite-link .ant-typography { margin: 8px 0 0; font-family: ui-monospace, monospace; font-size: 12px; }

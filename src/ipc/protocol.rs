@@ -10,6 +10,14 @@ pub(super) struct Request {
     pub id: u64,
     pub command: Command,
     pub expected_generation: Option<u64>,
+    pub expected_selection: Option<SelectionGuard>,
+}
+
+/// A wrapper distinguishes an omitted guard from an explicitly empty selection.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SelectionGuard {
+    pub index: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]

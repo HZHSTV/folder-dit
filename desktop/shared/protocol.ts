@@ -134,7 +134,17 @@ export type BackendEvent =
   | { event: 'state'; state: AppState }
   | ImageEvent
   | { id: number; ok: boolean; error?: string };
+export interface BrowserSession {
+  role: 'host' | 'guest';
+  sharing: boolean;
+  addresses: string[];
+  inviteUrl: string | null;
+  commandRevision: number;
+}
 export interface DesktopAPI {
+  getSession(): Promise<BrowserSession>;
+  setSharing(enabled: boolean, address?: string): Promise<BrowserSession>;
+  onSession(callback: (session: BrowserSession) => void): () => void;
   chooseMediaTools(): Promise<void>;
   command(command: Command): Promise<void>;
   chooseProject(): Promise<void>;

@@ -45,6 +45,27 @@ impl Session {
             .selected_video_duration()
             .ok_or_else(|| "请先选择已读取时长的视频".into())
     }
+    pub(super) fn execute_guarded(
+        &mut self,
+        command: Command,
+        expected_generation: Option<u64>,
+        expected_selection: Option<protocol::SelectionGuard>,
+        repaint: &Repaint,
+    ) -> Result<(), String> {
+        // Validate in the controller's serial dispatch, not against the host's
+        // last published snapshot: another browser may have selected a source
+        // while this request was queued or while its HTTP body was arriving.
+        if let Some(expected) = expected_selection
+            && (expected.index != self.controller.model.selected
+                || expected.index.is_some_and(|index| {
+                    index as u128 > MAX_SAFE_ID as u128
+                        || index >= self.controller.model.items.len()
+                }))
+        {
+            return Err("所选素材已改变，请等待界面刷新后重试".into());
+        }
+        self.execute_scoped(command, expected_generation, repaint)
+    }
     pub(super) fn execute_scoped(
         &mut self,
         command: Command,

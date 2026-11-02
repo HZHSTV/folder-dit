@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Verify optional LAN sharing using a temporary project and two HTTP clients.
+
+Requires one private IPv4 interface. No original media or normal user settings are
+used. This verifies protocol/permissions on this computer, not a second device's
+firewall or browser. The share listener is always stopped in cleanup.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import http.client
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+from urllib.parse import parse_qs, urlsplit
+
+from browser_smoke import BrowserHost, ROOT, require
+
+
+def request(origin: str, token: str, path: str, value=None, headers=None):
+    address = urlsplit(origin)
+    connection = http.client.HTTPConnection(address.hostname, address.port, timeout=5)
+    fields = {"Authorization": f"Bearer {token}", "Origin": origin, "Sec-Fetch-Site": "same-origin"}
+    fields.update(headers or {})
+    body = None
+    if value is not None:
+        fields["Content-Type"] = "application/json"
+        body = json.dumps(value).encode()
+    try:
+        connection.request("POST" if value is not None else "GET", path, body, fields)
+        response = connection.getresponse()
+        data = response.read(8 * 1024 * 1024)
+        return response.status, json.loads(data) if response.getheader("Content-Type", "").startswith("application/json") else {"error": data.decode("utf-8", errors="replace")}
+    finally:
+        connection.close()
+
+
+def snapshot(origin: str, token: str):
+    status, data = request(origin, token, "/api/state")
+    require(status == 200, f"State request failed: {status}")
+    return data
+
+
+def command(origin: str, token: str, state: dict, session: dict, value: dict, selected=None):
+    return request(origin, token, "/api/command", {
+        "command": value,
+        "projectGeneration": state["projectGeneration"],
+        "expectedSelection": state["selected"] if selected is None else selected,
+        "commandRevision": session["commandRevision"],
+    })
+
+
+def wait_for_project(host: BrowserHost):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        value = snapshot(host.origin, host.token)
+        state = value["state"]
+        if state and state["projectRoot"] and not state["scanning"] and len(state["items"]) == 2:
+            return value
+        time.sleep(0.05)
+    raise AssertionError("Temporary project failed to load")
+
+
+def run(binary: Path):
+    with tempfile.TemporaryDirectory(prefix="folder-collaboration-smoke-") as directory:
+        root = Path(directory)
+        project = root / "media"
+        project.mkdir()
+        # A tiny valid image fixture, duplicated under distinct source paths.
+        image = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==")
+        for name in ("one.png", "two.png"):
+            (project / name).write_bytes(image)
+        host = BrowserHost(binary, root, project)
+        try:
+            host.start()
+            initial = wait_for_project(host)
+            require(initial["session"]["role"] == "host" and not initial["session"]["sharing"], "Sharing was enabled by default")
+            addresses = initial["session"]["addresses"]
+            require(bool(addresses), "No private IPv4 interface is available; LAN smoke test cannot run")
+            for address in ("0.0.0.0", "127.0.0.1", "8.8.8.8", "::"):
+                status, _ = request(host.origin, host.token, "/api/sharing", {"enabled": True, "address": address})
+                require(status == 400, "Invalid sharing interface was accepted")
+            status, sharing = request(host.origin, host.token, "/api/sharing", {"enabled": True, "address": addresses[0]})
+            require(status == 200 and sharing["sharing"], "Unable to start LAN sharing")
+            invitation = urlsplit(sharing["inviteUrl"])
+            origin = f"{invitation.scheme}://{invitation.netloc}"
+            token = parse_qs(invitation.fragment)["token"][0]
+            require(token != host.token, "Guest token equals owner token")
+            guest = snapshot(origin, token)
+            require(guest["session"]["role"] == "guest" and guest["session"]["inviteUrl"] is None and guest["session"]["addresses"] == [], "Guest received host capabilities")
+            for target, wrong_token in ((origin, host.token), (host.origin, token)):
+                status, _ = request(target, wrong_token, "/api/state")
+                require(status == 401, "A token crossed listener roles")
+            for header in ({"Origin": "https://example.invalid"}, {"Host": "example.invalid"}, {"Sec-Fetch-Site": "cross-site"}):
+                status, _ = request(origin, token, "/api/state", headers=header)
+                require(status == 403, "Guest origin protection failed")
+            for kind in ("trash", "shortcut", "save_rule", "execute_organization", "appearance", "language", "preview_width", "dialog", "open_project", "shutdown"):
+                status, _ = command(origin, token, guest["state"], guest["session"], {"type": kind})
+                require(status == 400, f"Guest command was not restricted: {kind}")
+            for path, value in (("/api/action", {"name": "shutdown"}), ("/api/sharing", {"enabled": False})):
+                status, _ = request(origin, token, path, value)
+                require(status == 404, "Guest accessed an owner endpoint")
+            print("PASS default-off sharing, private binding, separate tokens, origin checks, and guest permissions", flush=True)
+
+            status, selected = command(origin, token, guest["state"], guest["session"], {"type": "select", "index": 0})
+            require(status == 200 and selected["state"]["selected"] == 0, "Guest selection was not synchronized")
+            status, dated = command(origin, token, selected["state"], selected["session"], {"type": "manual_date", "value": "20261101"})
+            require(status == 200 and dated["state"]["items"][0]["manualDate"] == "20261101", "Guest metadata edit failed")
+            owner = snapshot(host.origin, host.token)
+            require(owner["state"]["items"][0]["manualDate"] == "20261101", "Owner did not receive guest metadata")
+            status, newer = command(host.origin, host.token, owner["state"], owner["session"], {"type": "select", "index": 1})
+            require(status == 200 and newer["state"]["selected"] == 1, "Owner selection failed")
+            status, _ = command(origin, token, dated["state"], dated["session"], {"type": "manual_date", "value": "20260101"})
+            require(status == 400, "Stale collaborator revision overwrote data")
+            status, _ = command(origin, token, newer["state"], newer["session"], {"type": "manual_date", "value": "20260101"}, selected=0)
+            require(status == 400, "Stale selected item overwrote another item's data")
+            verify = snapshot(origin, token)
+            require(verify["state"]["items"][1]["manualDate"] is None, "Wrong source received metadata")
+            require(all((project / name).read_bytes() == image for name in ("one.png", "two.png")), "Collaboration changed source media")
+            print("PASS synchronized selection, persisted guest edits, conflict rejection, and unchanged source media", flush=True)
+
+            # Guest departure must not trigger the owner's eight-second shutdown.
+            status, _ = request(origin, token, "/api/disconnect", {"token": token})
+            require(status == 200, "Guest disconnect failed")
+            time.sleep(8.5)
+            require(host.process.poll() is None, "Departing guest shut down the host")
+            stopped_status, stopped = request(host.origin, host.token, "/api/sharing", {"enabled": False})
+            require(stopped_status == 200 and not stopped["sharing"], "Unable to revoke sharing")
+            try:
+                status, _ = request(origin, token, "/api/state")
+                require(status in (401, 403), "Revoked session still returned data")
+            except (OSError, http.client.HTTPException):
+                pass
+            status, replacement = request(host.origin, host.token, "/api/sharing", {"enabled": True, "address": addresses[0]})
+            require(status == 200 and replacement["inviteUrl"] != sharing["inviteUrl"], "Restarted sharing reused an invitation")
+            new_invitation = urlsplit(replacement["inviteUrl"])
+            new_origin = f"{new_invitation.scheme}://{new_invitation.netloc}"
+            new_token = parse_qs(new_invitation.fragment)["token"][0]
+            status, _ = request(new_origin, token, "/api/state")
+            require(status == 401, "Old token authorized a new sharing session")
+            # An active guest must not cancel the owner's explicit departure.
+            status, _ = request(host.origin, host.token, "/api/disconnect", {"token": host.token})
+            require(status == 200, "Owner disconnect failed")
+            deadline = time.monotonic() + 12
+            while host.process.poll() is None and time.monotonic() < deadline:
+                try:
+                    request(new_origin, new_token, "/api/poll?after=0")
+                except (OSError, http.client.HTTPException):
+                    pass
+                time.sleep(0.1)
+            require(host.process.poll() == 0, "Guest traffic kept a departed owner session alive")
+            print("PASS guest departure isolation, invitation revocation/rotation, and owner shutdown", flush=True)
+        finally:
+            host.cleanup()
+        reopened = BrowserHost(binary, root, project)
+        try:
+            reopened.start()
+            restored = wait_for_project(reopened)
+            require(restored["state"]["items"][0]["manualDate"] == "20261101", "Guest edit was not persisted across restart")
+            require(not restored["session"]["sharing"], "Sharing remained enabled across restart")
+            reopened.shutdown()
+            print("PASS guest metadata persistence and sharing reset after restart", flush=True)
+        finally:
+            reopened.cleanup()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=ROOT / "target" / "debug" / ("folder.exe" if os.name == "nt" else "folder"))
+    options = parser.parse_args()
+    run(options.binary.resolve())
+
+
+if __name__ == "__main__":
+    main()

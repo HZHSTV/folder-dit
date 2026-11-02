@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Folder DIT is a desktop application for browsing, tagging, and assigning display names to local photo and video collections. Its React, TypeScript, and Ant Design interface opens in your default browser. A Rust host serves the interface on the local loopback address and connects to the existing Rust controller and media services through a child process. The original egui interface and a small command-line interface remain available. The browser interface supports Simplified Chinese and English; the original egui interface and command output remain in Simplified Chinese.
+Folder DIT is a desktop application for browsing, tagging, and assigning display names to local photo and video collections. Its React, TypeScript, and Ant Design interface opens in your default browser. A Rust host serves the owner interface on the local loopback address and connects to the existing Rust controller and media services through a child process. Optional local-network sharing lets colleagues join the same workspace in their browsers. The original egui interface and a small command-line interface remain available. The browser interface supports Simplified Chinese and English. The original egui interface and command-line diagnostics remain primarily in Simplified Chinese.
 
 The Cargo package and executable are named `folder`.
 
@@ -80,7 +80,7 @@ The browser workspace places a compact preview at upper left and media managemen
 
 Drag the dividers to resize the upper and lower panels, or adjust row heights around the media strip. Use **工作区** (Workspace) to choose **均衡布局** (Balanced), **预览优先** (Preview focused), or **分类优先** (Classification focused), show or hide individual panels, and restore the default layout. A focused divider supports arrow keys, larger steps with Shift, and Home/End for its size limits. Layout choices apply only to this browser while the page remains open; they reset on reload. Narrow windows stack the visible panels instead of showing draggable dividers.
 
-Use **设置 → 偏好设置 → 语言 / Language** (Settings → Preferences → Language) to choose **跟随浏览器** (Follow browser), **简体中文**, or **English**. Follow browser is the default: it uses the first supported Chinese/English language in the browser preferences and falls back to English. The choice is saved globally across projects and launches. Native dialog titles follow the resolved browser language; operating-system controls and external diagnostics retain their own language.
+Use **设置 → 偏好设置 → 语言 / Language** (Settings → Preferences → Language) to choose **跟随浏览器** (Follow browser), **简体中文**, or **English**. Follow browser is the default: it uses the first supported Chinese/English language in the browser preferences and falls back to English. The host saves its choice globally across projects and launches; collaborators can choose a language for their own browser session independently. Native dialog titles follow the resolved host-browser language; operating-system controls and external diagnostics retain their own language.
 
 Use **设置 → 偏好设置 → 外观** (Settings → Preferences → Appearance) to choose **跟随系统** (Auto), **浅色** (Light), or **深色** (Dark). Auto is the default and follows changes to the browser/system color scheme while the app is open. The choice is a personal preference shared across projects and remembered after restarting the app.
 
@@ -91,6 +91,16 @@ Use **按分类整理媒体文件** (Organize by category) to preview source and
 On Windows, when a move needs to copy file data (for example, across volumes), the app automatically uses an existing [FastCopy](https://fastcopy.jp/) installation. It checks registered installation paths, standard Program Files and Local AppData locations, and absolute directories in `PATH`; set `FOLDER_FASTCOPY` to the absolute path of `FastCopy.exe` for a custom or portable location. FastCopy is optional and is never installed automatically. If it is missing or cannot start, the built-in copy is used. FastCopy copies into a temporary directory on the destination volume; the app publishes the completed file without overwriting anything, then removes the source. A failed or timed-out copy keeps the source and reports an error. The organization preview's **复制后校验文件内容（哈希）** option defaults to on and is saved per project. It enables full-file verification for both engines; disabling it retains file-size, flush, and no-overwrite checks. Same-volume hard-link moves do not copy file data.
 
 Video thumbnails, including tree leaves, show a duration badge in the bottom-right corner: `MM:SS`, or `H:MM:SS` for clips lasting at least an hour. `…` means metadata is loading; `--:--` means the duration is unavailable. Image thumbnails have no duration badge.
+
+### Local-network collaboration
+
+The host runs the installed Folder DIT application and opens a project. Click **局域网协作** (Local-network collaboration), choose this computer's private IPv4 address, then **开启局域网共享** (Enable local-network sharing). Copy the invitation link to colleagues on the same trusted network; they open it in a browser. The host must keep Folder DIT and its owner browser tab open. Internet access, cloud accounts, guest installations, shared-folder mounts, and guest FFmpeg installations are unnecessary. If a connection fails, check the selected network address and the host firewall's permission for Folder DIT.
+
+Everyone shares one selection, playback position, filters, and tag/display-name state. Guests can browse, control preview playback, set range markers, and edit the selected media's classification and display labels. The host retains project opening, settings, tag-rule editing, database import/export, range export, file organization, Trash, and application shutdown. Conflicting stale edits are rejected so a delayed command cannot silently apply to another selected source. This is a shared workspace, not independent per-user playheads or multiple app instances writing directly to a NAS database.
+
+The host centrally generates, caches, and decodes proxies; guest browsers receive the resulting preview images and thumbnails. Guests do not generate proxies or download the original media. Audio plays on the host through `ffplay`; guest browsers currently receive no audio stream. Project files and SQLite stay on the host, with all durable edits routed through its Rust controller.
+
+Sharing is off at startup and uses a separate invitation token over HTTP on the selected private interface. Use it only on a trusted local network: the connection is not encrypted and anyone with the link has guest editing access. **关闭共享并撤销邀请** (Stop sharing and revoke invitation) disables the current invitation; enabling sharing again creates a new one. Changing projects or shutting down the host also revokes it. The owner API remains on loopback, and this feature does not publish a site or expose a cloud backend.
 
 ### Video preview proxies
 
@@ -195,7 +205,7 @@ Each media project keeps its active database, settings, default proxies, and mig
 
 SQLite may also create WAL and shared-memory sidecar files. The recent-project index is stored at `~/.folder/projects.tsv` (`HOME`, falling back to `USERPROFILE`); it records project names and paths, not active tag metadata. Project IDs in that index are derived from the project path.
 
-Global appearance and language preferences are stored separately at `~/.folder/appearance.json`, for example `{"version":1,"mode":"auto","language":"auto"}`. The supported appearance modes are `"auto"`, `"light"`, and `"dark"`; `language` accepts `"auto"`, `"zh-CN"`, and `"en"`. Older version-1 files without `language` follow the browser. Missing settings default to Auto for both fields; invalid existing data is preserved and reported as an error. Changing appearance preserves language, and changing language preserves appearance. Appearance does not change project configuration or the database schema; active media metadata remains inside each project.
+Global appearance and host-language preferences are stored separately at `~/.folder/appearance.json`, for example `{"version":1,"mode":"auto","language":"auto"}`. The supported appearance modes are `"auto"`, `"light"`, and `"dark"`; `language` accepts `"auto"`, `"zh-CN"`, and `"en"`. Older version-1 files without `language` follow the browser. Missing settings default to Auto for both fields; invalid existing data is preserved and reported as an error. Changing appearance preserves language, and changing language preserves appearance. Appearance does not change project configuration or the database schema; active media metadata remains inside each project.
 
 For isolated development or smoke-test sessions, set `FOLDER_PROJECT_REGISTRY` and `FOLDER_APPEARANCE_CONFIG` to separate absolute temporary file paths. The first changes only the recent-project index, and the second changes only the appearance preference file. Leave both unset for normal use.
 
@@ -298,12 +308,13 @@ The desktop application keeps the Rust model and controller behind two view impl
 
 ```mermaid
 flowchart LR
-    React[Browser: React + TypeScript + Ant Design] <-->|Authenticated loopback HTTP| Host[Rust browser host]
+    React[Owner browser: React + TypeScript + Ant Design] <-->|Authenticated loopback HTTP| Host[Rust browser host]
+    Guests[Guest browsers] <-->|Opt-in restricted private-network HTTP| Host
     Host <-->|JSON Lines over stdin/stdout| Rust[Rust controller + model]
     Rust --> Services[SQLite + media services + FFmpeg]
 ```
 
-The Rust host serves static assets on loopback, manages native file dialogs and the backend child process, and opens the default browser. The frontend adapter exposes a typed `window.folder` API and authenticates same-origin API requests with a per-launch token obtained from the URL fragment. The browser has no direct Node.js, filesystem, or shell access. Application state and preview images return as protocol events; project data and media processing remain in Rust. The host is local-only and requires no cloud service.
+The Rust host serves static assets on loopback, manages native file dialogs and the backend child process, and opens the default browser. The frontend adapter exposes a typed `window.folder` API and authenticates same-origin API requests with a per-launch token obtained from the URL fragment. The browser has no direct Node.js, filesystem, or shell access. Application state and preview images return as protocol events; project data and media processing remain in Rust. Optional collaboration adds a separate restricted listener on a chosen private IPv4 interface. The owner endpoint stays on loopback. Guest commands share the same controller, carry project/selection guards, and use command revisions to reject stale edits. No cloud service is required.
 
 The source responsibilities are:
 
@@ -312,7 +323,7 @@ The source responsibilities are:
 | Model | `src/model.rs` | Application state and domain selectors, with no egui dependency |
 | Controller | `src/controller/` | Application actions, worker lifecycle, playback coordination, persistence, and explicit file mutations |
 | Browser view | `desktop/renderer/` | React components, Ant Design controls, preview rendering, and input adaptation |
-| Browser host | `src/browser.rs`, `src/browser/`, `build.rs` | Embedded assets, authenticated loopback API, native dialogs, browser launch, and backend lifecycle |
+| Browser host | `src/browser.rs`, `src/browser/`, `build.rs` | Embedded assets, authenticated owner/guest APIs, revocable LAN sharing, native dialogs, browser launch, and backend lifecycle |
 | Typed bridge | `desktop/shared/protocol.ts` | Commands, state snapshots, image events, and the browser API contract |
 | Rust IPC adapter | `src/ipc.rs`, `src/ipc/` | Validated command dispatch, controller ticks, state/image events, and transport cleanup |
 | Original view | `src/view/` | egui panels, dialogs, textures, timeline rendering, and input adaptation |
@@ -329,7 +340,7 @@ cargo test --locked
 cargo fmt --all -- --check
 ```
 
-After `npm run build`, run `python3 scripts/browser_smoke.py` to exercise the compiled browser host with a temporary recent-project registry and no media project. Use `--binary target/release/folder` to check a release executable; on Windows use `python` and the `.exe` path. This checks HTTP/IPC integration and embedded assets without opening native dialogs.
+After `npm run build`, run `python3 scripts/browser_smoke.py` to exercise the compiled browser host with a temporary recent-project registry and no media project. Use `--binary target/release/folder` to check a release executable; on Windows use `python` and the `.exe` path. This checks HTTP/IPC integration and embedded assets without opening native dialogs. Run `python3 scripts/collaboration_smoke.py` to check owner/guest permissions, concurrent-edit guards, invitation revocation, and persistence using temporary media and settings. It needs a private IPv4 interface and briefly opens sharing on it, then cleans up. Both HTTP clients run on this computer; this does not establish second-device firewall or browser compatibility.
 
 Application regression tests live under `src/tests/`; library tests use inline modules and dedicated files such as `src/tagging_schema_tests.rs`. Media tests generate temporary videos with FFmpeg to exercise proxy generation, playback, and range export. Tests that return early when FFmpeg cannot start do not verify those media features in that environment. Use the running interface affected by a change to check selection, duration badges, seeking, playback controls, range export, display names, and saved settings. Frontend type checks and IPC tests do not replace visible browser verification or checks of the actual packaged application. Keep the English and Simplified Chinese README and repository guide synchronized when behavior changes.
 

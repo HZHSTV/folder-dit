@@ -51,7 +51,7 @@ class AssetReferences(HTMLParser):
 
 
 class BrowserHost:
-    def __init__(self, binary: Path, directory: Path) -> None:
+    def __init__(self, binary: Path, directory: Path, project: Path | None = None) -> None:
         environment = os.environ.copy()
         environment["FOLDER_PROJECT_REGISTRY"] = str(directory / "recent-projects.tsv")
         environment["FOLDER_APPEARANCE_CONFIG"] = str(directory / "appearance.json")
@@ -63,7 +63,7 @@ class BrowserHost:
         self.log: deque[str] = deque(maxlen=40)
         self.lines: queue.Queue[str] = queue.Queue(maxsize=40)
         self.process = subprocess.Popen(
-            [str(binary), "browser", "--no-open"],
+            [str(binary), "browser", "--no-open", *(["--project", str(project)] if project else [])],
             cwd=directory,
             env=environment,
             stdin=subprocess.DEVNULL,

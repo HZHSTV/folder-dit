@@ -89,16 +89,21 @@ export function MediaRow({
 
 interface Props {
   state: AppState;
+  isHost: boolean;
   send: Send;
   thumbnails: Map<number, string | null>;
   requestThumbnail: (index: number) => void;
 }
 
-export function Library({ state, send, thumbnails, requestThumbnail }: Props) {
+export function Library({ state, send, thumbnails, requestThumbnail, isHost }: Props) {
   const { t, locale } = useI18n();
   const [filters, setFilters] = useState(state.filters);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const filterDirty = useRef(false);
+  const savedFilters = JSON.stringify(state.filters);
+  const [filterBase, setFilterBase] = useState(savedFilters);
+  const filterConflict = filterDirty.current && filterBase !== savedFilters
+    && JSON.stringify(filters) !== savedFilters;
   const visible = useMemo(
     () => visibleMediaItems(state.items, state.visibleIndices),
     [state.items, state.visibleIndices],
@@ -112,18 +117,26 @@ export function Library({ state, send, thumbnails, requestThumbnail }: Props) {
   useEffect(() => {
     setFilters(state.filters);
     setCollapsed(new Set());
+    setFilterBase(JSON.stringify(state.filters));
     filterDirty.current = false;
     // The backend owns filters; initialize each newly opened/scanned project.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.projectGeneration]);
   useEffect(() => {
-    if (!filterDirty.current) return;
+    if (!filterDirty.current || JSON.stringify(filters) === savedFilters) {
+      filterDirty.current = false;
+      setFilters(state.filters);
+      setFilterBase(savedFilters);
+    }
+  }, [state.filters, savedFilters, filters]);
+  useEffect(() => {
+    if (!filterDirty.current || filterConflict) return;
     const timer = setTimeout(() => {
       filterDirty.current = false;
       void send({ type: "filters", ...filters });
     }, 180);
     return () => clearTimeout(timer);
-  }, [filters, send]);
+  }, [filters, send, filterConflict]);
   useEffect(() => {
     if (!selectedParents) return;
     const parts = selectedParents.split("/");
@@ -136,6 +149,7 @@ export function Library({ state, send, thumbnails, requestThumbnail }: Props) {
   }, [selectedParents]);
 
   function updateFilters(next: Partial<AppState["filters"]>) {
+    if (!filterDirty.current) setFilterBase(savedFilters);
     filterDirty.current = true;
     setFilters((previous) => ({ ...previous, ...next }));
   }
@@ -169,6 +183,7 @@ export function Library({ state, send, thumbnails, requestThumbnail }: Props) {
       </div>
       <div className="library-filters">
         <Segmented
+          disabled={!isHost}
           block
           value={state.preferences.fileView}
           options={[
@@ -224,6 +239,11 @@ export function Library({ state, send, thumbnails, requestThumbnail }: Props) {
             >{t("清除")}</Button>
           </Tooltip>
         </div>
+        {filterConflict && <p className="inline-error">{t("筛选条件已在其他窗口更新，请重新加载后再应用")}<Button type="link" size="small" onClick={() => {
+          filterDirty.current = false;
+          setFilters(state.filters);
+          setFilterBase(savedFilters);
+        }}>{t("重新加载筛选")}</Button></p>}
         {invalidDates ? (
           <p className="inline-error">{t("日期请使用有效的 YYYYMMDD 格式")}</p>
         ) : filters.dateFrom &&

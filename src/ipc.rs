@@ -128,9 +128,10 @@ fn run_session(
                 Ok(request) => {
                     let shutdown = matches!(request.command, Command::Shutdown);
                     snapshot = matches!(request.command, Command::Snapshot);
-                    let result = session.execute_scoped(
+                    let result = session.execute_guarded(
                         request.command,
                         request.expected_generation,
+                        request.expected_selection,
                         &repaint,
                     );
                     let reply = match result {

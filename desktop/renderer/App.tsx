@@ -26,21 +26,27 @@ import { Library } from "./components/Library";
 import { Preview } from "./components/Preview";
 import { Details } from "./components/Details";
 import { MediaStrip } from "./components/MediaStrip";
+import { SessionDialog, useBrowserSession } from "./components/SessionDialog";
 import { RulesDialog } from "./components/RulesDialog";
 import { useAppearance } from "./useAppearance";
 
 type LanguagePreference = "auto" | "zh-CN" | "en";
 export function App() {
-  const [language, setLanguage] = useState<LanguagePreference>("auto");
+  const [language, setLanguage] = useState<LanguagePreference>(() => {
+    const saved = sessionStorage.getItem("folder-dit-language");
+    return saved === "en" || saved === "zh-CN" ? saved : "auto";
+  });
   const [browserLanguages, setBrowserLanguages] = useState(() => [...navigator.languages]);
   useEffect(() => {
     const update = () => setBrowserLanguages([...navigator.languages]);
     window.addEventListener("languagechange", update);
     return () => window.removeEventListener("languagechange", update);
   }, []);
-  return <I18nProvider locale={resolveLocale(language, browserLanguages)}>
-    <AppContent language={language} setLanguage={setLanguage} />
-  </I18nProvider>;
+  const locale = resolveLocale(language, browserLanguages);
+  return <I18nProvider locale={locale}><AppContent language={language} setLanguage={(value) => {
+    sessionStorage.setItem("folder-dit-language", value);
+    setLanguage(value);
+  }} /></I18nProvider>;
 }
 
 function AppContent({ language, setLanguage }: { language: LanguagePreference; setLanguage: (value: LanguagePreference) => void }) {
@@ -60,9 +66,12 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   const [nativeBusy, setNativeBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [sharingOpen, setSharingOpen] = useState(false);
+  const session = useBrowserSession(run);
+  const isHost = session?.role === "host";
   useEffect(() => {
-    if (state?.appearance.language && state.appearance.language !== language) setLanguage(state.appearance.language);
-  }, [state?.appearance.language, language, setLanguage]);
+    if (isHost && state?.appearance.language && state.appearance.language !== language) setLanguage(state.appearance.language);
+  }, [isHost, state?.appearance.language, language, setLanguage]);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [videoOpen, setVideoOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -72,20 +81,20 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   const [copySettingsBusy, setCopySettingsBusy] = useState(false);
   const appearance = state?.appearance.mode ?? "auto";
   const appearanceTheme = useAppearance(appearance);
-  const proxyOpen = Boolean(state?.proxyLocationNeeded);
-  const organizeOpen = state?.organizePlan !== null && state?.organizePlan !== undefined;
-  const toolsVisible = (toolsOpen || Boolean(state?.mediaTools.error && !toolsDismissed));
+  const proxyOpen = isHost && Boolean(state?.proxyLocationNeeded);
+  const organizeOpen = isHost && state?.organizePlan !== null && state?.organizePlan !== undefined;
+  const toolsVisible = isHost && (toolsOpen || Boolean(state?.mediaTools.error && !toolsDismissed));
   const localDialogOpen =
-    rulesOpen || proxyOpen || organizeOpen || menuOpen !== null || settingsOpen || appearanceOpen || videoOpen || toolsVisible;
+    rulesOpen || proxyOpen || organizeOpen || menuOpen !== null || settingsOpen || sharingOpen || appearanceOpen || videoOpen || toolsVisible;
   const dialogOpen = localDialogOpen || nativeBusy || closed || Boolean(state?.organizing);
-  useKeyboard(state, dialogOpen, send);
+  useKeyboard(state, dialogOpen, send, isHost);
   useEffect(() => {
     // Native pickers own their backend dialog guard; restore local modal state
     // after they close, and never queue work after shutdown.
-    if (state && !nativeBusy && !closed) {
+    if (isHost && state && !nativeBusy && !closed) {
       void send({ type: "dialog", open: localDialogOpen });
     }
-  }, [localDialogOpen, nativeBusy, closed, Boolean(state), send]);
+  }, [localDialogOpen, nativeBusy, closed, Boolean(state), send, isHost]);
   useEffect(() => {
     setRulesOpen(false);
     setVideoOpen(false);
@@ -100,7 +109,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   }
   const projectReady = Boolean(state?.projectRoot && !nativeBusy && !closed && !state.organizing);
   const tagReady = projectReady && !state?.tagError;
-  const configReady = projectReady && !state?.configError;
+  const configReady = isHost && projectReady && !state?.configError;
   const selected = state?.items.find((item) => item.index === state.selected);
   const projectName = state?.projectRoot
     ?.replaceAll("\\", "/")
@@ -121,13 +130,13 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
           <nav className="app-menu" aria-label={t("应用菜单")}>
             <Dropdown open={menuOpen === "file"} onOpenChange={(open) => setMenuOpen(open ? "file" : null)} trigger={["click"]} menu={{
               items: [
-                { key: "open", label: t("选择项目文件夹…"), disabled: nativeBusy || closed || state?.organizing },
-                { key: "refresh", label: t("刷新扫描"), disabled: !projectReady || state?.scanning },
+                { key: "open", label: t("选择项目文件夹…"), disabled: !isHost || nativeBusy || closed || state?.organizing },
+                { key: "refresh", label: t("刷新扫描"), disabled: !isHost || !projectReady || state?.scanning },
                 { type: "divider" },
-                { key: "import", label: t("导入 SQLite…"), disabled: !tagReady },
-                { key: "export", label: t("导出 SQLite…"), disabled: !tagReady },
+                { key: "import", label: t("导入 SQLite…"), disabled: !isHost || !tagReady },
+                { key: "export", label: t("导出 SQLite…"), disabled: !isHost || !tagReady },
                 { type: "divider" },
-                { key: "close", label: t("关闭应用"), disabled: closed },
+                { key: "close", label: t("关闭应用"), disabled: !isHost || closed },
               ],
               onClick: ({ key }) => {
                 setMenuOpen(null);
@@ -140,9 +149,9 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             }}><Button type="text">{t("文件")}</Button></Dropdown>
             <Dropdown open={menuOpen === "project"} onOpenChange={(open) => setMenuOpen(open ? "project" : null)} trigger={["click"]} menu={{
               items: [
-                { key: "rules", label: t("标签规则…"), disabled: !tagReady },
-                { key: "labels", label: t("批量生成名称"), disabled: !tagReady || state?.scanning },
-                { key: "organize", label: t("按分类整理媒体文件…"), disabled: !tagReady || state?.scanning },
+                { key: "rules", label: t("标签规则…"), disabled: !isHost || !tagReady },
+                { key: "labels", label: t("批量生成名称"), disabled: !isHost || !tagReady || state?.scanning },
+                { key: "organize", label: t("按分类整理媒体文件…"), disabled: !isHost || !tagReady || state?.scanning },
               ],
               onClick: ({ key }) => {
                 setMenuOpen(null);
@@ -155,8 +164,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
               items: [
                 { key: "preferences", label: t("偏好设置…"), disabled: !state || nativeBusy || closed },
                 { key: "video", label: t("视频处理…"), disabled: !configReady || state?.exporting },
-                { key: "proxy", label: t("代理位置…"), disabled: !projectReady },
-                { key: "tools", label: t("FFmpeg 工具…"), disabled: !state || nativeBusy || closed || state.exporting || state.organizing },
+                { key: "proxy", label: t("代理位置…"), disabled: !isHost || !projectReady },
+                { key: "tools", label: t("FFmpeg 工具…"), disabled: !isHost || !state || nativeBusy || closed || state.exporting || state.organizing },
               ],
               onClick: ({ key }) => {
                 setMenuOpen(null);
@@ -185,6 +194,9 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 else applyPreset("balanced");
               },
             }}><Button type="text" disabled={!state?.projectRoot || closed}>{t("工作区")}</Button></Dropdown>
+            <Button type={session?.sharing ? "primary" : "text"} disabled={!session || closed || nativeBusy} onClick={() => setSharingOpen(true)}>
+              {isHost ? session?.sharing ? t("正在共享") : t("局域网协作") : t("协作成员")}
+            </Button>
           </nav>
         </header>
         {error && (
@@ -254,9 +266,10 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             <span className="welcome-icon">
               <FolderOpenOutlined />
             </span>
-            <h2>{t("从一个素材文件夹开始")}</h2>
+            <h2>{isHost ? t("从一个素材文件夹开始") : t("等待主机打开项目")}</h2>
             <p>{t("预览、分类与命名，让素材井然有序。")}<br />{t("所有代理、标签和显示名称都保存在本地。")}</p>
             <Button
+              disabled={!isHost}
               type="primary"
               size="large"
               icon={<FolderOpenOutlined />}
@@ -274,11 +287,11 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
         ) : (
           <main className="workspace" inert={state.organizing} aria-busy={state.organizing}>
             <Workspace layout={layout} setLayout={setLayout} panels={{
-              preview: <Preview state={state} item={selected} image={preview} send={send} run={native} />,
-              library: <Library key={state.projectGeneration} state={state} send={send} thumbnails={thumbnails} requestThumbnail={requestThumbnail} />,
+              preview: <Preview state={state} item={selected} image={preview} send={send} run={native} isHost={isHost} />,
+              library: <Library key={state.projectGeneration} state={state} send={send} thumbnails={thumbnails} requestThumbnail={requestThumbnail} isHost={isHost} />,
               strip: <MediaStrip state={state} send={send} thumbnails={thumbnails} requestThumbnail={requestThumbnail} />,
-              classification: <Details key={`tags:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="classification" />,
-              information: <Details key={`info:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="information" />,
+              classification: <Details key={`tags:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="classification" isHost={isHost} />,
+              information: <Details key={`info:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="information" isHost={isHost} />,
             }} />
           </main>
         )}
@@ -288,13 +301,13 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             {closed ? t("本地服务已停止") : (state?.message ? translateBackend(state.message, locale) : t("正在连接…"))}
           </span>
           {state?.scanning && <Spin size="small" />}
-          {state?.organizing && (
+          {isHost && state?.organizing && (
             <>
               <Spin size="small" />
               <Button size="small" danger onClick={() => { void send({ type: "cancel_organization" }); }}>{t("取消整理")}</Button>
             </>
           )}
-          {state?.exporting && (
+          {isHost && state?.exporting && (
             <>
               <Spin size="small" />
               <Button
@@ -311,19 +324,20 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
               {translateBackend(state.proxyStatus, locale)}
             </span>
           )}
-          <span className="status-local">{t("本地 · 无云端上传")}</span>
+          <span className="status-local">{session?.sharing ? t("局域网 · 共享选择与播放") : t("本地 · 无云端上传")}</span>
         </footer>
+        <SessionDialog session={session} open={sharingOpen} close={() => setSharingOpen(false)} run={run} projectReady={projectReady} />
         <Modal title={t("偏好设置")} open={settingsOpen} onCancel={() => setSettingsOpen(false)} footer={<Button onClick={() => setSettingsOpen(false)}>{t("完成")}</Button>}>
           <div className="settings-form">
             <label className="setting-row"><span>{t("语言 / Language")}</span>
               <Select<LanguagePreference> aria-label={t("语言 / Language")} value={language}
                 options={[{ value: "auto", label: t("跟随浏览器") }, { value: "zh-CN", label: t("简体中文") }, { value: "en", label: "English" }]}
                 onChange={(value) => { void run(async () => {
-                  await window.folder.command({ type: "language", language: value });
+                  if (isHost) await window.folder.command({ type: "language", language: value });
                   setLanguage(value);
                 }); }} />
             </label>
-            <>
+            {isHost && <>
             <label className="setting-row"><span>{t("外观")}</span>
               <Select<AppearanceMode> aria-label={t("外观")} value={appearance} open={appearanceOpen} onOpenChange={setAppearanceOpen}
                 options={[{ value: "auto", label: t("跟随系统") }, { value: "light", label: t("浅色") }, { value: "dark", label: t("深色") }]}
@@ -332,7 +346,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             <Checkbox disabled={!configReady} checked={state?.preferences.autoplay ?? true} onChange={(event) => { void send({ type: "autoplay", enabled: event.target.checked }); }}>{t("自动播放视频")}</Checkbox>
             <Checkbox disabled={!configReady} checked={state?.preferences.idleRender ?? true} onChange={(event) => { void send({ type: "idle_render", enabled: event.target.checked }); }}>{t("闲时准备代理")}</Checkbox>
             <p className="muted">{t("当前视频持续缓冲；其他视频在电脑闲置 60 秒后逐个准备")}</p>
-            </>
+            </>}
           </div>
         </Modal>
         {state && rulesOpen && (

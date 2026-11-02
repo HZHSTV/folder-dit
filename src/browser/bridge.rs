@@ -53,16 +53,21 @@ impl Events {
     }
 }
 
-type Reply = mpsc::SyncSender<Result<(), String>>;
+type Reply = mpsc::SyncSender<(Result<(), String>, u64)>;
 
 pub(super) struct Bridge {
     pub(super) origin: String,
     pub(super) token: String,
     pub(super) stopping: AtomicBool,
     pub(super) requests: AtomicUsize,
+    pub(super) guest_requests: AtomicUsize,
     pub(super) last_seen: Mutex<Instant>,
     pub(super) disconnect_at: Mutex<Option<Instant>>,
     pub(super) dialog_open: AtomicBool,
+    pub(super) sharing: Mutex<Option<super::sharing::Sharing>>,
+    pub(super) command_gate: Mutex<()>,
+    pub(super) command_revision: AtomicU64,
+    command_lock: Mutex<()>,
     events: Mutex<Events>,
     next_id: AtomicU64,
     pending: Mutex<HashMap<u64, Reply>>,
@@ -108,9 +113,14 @@ impl Bridge {
             token,
             stopping: AtomicBool::new(false),
             requests: AtomicUsize::new(0),
+            guest_requests: AtomicUsize::new(0),
             last_seen: Mutex::new(Instant::now()),
             disconnect_at: Mutex::new(None),
             dialog_open: AtomicBool::new(false),
+            sharing: Mutex::new(None),
+            command_gate: Mutex::new(()),
+            command_revision: AtomicU64::new(0),
+            command_lock: Mutex::new(()),
             events: Mutex::new(Events::default()),
             next_id: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
@@ -146,10 +156,41 @@ impl Bridge {
                         } else {
                             Err(value["error"].as_str().unwrap_or("Rust 操作失败").into())
                         };
-                        let _ = reply.send(result);
+                        let state_revision = reader_bridge
+                            .events
+                            .lock()
+                            .unwrap()
+                            .state
+                            .as_ref()
+                            .map_or(0, |(revision, _)| *revision);
+                        let _ = reply.send((result, state_revision));
                     }
                 } else {
-                    reader_bridge.events.lock().unwrap().accept(value);
+                    let project_changed = {
+                        let mut events = reader_bridge.events.lock().unwrap();
+                        let changed = value["event"] == "state"
+                            && events.state.as_ref().is_some_and(|(_, state)| {
+                                state["projectRoot"] != value["state"]["projectRoot"]
+                            });
+                        if changed
+                            && let Some(sharing) = reader_bridge.sharing.lock().unwrap().as_ref()
+                        {
+                            // Revoke before publishing the next project's data.
+                            sharing.active.store(false, Ordering::Release);
+                        }
+                        events.accept(value);
+                        changed
+                    };
+                    if project_changed {
+                        // Opening a different project revokes the old invitation.
+                        let mut sharing = reader_bridge.sharing.lock().unwrap();
+                        if sharing
+                            .as_ref()
+                            .is_some_and(|sharing| !sharing.active.load(Ordering::Acquire))
+                        {
+                            sharing.take();
+                        }
+                    }
                 }
             }
             if !reader_bridge.stopping.load(Ordering::Relaxed) {
@@ -162,7 +203,7 @@ impl Bridge {
     fn fail(&self, message: String) {
         self.events.lock().unwrap().error = Some(message.clone());
         for (_, reply) in self.pending.lock().unwrap().drain() {
-            let _ = reply.send(Err(message.clone()));
+            let _ = reply.send((Err(message.clone()), 0));
         }
     }
 
@@ -197,6 +238,56 @@ impl Bridge {
         command: Value,
         generation: Option<u64>,
     ) -> Result<(), String> {
+        self.command_guarded(command, generation, None)
+    }
+
+    pub(super) fn command_guarded(
+        &self,
+        command: Value,
+        generation: Option<u64>,
+        selection: Option<Value>,
+    ) -> Result<(), String> {
+        let _serial = self.command_lock.lock().unwrap();
+        let synchronize = !matches!(
+            command["type"].as_str(),
+            Some("snapshot" | "thumbnails" | "preview_width" | "dialog")
+        );
+        let command_result = self.raw_command(command, generation, selection)?.0;
+        if synchronize {
+            // Snapshot replies precede their state in the JSONL stream. Wait for
+            // that state before releasing the command lock, so the next browser
+            // command sees the previous edit rather than a cached old snapshot.
+            let (result, after) = self.raw_command(json!({"type":"snapshot"}), None, None)?;
+            result?;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let events = self.events.lock().unwrap();
+                if events
+                    .state
+                    .as_ref()
+                    .is_some_and(|(revision, _)| *revision > after)
+                {
+                    break;
+                }
+                if let Some(error) = &events.error {
+                    return Err(error.clone());
+                }
+                drop(events);
+                if Instant::now() >= deadline {
+                    return Err("状态同步超时，请等待界面刷新后重试".into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        command_result
+    }
+
+    fn raw_command(
+        &self,
+        command: Value,
+        generation: Option<u64>,
+        selection: Option<Value>,
+    ) -> Result<(Result<(), String>, u64), String> {
         if let Some(error) = self.events.lock().unwrap().error.clone() {
             return Err(error);
         }
@@ -214,7 +305,7 @@ impl Bridge {
             let input = input.as_mut().ok_or("Rust IPC 已关闭")?;
             serde_json::to_writer(
                 &mut *input,
-                &json!({"id":id,"command":command,"expectedGeneration":generation}),
+                &json!({"id":id,"command":command,"expectedGeneration":generation,"expectedSelection":selection}),
             )
             .map_err(|error| error.to_string())?;
             input
@@ -230,10 +321,11 @@ impl Bridge {
             .recv_timeout(Duration::from_secs(30))
             .map_err(|_| "Rust 操作超时，请检查应用状态后再试".to_string());
         self.pending.lock().unwrap().remove(&id);
-        response?
+        response
     }
 
     pub(super) fn shutdown(&self) {
+        self.sharing.lock().unwrap().take();
         // EOF uses the sidecar's normal controller Drop path: cancel exports,
         // stop proxy workers/playback, reap children and save metadata.
         // A stalled pipe writer must not prevent the supervisor reaching its

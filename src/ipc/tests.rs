@@ -928,3 +928,97 @@ fn ipc_language_rejects_unsupported_or_malformed_values() {
         assert!(parse_request(&serde_json::to_vec(&request).unwrap()).is_ok());
     }
 }
+
+#[test]
+fn ipc_stale_selection_cannot_change_another_sources_metadata_or_range() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let mut other = session.controller.model.items[0].clone();
+    other.relative_path = PathBuf::from("other.mp4");
+    other.absolute_path = fixture.0.join("other.mp4");
+    std::fs::write(&other.absolute_path, b"second unchanged source").unwrap();
+    session.controller.model.items.push(other);
+    session.refresh_identity();
+    let generation = session.generation;
+    let guard = Some(protocol::SelectionGuard { index: Some(0) });
+    session.controller.model.selected = Some(1);
+    for command in [
+        Command::ManualDate {
+            value: "20261031".into(),
+        },
+        Command::Mark { mark_in: true },
+        Command::Trash,
+    ] {
+        assert!(
+            session
+                .execute_guarded(command, Some(generation), guard, &Repaint::default())
+                .unwrap_err()
+                .contains("所选素材已改变")
+        );
+    }
+    assert_eq!(session.generation, generation);
+    assert_eq!(session.controller.model.selected, Some(1));
+    assert!(session.snapshot()["items"][1]["manualDate"].is_null());
+    assert!(session.snapshot()["preview"]["splitIn"].is_null());
+    assert_eq!(
+        std::fs::read(fixture.0.join("other.mp4")).unwrap(),
+        b"second unchanged source"
+    );
+    assert!(!session.controller.model.tag_path.as_ref().unwrap().exists());
+    session
+        .execute_guarded(
+            Command::Snapshot,
+            Some(generation),
+            Some(protocol::SelectionGuard { index: Some(1) }),
+            &Repaint::default(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn ipc_selection_guard_distinguishes_no_selection_from_no_guard() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let request = parse_request(
+        br#"{"id":1,"expectedSelection":{"index":null},"command":{"type":"snapshot"}}"#,
+    )
+    .unwrap();
+    assert!(
+        session
+            .execute_guarded(
+                request.command,
+                None,
+                request.expected_selection,
+                &Repaint::default()
+            )
+            .is_err()
+    );
+    session.controller.model.selected = None;
+    session
+        .execute_guarded(
+            Command::Snapshot,
+            None,
+            Some(protocol::SelectionGuard { index: None }),
+            &Repaint::default(),
+        )
+        .unwrap();
+    session
+        .execute_guarded(Command::Snapshot, None, None, &Repaint::default())
+        .unwrap();
+    for invalid in [
+        json!({"index": -1}),
+        json!({"index": 0.5}),
+        json!({"index": 0, "path": "other.mp4"}),
+        json!(0),
+    ] {
+        assert!(
+            parse_request(
+                &serde_json::to_vec(&json!({
+                    "id": 1, "command": {"type": "snapshot"}, "expectedSelection": invalid,
+                }))
+                .unwrap()
+            )
+            .is_err()
+        );
+    }
+}

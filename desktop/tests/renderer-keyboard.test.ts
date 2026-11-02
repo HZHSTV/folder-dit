@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { keyboardAction, type KeyboardContext } from "../renderer/keyboard";
+import { guestCommand, keyboardAction, type KeyboardContext } from "../renderer/keyboard";
 
 const context: KeyboardContext = {
   blocked: false,
@@ -136,4 +136,47 @@ test("navigation retains Shift+Enter and leaves focused button activation alone"
     keyboardAction(key("Enter"), { ...context, button: true }),
     null,
   );
+});
+
+test("guest built-in shortcuts preserve video range precedence and never invoke Trash", () => {
+  const guest = {
+    video: true,
+    duration: 12,
+    rules: [{ id: 1, shortcut: "I" }, { id: 2, shortcut: "O" }, { id: 3, shortcut: "R" }, { id: 4, shortcut: "D" }],
+  };
+  for (const [key, markIn] of [["I", true], ["O", false]] as const) {
+    assert.deepEqual(guestCommand({ type: "shortcut", key }, guest), { type: "mark", markIn });
+  }
+  assert.deepEqual(guestCommand({ type: "shortcut", key: "R" }, guest), { type: "generate_label" });
+  assert.equal(guestCommand({ type: "shortcut", key: "D" }, guest), null);
+  assert.equal(guestCommand({ type: "trash" }, guest), null);
+  assert.deepEqual(guestCommand({ type: "toggle_playback" }, guest), { type: "toggle_playback" });
+  assert.deepEqual(guestCommand({ type: "step", forward: true }, guest), { type: "step", forward: true });
+});
+
+test("guest legacy I/O tags remain available when a valid video range is unavailable", () => {
+  const guest = { video: true, duration: null as number | null, rules: [{ id: 1, shortcut: "I" }] };
+  for (const duration of [null, 0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.deepEqual(guestCommand({ type: "shortcut", key: "I" }, { ...guest, duration }), { type: "apply_tag", id: 1 });
+  }
+  assert.deepEqual(guestCommand({ type: "shortcut", key: "I" }, { ...guest, video: false, duration: 12 }), { type: "apply_tag", id: 1 });
+  assert.equal(guestCommand({ type: "shortcut", key: "O" }, guest), null);
+});
+
+test("guest tag dispatch uses canonical modifier shortcuts instead of raw browser characters", () => {
+  const guest = { video: false, duration: null, rules: [
+    { id: 1, shortcut: "Shift+1" },
+    { id: 2, shortcut: "Alt+A" },
+    { id: 3, shortcut: "Ctrl+Alt+Shift+Cmd+A" },
+  ] };
+  const events = [
+    key("!", { code: "Digit1", shiftKey: true }),
+    key("å", { code: "KeyA", altKey: true }),
+    key("A", { ctrlKey: true, altKey: true, shiftKey: true, metaKey: true }),
+  ];
+  events.forEach((event, index) => {
+    const action = keyboardAction(event, context);
+    assert.ok(action?.command);
+    assert.deepEqual(guestCommand(action.command, guest), { type: "apply_tag", id: index + 1 });
+  });
 });

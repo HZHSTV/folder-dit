@@ -1,10 +1,15 @@
-import type { AppState, Command, DesktopAPI, ImageEvent } from '../shared/protocol';
+import type { AppState, BrowserSession, Command, DesktopAPI, ImageEvent } from '../shared/protocol';
 
 interface PollResponse {
   revision: number;
   state: AppState | null;
   images: ImageEvent[];
   error: string | null;
+  session?: BrowserSession;
+}
+interface CommandResponse {
+  state?: AppState;
+  session?: BrowserSession;
 }
 interface ClientOptions {
   token: string;
@@ -13,12 +18,15 @@ interface ClientOptions {
 }
 
 /** The browser has no filesystem/process API. Every mutation goes to the
- * authenticated loopback host, then to Rust's validated controller commands. */
+ * authenticated host, then to Rust's validated controller commands. LAN guests
+ * use a separate restricted listener and never decode or generate media locally. */
 export function createBrowserClient(options: ClientOptions): DesktopAPI & { dispose(): void } {
   let state: AppState | null = null;
   let error: string | null = null;
   let revision = 0;
   let stopped = false;
+  let session: BrowserSession | null = null;
+  const sessions = new Set<(session: BrowserSession) => void>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const states = new Set<(state: AppState) => void>();
   const images = new Set<(image: ImageEvent) => void>();
@@ -48,6 +56,13 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     return result;
   }
 
+  function acceptSession(next: BrowserSession | undefined) {
+    if (!next || (session && next.commandRevision < session.commandRevision)) return;
+    const changed = JSON.stringify(next) !== JSON.stringify(session);
+    session = next;
+    if (changed) sessions.forEach((listener) => listener(next));
+  }
+
   function acceptState(next: AppState) {
     const changedProject = state?.projectGeneration !== next.projectGeneration;
     if (changedProject) {
@@ -67,6 +82,8 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     try {
       const batch = await request<PollResponse>(`/api/poll?after=${revision}`);
       if (stopped) return;
+      if (batch.session && session && batch.session.commandRevision < session.commandRevision) return;
+      acceptSession(batch.session);
       if (batch.state) acceptState(batch.state);
       for (const image of batch.images) {
         const key = image.target === 'preview' ? 'preview' : `thumbnail:${image.index}`;
@@ -85,21 +102,53 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
   }
 
   async function action(name: string, useProject = false): Promise<void> {
+    if (session?.role === 'guest') throw new Error('此操作只能由主机执行');
     const projectGeneration = state?.projectGeneration ?? 0;
+    const expectedSelection = state?.selected ?? null;
+    const commandRevision = session?.commandRevision ?? 0;
     const locale = typeof document === 'undefined' ? undefined : document.documentElement.lang;
     await queue;
-    await request('/api/action', { name, useProject, projectGeneration, locale });
+    await request('/api/action', { name, useProject, projectGeneration, expectedSelection, commandRevision, locale });
   }
 
   // Serialize commands so quick selection/mark/seek actions preserve user order.
   let queue: Promise<void> = Promise.resolve();
   const api: DesktopAPI & { dispose(): void } = {
     command(command: Command) {
+      // Guest dialogs and viewport size are browser-local. They must not pause
+      // the host, clear its modal guard, or trigger a different proxy resolution.
+      if (session?.role === 'guest' && (command.type === 'dialog' || command.type === 'preview_width')) return Promise.resolve();
       const projectGeneration = state?.projectGeneration ?? 0;
-      const run = () => request<void>('/api/command', { command, projectGeneration });
-      const result = queue.then(run);
+      const expectedSelection = state?.selected ?? null;
+      const commandRevision = session?.commandRevision ?? 0;
+      const run = async (): Promise<CommandResponse> => {
+        const result = await request<CommandResponse>('/api/command', { command, projectGeneration, expectedSelection, commandRevision });
+        const current = !result.session || !session || result.session.commandRevision >= session.commandRevision;
+        if (current) acceptSession(result.session);
+        if (result.state && current) acceptState(result.state);
+        return result;
+      };
+      const response = queue.then(run);
+      const result = response.then(() => {});
       queue = result.catch(() => {});
       return result;
+    },
+    async getSession() {
+      const next = await request<BrowserSession>('/api/session');
+      acceptSession(next);
+      return session ?? next;
+    },
+    async setSharing(enabled, address) {
+      if (session?.role === 'guest') throw new Error('共享只能由主机控制');
+      await queue;
+      const next = await request<BrowserSession>('/api/sharing', { enabled, address });
+      acceptSession(next);
+      return session ?? next;
+    },
+    onSession(callback) {
+      sessions.add(callback);
+      if (session) callback(session);
+      return () => { sessions.delete(callback); };
     },
     chooseProject: () => action('chooseProject'),
     chooseMediaTools: () => action('chooseMediaTools'),
@@ -114,8 +163,10 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     async getState() {
       if (state) return state;
       const requestedAtRevision = revision;
-      const result = await request<{ state: AppState | null }>('/api/state');
-      if (result.state && revision === requestedAtRevision) acceptState(result.state);
+      const result = await request<{ state: AppState | null; session?: BrowserSession }>('/api/state');
+      const current = revision === requestedAtRevision && (!result.session || !session || result.session.commandRevision >= session.commandRevision);
+      if (current) acceptSession(result.session);
+      if (result.state && current) acceptState(result.state);
       return state;
     },
     onState(callback) {
@@ -136,7 +187,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     dispose() {
       stopped = true;
       clearTimeout(timer);
-      states.clear(); images.clear(); errors.clear(); cachedImages.clear();
+      states.clear(); images.clear(); errors.clear(); sessions.clear(); cachedImages.clear();
     },
   };
   void poll();

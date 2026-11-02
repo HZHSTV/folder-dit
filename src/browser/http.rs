@@ -39,8 +39,30 @@ pub(super) fn serve(
     bridge: Arc<Bridge>,
     actions: mpsc::SyncSender<NativeAction>,
 ) {
-    while !bridge.stopping.load(Ordering::Relaxed) {
-        let (stream, _) = match server.accept() {
+    serve_with_access(server, bridge, actions, None);
+}
+
+pub(super) fn serve_guest(
+    server: TcpListener,
+    bridge: Arc<Bridge>,
+    actions: mpsc::SyncSender<NativeAction>,
+    guest: super::sharing::GuestAccess,
+) {
+    serve_with_access(server, bridge, actions, Some(guest));
+}
+
+fn serve_with_access(
+    server: TcpListener,
+    bridge: Arc<Bridge>,
+    actions: mpsc::SyncSender<NativeAction>,
+    guest: Option<super::sharing::GuestAccess>,
+) {
+    while !bridge.stopping.load(Ordering::Relaxed)
+        && guest
+            .as_ref()
+            .is_none_or(|guest| guest.active.load(Ordering::Acquire))
+    {
+        let (stream, peer) = match server.accept() {
             Ok(connection) => connection,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(10));
@@ -48,20 +70,38 @@ pub(super) fn serve(
             }
             Err(_) => break,
         };
+        if guest.is_some() && !super::sharing::permitted_peer(peer.ip()) {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            continue;
+        }
+        // Reserve at least four request slots for the loopback owner, even if
+        // unauthenticated LAN peers send slow/incomplete requests.
+        if guest.is_some() && bridge.guest_requests.fetch_add(1, Ordering::Relaxed) >= 4 {
+            bridge.guest_requests.fetch_sub(1, Ordering::Relaxed);
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            continue;
+        }
         // Claim the slot before parsing headers or reading a body. Both accepted
         // sockets and their workers are bounded, including unauthenticated peers.
         if bridge.requests.fetch_add(1, Ordering::Relaxed) >= 8 {
             bridge.requests.fetch_sub(1, Ordering::Relaxed);
+            if guest.is_some() {
+                bridge.guest_requests.fetch_sub(1, Ordering::Relaxed);
+            }
             let _ = stream.shutdown(std::net::Shutdown::Both);
             continue;
         }
         let bridge = Arc::clone(&bridge);
         let actions = actions.clone();
+        let guest = guest.clone();
         std::thread::spawn(move || {
             if let Ok(request) = read_request(stream) {
-                handle(request, &bridge, &actions);
+                handle(request, &bridge, &actions, guest.as_ref());
             }
             bridge.requests.fetch_sub(1, Ordering::Relaxed);
+            if guest.is_some() {
+                bridge.guest_requests.fetch_sub(1, Ordering::Relaxed);
+            }
         });
     }
 }
@@ -184,7 +224,22 @@ fn trusted_request(
         && site.is_none_or(|site| site == "same-origin" || site == "none")
 }
 
-fn handle(mut request: Request, bridge: &Bridge, actions: &mpsc::SyncSender<NativeAction>) {
+fn handle(
+    mut request: Request,
+    bridge: &Arc<Bridge>,
+    actions: &mpsc::SyncSender<NativeAction>,
+    guest: Option<&super::sharing::GuestAccess>,
+) {
+    if guest.is_some_and(|guest| !guest.active.load(Ordering::Acquire)) {
+        respond_json(
+            request,
+            403,
+            json!({"error":"共享已停止，请向主机获取新的邀请链接"}),
+        );
+        return;
+    }
+    let origin = guest.map_or(bridge.origin.as_str(), |guest| guest.origin.as_str());
+    let token = guest.map_or(bridge.token.as_str(), |guest| guest.token.as_str());
     let url = request.url().to_owned();
     let path = url.split('?').next().unwrap_or(&url);
     // An external link/default-browser launch is a cross-site top-level
@@ -203,7 +258,7 @@ fn handle(mut request: Request, bridge: &Bridge, actions: &mpsc::SyncSender<Nati
         } else {
             None
         },
-        &bridge.origin,
+        origin,
     ) {
         respond(request, 403, "text/plain", b"Forbidden origin".to_vec());
         return;
@@ -226,14 +281,14 @@ fn handle(mut request: Request, bridge: &Bridge, actions: &mpsc::SyncSender<Nati
     if path == "/api/disconnect" && request.method() == &Method::Post {
         let valid = body(&mut request)
             .ok()
-            .is_some_and(|value| value["token"] == bridge.token);
-        if valid {
+            .is_some_and(|value| value["token"] == token);
+        if valid && guest.is_none() {
             *bridge.disconnect_at.lock().unwrap() = Some(Instant::now() + Duration::from_secs(8));
         }
         respond_json(request, if valid { 200 } else { 401 }, json!({"ok":valid}));
         return;
     }
-    let authorization = format!("Bearer {}", bridge.token);
+    let authorization = format!("Bearer {token}");
     if header(&request, "Authorization") != Some(authorization.as_str()) {
         respond_json(
             request,
@@ -242,20 +297,80 @@ fn handle(mut request: Request, bridge: &Bridge, actions: &mpsc::SyncSender<Nati
         );
         return;
     }
-    bridge.touch();
+    if guest.is_none() {
+        bridge.touch();
+    }
+    // Pair snapshots and the collaboration revision atomically. A client must
+    // never see an old snapshot carrying a newer command revision.
+    let _serial = bridge.command_gate.lock().unwrap();
+    if guest.is_some_and(|guest| !guest.active.load(Ordering::Acquire)) {
+        respond_json(request, 403, json!({"error":"共享已停止"}));
+        return;
+    }
     match (request.method().clone(), path) {
-        (Method::Get, "/api/state") => respond_json(request, 200, json!({"state":bridge.state()})),
+        (Method::Get, "/api/state") => {
+            let value = json!({"state":bridge.state(), "session":super::sharing::session(bridge, guest.is_some())});
+            drop(_serial);
+            respond_guest_json(request, value, guest);
+        }
+        (Method::Get, "/api/session") => {
+            let value = super::sharing::session(bridge, guest.is_some());
+            drop(_serial);
+            respond_guest_json(request, value, guest);
+        }
+        (Method::Post, "/api/sharing") if guest.is_none() => {
+            let result = body(&mut request).and_then(|value| {
+                let enabled = value["enabled"].as_bool().ok_or("缺少共享开关")?;
+                if enabled {
+                    if bridge.dialog_open.load(Ordering::Acquire) {
+                        return Err("请先完成本地文件选择".into());
+                    }
+                    if bridge
+                        .state()
+                        .is_none_or(|state| state["projectRoot"].is_null())
+                    {
+                        return Err("请先打开要共享的项目".into());
+                    }
+                    let address = value["address"].as_str().ok_or("请选择本机局域网地址")?;
+                    let sharing = super::sharing::Sharing::start(
+                        address,
+                        Arc::clone(bridge),
+                        actions.clone(),
+                    )?;
+                    *bridge.sharing.lock().unwrap() = Some(sharing);
+                } else {
+                    bridge.sharing.lock().unwrap().take();
+                }
+                bridge.command_revision.fetch_add(1, Ordering::AcqRel);
+                Ok(())
+            });
+            let session = super::sharing::session(bridge, false);
+            drop(_serial);
+            match result {
+                Ok(()) => respond_json(request, 200, session),
+                Err(error) => respond_result(request, Err(error)),
+            }
+        }
         (Method::Get, "/api/poll") => {
             let after = url
                 .split_once("?after=")
                 .and_then(|(_, value)| value.parse::<u64>().ok())
                 .unwrap_or(0);
-            respond_json(request, 200, bridge.poll(after));
+            let mut batch = bridge.poll(after);
+            batch["session"] = super::sharing::session(bridge, guest.is_some());
+            drop(_serial);
+            respond_guest_json(request, batch, guest);
         }
         (Method::Post, "/api/command") => {
             let result = body(&mut request).and_then(|value| {
                 let command = &value["command"];
                 let kind = command["type"].as_str().ok_or("缺少操作类型")?;
+                if guest.is_some_and(|guest| !guest.active.load(Ordering::Acquire)) {
+                    return Err("共享已停止".into());
+                }
+                if guest.is_some() && !guest_command_allowed(kind) {
+                    return Err("此操作只能由主机执行".into());
+                }
                 if !renderer_command_allowed(kind) {
                     return Err("此操作只能通过本地文件对话框执行".into());
                 }
@@ -273,17 +388,47 @@ fn handle(mut request: Request, bridge: &Bridge, actions: &mpsc::SyncSender<Nati
                 {
                     return Err("素材列表已更新，请重试此操作".into());
                 }
+                let shared = guest.is_some() || bridge.sharing.lock().unwrap().is_some();
+                let changes_shared_state =
+                    !matches!(kind, "thumbnails" | "preview_width" | "dialog");
+                if shared
+                    && changes_shared_state
+                    && value["commandRevision"].as_u64()
+                        != Some(bridge.command_revision.load(Ordering::Acquire))
+                {
+                    return Err("其他协作者已更新工作区，请等待界面刷新后重试".into());
+                }
+                let selection = if selection_command(kind) {
+                    let expected = value
+                        .get("expectedSelection")
+                        .ok_or("缺少所选素材状态，请刷新界面")?;
+                    if !(expected.is_null() || expected.as_u64().is_some()) {
+                        return Err("所选素材状态无效".into());
+                    }
+                    Some(json!({"index":expected}))
+                } else {
+                    None
+                };
                 let scope =
                     if matches!(kind, "preview_width" | "dialog" | "appearance" | "language") {
                         None
                     } else {
                         value["projectGeneration"].as_u64()
                     };
-                bridge.command_scoped(command.clone(), scope)
+                let result = bridge.command_guarded(command.clone(), scope, selection);
+                if changes_shared_state {
+                    bridge.command_revision.fetch_add(1, Ordering::AcqRel);
+                }
+                result
             });
-            respond_result(request, result);
+            let value = json!({"ok":true,"state":bridge.state(),"session":super::sharing::session(bridge, guest.is_some())});
+            drop(_serial);
+            match result {
+                Ok(()) => respond_guest_json(request, value, guest),
+                Err(error) => respond_result(request, Err(error)),
+            }
         }
-        (Method::Post, "/api/action") => {
+        (Method::Post, "/api/action") if guest.is_none() => {
             let value = match body(&mut request) {
                 Ok(value) => value,
                 Err(error) => {
@@ -335,25 +480,69 @@ fn handle(mut request: Request, bridge: &Bridge, actions: &mpsc::SyncSender<Nati
                 }
                 Some(generation)
             };
+            if bridge.sharing.lock().unwrap().is_some()
+                && value["commandRevision"].as_u64()
+                    != Some(bridge.command_revision.load(Ordering::Acquire))
+            {
+                respond_result(
+                    request,
+                    Err("协作工作区已更新，请等待界面刷新后重试".into()),
+                );
+                return;
+            }
+            let selection = if name == "exportRange" {
+                let Some(expected) = value.get("expectedSelection") else {
+                    respond_result(request, Err("缺少所选素材状态，请刷新界面".into()));
+                    return;
+                };
+                if bridge
+                    .state()
+                    .is_none_or(|state| state["selected"] != *expected)
+                {
+                    respond_result(request, Err("所选素材已改变，请重新设置导出范围".into()));
+                    return;
+                }
+                Some(json!({"index":expected}))
+            } else {
+                None
+            };
             if bridge.dialog_open.swap(true, Ordering::Relaxed) {
                 respond_result(request, Err("已有文件选择窗口打开".into()));
                 return;
             }
             let (reply, response) = mpsc::sync_channel(1);
-            let result = match actions.try_send(NativeAction {
+            let sent = actions.try_send(NativeAction {
                 name: name.into(),
+                language,
                 use_project: value["useProject"] == true,
                 generation,
-                language,
+                selection,
                 reply,
-            }) {
+            });
+            // Native dialogs may remain open indefinitely. Their explicit guard
+            // blocks commands while polls and Stop sharing stay responsive.
+            drop(_serial);
+            let result = match sent {
                 Ok(()) => response.recv().unwrap_or_else(|_| Err("应用已关闭".into())),
                 Err(_) => Err("无法打开本地文件选择窗口".into()),
             };
+            let serial = bridge.command_gate.lock().unwrap();
+            bridge.command_revision.fetch_add(1, Ordering::AcqRel);
             bridge.dialog_open.store(false, Ordering::Relaxed);
+            drop(serial);
             respond_result(request, result);
         }
         _ => respond_json(request, 404, json!({"error":"Unknown endpoint"})),
+    }
+}
+
+// Recheck after snapshot construction: the IPC reader can revoke a sharing
+// session during an owner project switch independently of the HTTP command gate.
+fn respond_guest_json(request: Request, value: Value, guest: Option<&super::sharing::GuestAccess>) {
+    if guest.is_some_and(|guest| !guest.active.load(Ordering::Acquire)) {
+        respond_json(request, 403, json!({"error":"共享已停止"}));
+    } else {
+        respond_json(request, 200, value);
     }
 }
 
@@ -402,6 +591,58 @@ fn renderer_command_allowed(kind: &str) -> bool {
     )
 }
 
+fn native_language(value: Option<&Value>) -> Result<folder::appearance::Language, String> {
+    use folder::appearance::Language;
+    match value {
+        // Legacy clients have no resolved browser locale to send.
+        None => Ok(Language::SimplifiedChinese),
+        Some(value) if value == "zh-CN" => Ok(Language::SimplifiedChinese),
+        Some(value) if value == "en" => Ok(Language::English),
+        _ => Err("原生对话框语言无效".into()),
+    }
+}
+
+fn guest_command_allowed(kind: &str) -> bool {
+    matches!(
+        kind,
+        "select"
+            | "navigate"
+            | "filters"
+            | "toggle_playback"
+            | "seek"
+            | "step"
+            | "mark"
+            | "clear_mark"
+            | "clear_range"
+            | "generate_label"
+            | "clear_label"
+            | "apply_tag"
+            | "clear_tag"
+            | "manual_date"
+            | "thumbnails"
+    )
+}
+
+fn selection_command(kind: &str) -> bool {
+    matches!(
+        kind,
+        "navigate"
+            | "toggle_playback"
+            | "seek"
+            | "step"
+            | "mark"
+            | "clear_mark"
+            | "clear_range"
+            | "generate_label"
+            | "clear_label"
+            | "apply_tag"
+            | "clear_tag"
+            | "manual_date"
+            | "trash"
+            | "shortcut"
+    )
+}
+
 fn body(request: &mut Request) -> Result<Value, String> {
     let mut bytes = Vec::new();
     request
@@ -446,6 +687,28 @@ fn respond(mut request: Request, status: u16, mime: &str, bytes: Vec<u8>) {
 mod tests {
     use super::*;
     #[test]
+    fn native_dialog_language_accepts_only_resolved_supported_locales() {
+        use folder::appearance::Language;
+        assert_eq!(native_language(None).unwrap(), Language::SimplifiedChinese);
+        assert_eq!(
+            native_language(Some(&json!("en"))).unwrap(),
+            Language::English
+        );
+        assert_eq!(
+            native_language(Some(&json!("zh-CN"))).unwrap(),
+            Language::SimplifiedChinese
+        );
+        for value in [
+            json!("auto"),
+            json!("fr"),
+            json!("en-US"),
+            json!(null),
+            json!(2),
+        ] {
+            assert!(native_language(Some(&value)).is_err());
+        }
+    }
+    #[test]
     fn rejects_remote_origins_and_dns_rebinding() {
         let origin = "http://127.0.0.1:1234";
         assert!(trusted_request(
@@ -475,6 +738,39 @@ mod tests {
         ));
     }
     #[test]
+    fn guest_commands_exclude_file_mutations_settings_and_generic_shortcuts() {
+        for command in [
+            "trash",
+            "shortcut",
+            "save_rule",
+            "delete_rule",
+            "generate_all_labels",
+            "execute_organization",
+            "appearance",
+            "language",
+            "autoplay",
+            "preview_width",
+            "dialog",
+            "open_project",
+            "shutdown",
+        ] {
+            assert!(!guest_command_allowed(command), "allowed {command}");
+        }
+        for command in [
+            "select",
+            "seek",
+            "mark",
+            "apply_tag",
+            "manual_date",
+            "generate_label",
+            "clear_label",
+            "thumbnails",
+        ] {
+            assert!(guest_command_allowed(command), "rejected {command}");
+        }
+    }
+
+    #[test]
     fn browser_commands_cannot_supply_filesystem_destinations() {
         for command in [
             "open_project",
@@ -489,44 +785,6 @@ mod tests {
         }
         for command in ["select", "seek", "mark", "save_rule", "trash"] {
             assert!(renderer_command_allowed(command));
-        }
-    }
-}
-
-fn native_language(value: Option<&Value>) -> Result<folder::appearance::Language, String> {
-    use folder::appearance::Language;
-    match value {
-        // Legacy clients have no resolved browser locale to send.
-        None => Ok(Language::SimplifiedChinese),
-        Some(value) if value == "zh-CN" => Ok(Language::SimplifiedChinese),
-        Some(value) if value == "en" => Ok(Language::English),
-        _ => Err("原生对话框语言无效".into()),
-    }
-}
-
-#[cfg(test)]
-mod locale_tests {
-    use super::*;
-    #[test]
-    fn native_dialog_language_accepts_only_resolved_supported_locales() {
-        use folder::appearance::Language;
-        assert_eq!(native_language(None).unwrap(), Language::SimplifiedChinese);
-        assert_eq!(
-            native_language(Some(&json!("en"))).unwrap(),
-            Language::English
-        );
-        assert_eq!(
-            native_language(Some(&json!("zh-CN"))).unwrap(),
-            Language::SimplifiedChinese
-        );
-        for value in [
-            json!("auto"),
-            json!("fr"),
-            json!("en-US"),
-            json!(null),
-            json!(2),
-        ] {
-            assert!(native_language(Some(&value)).is_err());
         }
     }
 }

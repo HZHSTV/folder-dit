@@ -1,8 +1,10 @@
-//! Loopback-only browser host. Native dialogs stay here; application actions
-//! travel over a private child-process JSONL pipe to the existing controller.
+//! Loopback owner browser host with an explicit, restricted private-LAN guest
+//! listener. Native dialogs stay here; application actions travel over a private
+//! child-process JSONL pipe to the existing controller.
 mod bridge;
 mod http;
 mod process;
+mod sharing;
 
 use bridge::Bridge;
 use serde_json::json;
@@ -20,9 +22,10 @@ mod assets {
 
 pub(crate) struct NativeAction {
     pub(crate) name: String,
+    pub(crate) language: folder::appearance::Language,
     pub(crate) use_project: bool,
     pub(crate) generation: Option<u64>,
-    pub(crate) language: folder::appearance::Language,
+    pub(crate) selection: Option<serde_json::Value>,
     pub(crate) reply: mpsc::SyncSender<Result<(), String>>,
 }
 
@@ -36,9 +39,7 @@ pub(crate) fn run(auto_open: bool, project: Option<std::path::PathBuf>) -> Resul
         .map_err(|error| error.to_string())?;
     let address = server.local_addr().map_err(|error| error.to_string())?;
     let origin = format!("http://{address}");
-    let mut random = [0u8; 32];
-    getrandom::fill(&mut random).map_err(|error| format!("无法生成本地会话令牌：{error}"))?;
-    let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+    let token = session_token()?;
     let bridge = Bridge::start(origin.clone(), token.clone())?;
     if let Some(path) = project
         && let Err(error) = bridge.command(json!({"type":"open_project", "path":path}))
@@ -114,7 +115,14 @@ pub(crate) fn run(auto_open: bool, project: Option<std::path::PathBuf>) -> Resul
     Ok(())
 }
 
+pub(super) fn session_token() -> Result<String, String> {
+    let mut random = [0u8; 32];
+    getrandom::fill(&mut random).map_err(|error| format!("无法生成会话令牌：{error}"))?;
+    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
+    initialize_native_dialogs();
     let title = |chinese, english| {
         if action.language == folder::appearance::Language::English {
             english
@@ -122,7 +130,6 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
             chinese
         }
     };
-    initialize_native_dialogs();
     let root = bridge
         .state()
         .and_then(|state| state["projectRoot"].as_str().map(String::from));
@@ -207,7 +214,11 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
             if kind != "open_project" && current != root {
                 return Err("项目已改变，请重新选择".into());
             }
-            bridge.command_scoped(json!({"type":kind,"path":path}), action.generation)?;
+            bridge.command_guarded(
+                json!({"type":kind,"path":path}),
+                action.generation,
+                action.selection.clone(),
+            )?;
         }
         Ok(())
     })();
