@@ -82,7 +82,7 @@ mod tests {
             "/Users/private-owner/Projects/Footage",
             "C:\\Users\\private-owner\\Footage",
         ] {
-            let owner = json!({"error":format!("Read failed: {root}/private.log"), "state":{
+            let owner = json!({"stateRevision":42,"error":format!("Read failed: {root}/private.log"), "state":{
                 "projectRoot":root, "projectGeneration":9, "selected":0,
                 "message":format!("Saved {root}/database.sqlite3"),
                 "tagError":format!("Database error at {root}"), "configError":null,
@@ -97,6 +97,7 @@ mod tests {
             }});
             let mut guest = owner.clone();
             redact_payload(&mut guest);
+            assert_eq!(guest["stateRevision"], 42);
             assert_eq!(owner["state"]["projectRoot"], root);
             assert_eq!(guest["state"]["projectRoot"], "Footage");
             assert!(!guest.to_string().contains("private"));

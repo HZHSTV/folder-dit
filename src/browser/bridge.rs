@@ -26,6 +26,24 @@ pub(super) struct Events {
 }
 
 impl Events {
+    fn current_state(&self) -> Option<&(u64, Value)> {
+        self.state.as_ref().filter(|_| self.error.is_none())
+    }
+
+    fn state_revision(&self) -> u64 {
+        // A failed bridge withholds data, but its ordering watermark must not
+        // move backwards and allow an older in-flight response to become fresh.
+        self.state.as_ref().map_or(0, |(revision, _)| *revision)
+    }
+
+    fn snapshot(&self) -> Value {
+        let state = self.current_state();
+        json!({
+            "stateRevision": self.state_revision(),
+            "state": state.map(|(_, state)| state),
+        })
+    }
+
     fn project_scope(&self) -> Option<ProjectScope> {
         let (_, state) = self.state.as_ref()?;
         Some(ProjectScope {
@@ -71,7 +89,8 @@ impl Events {
     pub(super) fn since(&self, after: u64) -> Value {
         json!({
             "revision": self.revision,
-            "state": self.state.as_ref().filter(|(revision, _)| self.error.is_none() && *revision > after).map(|(_, state)| state),
+            "stateRevision": self.state_revision(),
+            "state": self.current_state().filter(|(revision, _)| *revision > after).map(|(_, state)| state),
             "images": self.images.iter().filter(|(revision, _)| self.error.is_none() && *revision > after).map(|(_, image)| image).collect::<Vec<_>>(),
             "error": self.error,
         })
@@ -298,6 +317,16 @@ impl Bridge {
             return None;
         }
         events.state.as_ref().map(|(_, state)| state.clone())
+    }
+
+    pub(super) fn snapshot(&self) -> Value {
+        // Both fields must come from the same events-lock acquisition: the IPC
+        // reader publishes autonomous preview updates outside command_gate.
+        self.events.lock().unwrap().snapshot()
+    }
+
+    pub(super) fn state_revision(&self) -> u64 {
+        self.events.lock().unwrap().state_revision()
     }
 
     pub(super) fn poll(&self, after: u64) -> Value {
@@ -703,8 +732,52 @@ mod tests {
         let poll = events.since(0);
         assert_eq!(poll["revision"], revision);
         assert!(poll["state"].is_null());
+        assert_eq!(poll["stateRevision"], 1);
+        assert_eq!(events.snapshot(), json!({"state":null,"stateRevision":1}));
         assert_eq!(poll["images"], json!([]));
         assert_eq!(poll["error"], "synchronization failed");
+    }
+
+    #[test]
+    fn snapshots_pair_their_state_with_its_event_revision() {
+        let mut events = Events::default();
+        assert_eq!(events.snapshot(), json!({"state":null,"stateRevision":0}));
+        assert_eq!(events.since(0)["stateRevision"], 0);
+        events.accept(json!({"event":"state","state":{"preview":{"seconds":1}}}));
+        let delayed = events.snapshot();
+        // Preview ticks need no command acknowledgement or commandRevision
+        // change, but must make the previously captured response distinguishable.
+        events.accept(json!({"event":"state","state":{"preview":{"seconds":5}}}));
+        let current = events.snapshot();
+        assert_eq!(delayed["stateRevision"], 1);
+        assert_eq!(delayed["state"]["preview"]["seconds"], 1);
+        assert_eq!(current["stateRevision"], 2);
+        assert_eq!(current["state"]["preview"]["seconds"], 5);
+        assert_eq!(events.since(0)["stateRevision"], current["stateRevision"]);
+    }
+
+    #[test]
+    fn image_only_polls_keep_the_state_version_separate_from_the_cursor() {
+        let mut events = Events::default();
+        events.accept(json!({"event":"state","state":{"preview":{"seconds":1}}}));
+        events.accept(json!({"event":"image","target":"preview","dataUrl":"frame"}));
+        let image_only = events.since(1);
+        assert_eq!(image_only["revision"], 2);
+        assert_eq!(image_only["stateRevision"], 1);
+        assert!(image_only["state"].is_null());
+        assert_eq!(image_only["images"].as_array().unwrap().len(), 1);
+        let caught_up = events.since(2);
+        assert_eq!(caught_up["revision"], 2);
+        assert_eq!(caught_up["stateRevision"], 1);
+        assert!(caught_up["state"].is_null());
+        assert!(caught_up["images"].as_array().unwrap().is_empty());
+        assert_eq!(events.snapshot()["stateRevision"], 1);
+        events.accept(json!({"event":"state","state":{"preview":{"seconds":5}}}));
+        let next = events.since(2);
+        assert_eq!(next["revision"], 3);
+        assert_eq!(next["stateRevision"], 3);
+        assert_eq!(next["state"]["preview"]["seconds"], 5);
+        assert!(next["images"].as_array().unwrap().is_empty());
     }
 
     #[test]
