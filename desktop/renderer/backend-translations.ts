@@ -1,7 +1,23 @@
 /** Anchored translations of application-authored Rust/transport messages.
  * Captured filenames, paths, labels, and unrecognized external diagnostics stay
  * literal. Keep these keys synchronized when their owning Rust messages change. */
+const copyErrors: Record<string, string> = {
+  "只能复制文件": "Only regular files can be copied",
+  "文件操作已取消": "File operation cancelled",
+  "复制后的文件大小与原文件不一致": "The copied file size does not match the source",
+  "复制后的文件哈希校验失败，原文件已保留": "Copied file hash verification failed; the source was preserved",
+  "FastCopy 复制后的文件大小与原文件不一致": "The FastCopy output size does not match the source",
+  "FastCopy 复制超时": "FastCopy timed out",
+  "FastCopy 初始线程挂起状态无效": "Invalid FastCopy initial thread suspension state",
+  "无法找到 FastCopy 初始线程": "Unable to find the FastCopy initial thread",
+  "FastCopy 进程清理超时": "FastCopy process cleanup timed out",
+  "FastCopy 进程列表不完整": "The FastCopy process list is incomplete",
+  "FastCopy 进程标识无效": "Invalid FastCopy process identifier",
+  "无法创建 FastCopy 临时目录": "Unable to create a FastCopy temporary folder",
+};
+
 export const backendEnglish: Record<string, string> = {
+  ...copyErrors,
   "请先打开项目，再使用标记快捷键": "Open a project before using tag shortcuts",
   "请先选择一个素材，再使用标记快捷键": "Select media before using tag shortcuts",
   "快捷键格式应为 A、1、Ctrl+A、Shift+1 等": "Use shortcut formats such as A, 1, Ctrl+A, or Shift+1",
@@ -271,6 +287,29 @@ const errorPrefixes: Record<string, string> = {
 };
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+// These are errors from the copy engine, not arbitrary nested application
+// messages. Unknown OS diagnostics must stay opaque, even when they start with
+// Chinese text that another translator recognizes.
+function translateCopyError(message: string): string | null {
+  if (Object.hasOwn(copyErrors, message)) return copyErrors[message];
+  const status = /^FastCopy 复制失败（([^（）\r\n]+)）$/.exec(message);
+  return status ? `FastCopy failed (${status[1]})` : null;
+}
+
+const fastCopyCleanupPattern = /^(?:(.*?)；)?无法确认 FastCopy 进程已退出：(.*)$/s;
+const knownFastCopyCleanupPattern = new RegExp(
+  `^(?:(${Object.keys(copyErrors).map(escapeRegExp).join("|")}|FastCopy 复制失败（[^（）\\r\\n]+）)；)?无法确认 FastCopy 进程已退出：(.*)$`, "s",
+);
+function translateFastCopyCleanup(match: RegExpExecArray): string {
+  const operation = match[1];
+  const retainedMarker = "；已保留临时目录 ";
+  const retainedAt = match[2].indexOf(retainedMarker);
+  const cleanup = retainedAt < 0 ? match[2] : match[2].slice(0, retainedAt);
+  // Split once: the retained path can itself contain punctuation or marker text.
+  const retained = retainedAt < 0 ? "" : `; temporary folder retained: ${match[2].slice(retainedAt + retainedMarker.length)}`;
+  return `${operation ? `${translateCopyError(operation) ?? operation}; ` : ""}Unable to confirm that the FastCopy process exited: ${translateCopyError(cleanup) ?? cleanup}${retained}`;
+}
+
 // Organization reports prefix validation failures with a literal source path.
 // Recognize only the known complete reasons; never split arbitrary diagnostics.
 function translateOrganizationIssue(message: string, nested: NestedTranslation): string {
@@ -290,11 +329,27 @@ function translateOrganizationIssue(message: string, nested: NestedTranslation):
       return `${message.slice(0, -suffix.length)}: ${nested(reason)}`;
     }
   }
+  // Only this report adds a source path before a copy error. Try complete known
+  // errors, leaving colons and error-like text inside the path untouched.
+  for (let separator = message.indexOf("："); separator >= 0; separator = message.indexOf("：", separator + 1)) {
+    const failure = message.slice(separator + 1);
+    const direct = translateCopyError(failure);
+    const cleanup = fastCopyCleanupPattern.exec(failure);
+    if (direct !== null || (cleanup && (!cleanup[1] || translateCopyError(cleanup[1]) !== null))) {
+      return `${message.slice(0, separator)}: ${direct ?? translateFastCopyCleanup(cleanup!)}`;
+    }
+  }
+  // Within the report the operation may be an opaque OS error, preceded by the
+  // source path. Keep that entire prefix literal instead of guessing its split.
+  const cleanup = fastCopyCleanupPattern.exec(message);
+  if (cleanup) return translateFastCopyCleanup(cleanup);
   return nested(message);
 }
 
 export const backendPatterns: readonly BackendPattern[] = [
   [/^(目录整理已取消|目录整理完成)：移动 (\d+) 个，失败 (\d+) 个；已完成的移动和标签已保留(?:；首个问题：(.*))?$/s, (m, nested) => `${m[1] === "目录整理已取消" ? "Organization cancelled" : "Organization complete"}: moved ${m[2]}, failed ${m[3]}. Completed moves and tags were retained${m[4] ? `; first issue: ${translateOrganizationIssue(m[4], nested)}` : ""}`],
+  [/^FastCopy 复制失败（([^（）\r\n]+)）$/, (m) => `FastCopy failed (${m[1]})`],
+  [knownFastCopyCleanupPattern, (m) => translateFastCopyCleanup(m)],
   [/^代理编码失败（(.*)）：(.*)$/s, (m) => `Proxy encoding failed (${m[1]}): ${m[2]}`],
   [/^当前视频缓冲：第 (\d+) 段$/, (m) => `Current video buffer: chunk ${m[1]}`],
   [/^闲时代理：(.+) · 第 (\d+) 段$/, (m) => `Idle proxies: ${m[1]} · chunk ${m[2]}`],
