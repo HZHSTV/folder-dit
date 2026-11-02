@@ -102,7 +102,7 @@ impl Session {
             "proxyLocationNeeded": model.show_proxy_location,
             "proxyStatus": proxy_status,
             "mediaTools": { "checking": model.media_tools_checking, "error": model.media_tools_error, "platform": std::env::consts::OS },
-            "preferences": { "autoplay": model.preferences.autoplay, "fileView": model.preferences.file_view, "copyVerifyHash": model.preferences.copy_verify_hash, "idleRender": model.preferences.proxy.idle_render, "hardwareDecode": model.preferences.video.decode == folder::preferences::AccelerationMode::Hardware, "hardwareDecodeAvailable": cfg!(any(target_os = "macos", target_os = "windows")), "video": model.preferences.video },
+            "preferences": { "autoplay": model.preferences.autoplay, "playbackSpeed": model.preferences.playback_speed, "fileView": model.preferences.file_view, "copyVerifyHash": model.preferences.copy_verify_hash, "idleRender": model.preferences.proxy.idle_render, "hardwareDecode": model.preferences.video.decode == folder::preferences::AccelerationMode::Hardware, "hardwareDecodeAvailable": cfg!(any(target_os = "macos", target_os = "windows")), "video": model.preferences.video },
             "filters": { "query": model.query, "tagQuery": model.tag_query, "dateFrom": model.date_from_query, "dateTo": model.date_to_query },
             "preview": {
                 "seconds": model.preview_seconds,

@@ -58,6 +58,9 @@ pub(super) enum Command {
         date_from: String,
         date_to: String,
     },
+    PlaybackSpeed {
+        speed: f64,
+    },
     Autoplay {
         enabled: bool,
     },

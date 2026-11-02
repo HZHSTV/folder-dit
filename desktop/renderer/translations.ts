@@ -1,5 +1,13 @@
 /** Source-language keys keep existing Simplified Chinese copy authoritative. */
 export const componentEnglish: Record<string, string> = {
+  "播放控件": "Playback controls",
+  "减慢播放速度": "Slower playback",
+  "加快播放速度": "Faster playback",
+  "暂停（空格）": "Pause (Space)",
+  "播放（空格）": "Play (Space)",
+  "恢复正常速度（1×）": "Reset to normal speed (1×)",
+  "播放速度 {speed}×，点击恢复 1×": "Playback speed {speed}×; reset to 1×",
+  "选择素材以开始预览": "Select media to preview",
   "分类操作区": "Classification",
   "素材信息": "Media details",
   "尚未选择素材": "No media selected",

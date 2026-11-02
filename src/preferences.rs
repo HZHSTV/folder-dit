@@ -13,6 +13,7 @@ static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 pub struct ProjectConfig {
     pub version: u32,
     pub autoplay: bool,
+    pub playback_speed: PlaybackSpeed,
     pub file_view: FileView,
     pub copy_verify_hash: bool,
     pub video: VideoPreferences,
@@ -24,11 +25,48 @@ impl Default for ProjectConfig {
         Self {
             version: 1,
             autoplay: true,
+            playback_speed: PlaybackSpeed::default(),
             file_view: FileView::default(),
             copy_verify_hash: true,
             video: VideoPreferences::default(),
             proxy: ProxyPreferences::default(),
         }
+    }
+}
+
+/// Validated review speeds, represented as percentages internally so project
+/// settings retain exact equality and invalid/NaN values cannot reach timers.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(try_from = "f64", into = "f64")]
+pub struct PlaybackSpeed(u16);
+
+impl Default for PlaybackSpeed {
+    fn default() -> Self {
+        Self(100)
+    }
+}
+
+impl PlaybackSpeed {
+    pub fn multiplier(self) -> f64 {
+        f64::from(self.0) / 100.0
+    }
+}
+
+impl TryFrom<f64> for PlaybackSpeed {
+    type Error = String;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        [25, 50, 75, 100, 125, 150, 200, 400]
+            .into_iter()
+            .find(|percent| f64::from(*percent) / 100.0 == value)
+            .map(Self)
+            .ok_or_else(|| "播放速度必须为 0.25、0.5、0.75、1、1.25、1.5、2 或 4 倍".into())
+    }
+}
+
+impl From<PlaybackSpeed> for f64 {
+    fn from(value: PlaybackSpeed) -> Self {
+        value.multiplier()
     }
 }
 
@@ -397,6 +435,7 @@ mod tests {
         let fixture = Fixture::new();
         let config = ProjectConfig::load(&fixture.0).unwrap();
         assert!(config.autoplay);
+        assert_eq!(config.playback_speed.multiplier(), 1.0);
         assert!(config.copy_verify_hash);
         assert!(config.proxy.idle_render);
         assert_eq!(config.proxy.hardware_decode, cfg!(target_os = "macos"));
@@ -668,5 +707,30 @@ mod tests {
         let migrated = ProjectConfig::migrate_legacy(&fixture.0).unwrap();
         assert_eq!(migrated.proxy.directory, Some(custom.clone()));
         assert_eq!(migrated.resolved_proxy_directory(&fixture.0), Some(custom));
+    }
+
+    #[test]
+    fn playback_speed_roundtrips_and_invalid_existing_values_are_preserved() {
+        let fixture = Fixture::new();
+        for rate in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0] {
+            let config = ProjectConfig {
+                playback_speed: PlaybackSpeed::try_from(rate).unwrap(),
+                ..ProjectConfig::default()
+            };
+            config.save(&fixture.0).unwrap();
+            assert_eq!(ProjectConfig::load(&fixture.0).unwrap(), config);
+            let json: serde_json::Value =
+                serde_json::from_slice(&fs::read(fixture.path()).unwrap()).unwrap();
+            assert_eq!(json["playback_speed"], rate);
+        }
+        for invalid in [0.0, -1.0, 3.0, 4.1, f64::NAN, f64::INFINITY] {
+            assert!(PlaybackSpeed::try_from(invalid).is_err());
+        }
+        for invalid in ["0", "-1", "3", "4.1", "null", "\"2\""] {
+            let contents = format!("{{\"playback_speed\":{invalid}}}");
+            fs::write(fixture.path(), &contents).unwrap();
+            assert!(ProjectConfig::load(&fixture.0).is_err());
+            assert_eq!(fs::read_to_string(fixture.path()).unwrap(), contents);
+        }
     }
 }

@@ -3,7 +3,7 @@
 //! Workers deliver raw frames and notify their caller through a callback; this
 //! service has no dependency on the desktop UI or texture lifecycle.
 
-use folder::preferences::AccelerationMode;
+use folder::preferences::{AccelerationMode, PlaybackSpeed};
 use folder::proxy::{CHUNK_FRAMES, PROXY_FPS, ProxyCache, ProxyChunk, ProxySize};
 use folder::video_decode::CachedFrameReader;
 use std::path::PathBuf;
@@ -288,7 +288,12 @@ impl PlaybackControl {
         }
     }
 
-    pub(crate) fn start_audio(&self, path: &std::path::Path, seconds: f64) -> Result<(), String> {
+    pub(crate) fn start_audio(
+        &self,
+        path: &std::path::Path,
+        seconds: f64,
+        speed: PlaybackSpeed,
+    ) -> Result<(), String> {
         let paused = self.paused.lock().map_err(|_| "播放状态不可用")?;
         if *paused || self.stop.load(Ordering::Relaxed) {
             return Ok(());
@@ -310,6 +315,8 @@ impl PlaybackControl {
                     "-ss",
                 ])
                 .arg(format!("{seconds:.9}"))
+                .arg("-af")
+                .arg(audio_tempo_filter(speed))
                 .arg(path)
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -320,10 +327,21 @@ impl PlaybackControl {
     }
 }
 
+fn audio_tempo_filter(speed: PlaybackSpeed) -> String {
+    // Keep each pitch-preserving stage within 0.5..=2.0. In particular,
+    // atempo values above 2 can skip samples instead of blending them.
+    match speed.multiplier() {
+        0.25 => "atempo=0.5,atempo=0.5".into(),
+        4.0 => "atempo=2,atempo=2".into(),
+        value => format!("atempo={value}"),
+    }
+}
+
 pub(crate) struct ProxyDecoderInput {
     pub(crate) path: PathBuf,
     pub(crate) offset_seconds: f64,
     pub(crate) has_audio: bool,
+    pub(crate) playback_speed: PlaybackSpeed,
     pub(crate) proxy_size: ProxySize,
     pub(crate) cache: Arc<ProxyCache>,
 }
@@ -338,13 +356,15 @@ pub(crate) fn run_proxy_decoder(
         path,
         offset_seconds,
         has_audio,
+        playback_speed,
         proxy_size,
         cache,
     } = input;
     let mut prefetch: Option<thread::JoinHandle<Result<Option<ProxyChunk>, String>>> = None;
     let result = (|| -> Result<(), String> {
         let (mut index, mut skip) = seek_frame(offset_seconds)?;
-        let frame_interval = Duration::from_secs_f64(1.0 / PROXY_FPS);
+        let frame_interval =
+            Duration::from_secs_f64(1.0 / (PROXY_FPS * playback_speed.multiplier()));
         let mut audio_enabled = has_audio;
         let mut deadline = Instant::now();
         loop {
@@ -414,7 +434,9 @@ pub(crate) fn run_proxy_decoder(
                     size: proxy_size,
                 })) {
                     Ok(()) => {
-                        if audio_enabled && let Err(error) = control.start_audio(&path, seconds) {
+                        if audio_enabled
+                            && let Err(error) = control.start_audio(&path, seconds, playback_speed)
+                        {
                             audio_enabled = false;
                             let _ = sender.try_send(PlaybackEvent::Warning(error));
                         }
@@ -452,6 +474,47 @@ pub(crate) fn run_proxy_decoder(
 #[cfg(test)]
 mod supervision_tests {
     use super::*;
+
+    #[test]
+    fn playback_speed_audio_filters_produce_the_matching_duration() {
+        let executable = folder::media_tools::executable("ffmpeg");
+        match std::process::Command::new(&executable)
+            .arg("-version")
+            .output()
+        {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("FFmpeg unavailable; skipping playback speed audio integration test");
+                return;
+            }
+            result => assert!(result.unwrap().status.success()),
+        }
+        for rate in [0.25, 0.5, 1.5, 2.0, 4.0] {
+            let output = std::process::Command::new(&executable)
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-nostdin",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:sample_rate=48000:duration=2",
+                    "-af",
+                ])
+                .arg(audio_tempo_filter(PlaybackSpeed::try_from(rate).unwrap()))
+                .args(["-f", "s16le", "-ac", "1", "pipe:1"])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let seconds = output.stdout.len() as f64 / (48_000.0 * 2.0);
+            // atempo has bounded filter latency at the ends of a finite clip.
+            assert!((seconds - 2.0 / rate).abs() < 0.15, "{rate}: {seconds}");
+        }
+    }
 
     #[test]
     fn paused_pacing_supervises_without_holding_the_control_lock() {

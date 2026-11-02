@@ -172,6 +172,10 @@ impl Fixture {
     }
 
     fn playback(&self, seconds: f64) -> PlaybackRun {
+        self.playback_at_speed(seconds, PlaybackSpeed::default())
+    }
+
+    fn playback_at_speed(&self, seconds: f64, playback_speed: PlaybackSpeed) -> PlaybackRun {
         let control = Arc::new(PlaybackControl::default());
         let (sender, receiver) = mpsc::sync_channel(64);
         let worker_control = Arc::clone(&control);
@@ -183,6 +187,7 @@ impl Fixture {
                     path: source,
                     offset_seconds: seconds,
                     has_audio: false,
+                    playback_speed,
                     proxy_size: TEST_SIZE,
                     cache,
                 },
@@ -959,4 +964,42 @@ fn proxy_size_tracks_preview_width_thresholds() {
             height: 720
         }
     );
+}
+
+#[test]
+fn playback_speed_changes_wall_clock_pacing_without_changing_source_timestamps() {
+    let Some(fixture) = Fixture::with_source_filter("testsrc2=duration=1:size=160x90:rate=24")
+    else {
+        return;
+    };
+    fixture
+        .cache
+        .ensure_chunk(
+            &fixture.source,
+            0,
+            TEST_SIZE,
+            &std::sync::atomic::AtomicBool::new(false),
+            &std::sync::Mutex::new(None),
+        )
+        .unwrap()
+        .unwrap();
+    for rate in [0.5, 2.0] {
+        let mut run = fixture.playback_at_speed(0.0, PlaybackSpeed::try_from(rate).unwrap());
+        let first = run.frame();
+        assert_eq!(first.seconds, 0.0);
+        let started = Instant::now();
+        let mut last = first;
+        for _ in 1..24 {
+            last = run.frame();
+        }
+        assert!((last.seconds - 23.0 / 24.0).abs() < 1e-6);
+        // A slow machine may add delay; delivering these frames too early is
+        // always incorrect and catches an unscaled or reversed playback clock.
+        let expected = 23.0 / (24.0 * rate);
+        assert!(started.elapsed().as_secs_f64() >= expected * 0.85);
+        if rate == 2.0 {
+            assert!(started.elapsed() < Duration::from_secs(2));
+        }
+        run.stop_and_check();
+    }
 }

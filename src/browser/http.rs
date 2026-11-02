@@ -560,6 +560,7 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "select"
             | "navigate"
             | "filters"
+            | "playback_speed"
             | "autoplay"
             | "file_view"
             | "idle_render"

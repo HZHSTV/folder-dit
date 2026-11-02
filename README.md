@@ -102,6 +102,10 @@ The host centrally generates, caches, and decodes proxies; guest browsers receiv
 
 Sharing is off at startup and uses a separate invitation token over HTTP on the selected private interface. Use it only on a trusted local network: the connection is not encrypted and anyone with the link has guest editing access. **关闭共享并撤销邀请** (Stop sharing and revoke invitation) disables the current invitation; enabling sharing again creates a new one. Changing projects or shutting down the host also revokes it. The owner API remains on loopback, and this feature does not publish a site or expose a cloud backend.
 
+### Playback speed
+
+The centered playback row has separate **Slower playback** and **Faster playback** icon buttons. They step through **0.25×, 0.5×, 0.75×, 1×, 1.25×, 1.5×, 2×, or 4×**. Click the displayed speed below the row to reset to 1×. The host saves this choice per project; missing settings default to 1×. Changing speed preserves the source position, pause state, and I/O marks, and adjusts host audio tempo with playback. Seeking, displayed timestamps, frame stepping, and exported ranges continue to use source time. Speed changes do not alter originals, exported playback speed, or the proxy cache's encoding parameters. Finish or cancel an export before changing speed.
+
 ### Video preview proxies
 
 Playback uses reusable H.264 `.ts` proxy chunks of up to two seconds at 24 fps. With hardware encoding selected, preview encoding first tries available H.264 hardware encoders (VideoToolbox on macOS; NVENC, QSV, or AMF on Windows), then falls back to software if hardware is busy, fails, or stops making progress. Encoding has time limits and remains cancellable. Hardware encoding targets 500 kbps; the software fallback uses CRF 32. Both use a 500 kbps VBV maximum rate and a 1 Mb buffer to reduce proxy size. Short clips and container overhead can make the measured average bitrate higher. Selecting a video immediately starts preparing its current chunk in the background, even with autoplay off. Pressing Play reuses that preparation instead of restarting it. After the current chunk is ready, the app keeps buffering the rest of the selected video from the playhead onward, including while paused. It does not wait until playback approaches the next chunk. An uncached position can still require FFmpeg processing, but preparation begins before you press Play and later visits reuse the completed chunk.
@@ -219,6 +223,7 @@ Playback, media view, and proxy settings use `.dit-folder/config.json`. For exam
 {
   "version": 1,
   "autoplay": true,
+  "playback_speed": 1.0,
   "file_view": "tree",
   "copy_verify_hash": true,
   "video": { "decode": "software", "encode": "hardware" },
@@ -230,7 +235,7 @@ Playback, media view, and proxy settings use `.dit-folder/config.json`. For exam
 }
 ```
 
-`autoplay` defaults to enabled. `video.decode` and `video.encode` accept `"software"` or `"hardware"`; defaults are described above. The optional `file_view` accepts `"tree"` or `"list"` and defaults to `"tree"` when omitted. Relative proxy paths are resolved from the project root, not from `.dit-folder`; an absolute path can place proxies elsewhere. The location chooser uses `<project>/.dit-folder/proxies` for the in-project option or `<chosen-folder>/.folder-dit-proxies` for a custom folder. Changing autoplay, media view, idle preparation, video processing modes, or proxy location saves it to this JSON file. The location prompt appears only when the project has no saved proxy location.
+`autoplay` defaults to enabled. Optional `playback_speed` defaults to `1.0` and accepts only the presets listed above; invalid values are reported instead of silently replaced. `video.decode` and `video.encode` accept `"software"` or `"hardware"`; defaults are described above. The optional `file_view` accepts `"tree"` or `"list"` and defaults to `"tree"` when omitted. Relative proxy paths are resolved from the project root, not from `.dit-folder`; an absolute path can place proxies elsewhere. The location chooser uses `<project>/.dit-folder/proxies` for the in-project option or `<chosen-folder>/.folder-dit-proxies` for a custom folder. Changing autoplay, playback speed, media view, idle preparation, video processing modes, or proxy location saves it to this JSON file. The location prompt appears only when the project has no saved proxy location.
 
 The scanner skips `.dit-folder`, legacy `dit-config.json`, `.folder-dit-proxies` directories, temporary `.folder-dit-export-*.tmp.mp4` and `.folder-encoder-*` files, and the configured cache location, so generated metadata, proxy chunks, and temporary media files do not appear as source media. Proxy data is disposable; the database, config, and backups are not. A config is created when project settings are saved or migrated, rather than during compilation.
 

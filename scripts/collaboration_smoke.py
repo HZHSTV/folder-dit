@@ -97,7 +97,7 @@ def run(binary: Path):
             for header in ({"Origin": "https://example.invalid"}, {"Host": "example.invalid"}, {"Sec-Fetch-Site": "cross-site"}):
                 status, _ = request(origin, token, "/api/state", headers=header)
                 require(status == 403, "Guest origin protection failed")
-            for kind in ("trash", "shortcut", "save_rule", "execute_organization", "appearance", "language", "preview_width", "dialog", "open_project", "shutdown"):
+            for kind in ("trash", "shortcut", "save_rule", "execute_organization", "appearance", "language", "playback_speed", "preview_width", "dialog", "open_project", "shutdown"):
                 status, _ = command(origin, token, guest["state"], guest["session"], {"type": kind})
                 require(status == 400, f"Guest command was not restricted: {kind}")
             for path, value in (("/api/action", {"name": "shutdown"}), ("/api/sharing", {"enabled": False})):

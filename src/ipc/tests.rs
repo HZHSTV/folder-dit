@@ -1022,3 +1022,43 @@ fn ipc_selection_guard_distinguishes_no_selection_from_no_guard() {
         );
     }
 }
+
+#[test]
+fn ipc_playback_speed_validates_persists_and_reports_project_preference() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    assert_eq!(session.snapshot()["preferences"]["playbackSpeed"], 1.0);
+    session.controller.model.preview_seconds = 3.5;
+    execute(
+        &mut session,
+        json!({"type": "playback_speed", "speed": 0.5}),
+    )
+    .unwrap();
+    assert_eq!(session.snapshot()["preferences"]["playbackSpeed"], 0.5);
+    assert_eq!(
+        ProjectConfig::load(&fixture.0)
+            .unwrap()
+            .playback_speed
+            .multiplier(),
+        0.5
+    );
+    assert_eq!(session.controller.model.preview_seconds, 3.5);
+    for invalid in [-1.0, 0.0, 3.0, 4.5] {
+        assert!(
+            execute(
+                &mut session,
+                json!({"type": "playback_speed", "speed": invalid})
+            )
+            .is_err()
+        );
+    }
+    assert_eq!(session.snapshot()["preferences"]["playbackSpeed"], 0.5);
+    let mut no_project = Session::default();
+    assert!(
+        execute(
+            &mut no_project,
+            json!({"type": "playback_speed", "speed": 2.0})
+        )
+        .is_err()
+    );
+}

@@ -19,7 +19,7 @@
 - `src/proxy_encoder.rs` 通过可取消的能力检查选择硬件 H.264 编码器，并在失败时回退到软件编码。
 - `src/proxy_process.rs` 监管数量受限的编码及探测子进程，串行使用硬件，并处理超时和延迟清理。
 - `src/proxy.rs` 负责按需代理编码、缓存身份识别、完整分段发布和缓存清理。
-- `src/preferences.rs` 负责通过 `ProjectConfig` 加载、保存各素材项目的 `.dit-folder/config.json`，并迁移旧配置；自动播放默认开启，`file_view` 默认为 `"tree"`。
+- `src/preferences.rs` 负责通过 `ProjectConfig` 加载、保存各素材项目的 `.dit-folder/config.json`，并迁移旧配置；自动播放默认开启，`playback_speed` 默认为 `1.0`，`file_view` 默认为 `"tree"`。
 - `src/project_storage.rs` 打开 `.dit-folder/project.sqlite3`，通过经过校验的快照和备份迁移旧版 SQLite/TSV，不替换已有的本地元数据。
 - `src/media_identity.rs` 计算原始素材指纹，识别无歧义的移动并保留稳定素材 ID。
 - `src/video_export.rs` 将选中的源视频范围导出为新 MP4，支持取消并拒绝覆盖已有文件。
@@ -66,6 +66,7 @@
 - 每次编码尝试独占唯一、尚未发布的输出及日志文件。取消或硬件繁忙不得将编码器标为故障；取消也不得启动回退尝试。释放硬件使用权或发布分段前，须保留故障隔离及结果校验。未及时退出的子进程继续占有其文件和进程名额，直到唯一的延迟清理线程确认退出。
 - 空格切换所选视频的播放/暂停，时间线获得焦点时也应有效。每次仅响应不带修饰键的首次按下，忽略自动重复、文本输入及打开的对话框。修改键盘焦点或播放控件时保留此行为。
 - 暂停时，左/右方向键每次步进一帧 24 fps 预览（`1/24` 秒），时间线获得焦点时也有效，长按连续步进。位置限制在视频起止范围内；播放中、输入文本或打开对话框时忽略步进。这是按预览时间步进，并非按源视频原生帧索引定位。
+- 项目播放速度仅接受 0.25、0.5、0.75、1、1.25、1.5、2 或 4，默认为 1。通过控制器保存 `playback_speed`，拒绝无效的已有设置；切换时保留播放位置、暂停状态及范围标记，导出期间拒绝更改。同步调整帧发送节奏和主机音频速度。源时间戳、1/24 秒逐帧步进、代理编码/缓存标识及导出保持独立于播放速度。浏览器成员共用主机的速度，只接收预览图像，不接收音频流。
 - 代理视频采用最长两秒、24 fps 的 H.264 TS 分段，遵守编码选择（硬件优先并可回退，或仅 CRF 32 软件编码），VBV 最大码率设为 500 kbps，缓冲为 1 Mb。缓存标识必须与编码参数保持一致。选中视频进入预览时立即准备当前分段，关闭自动播放时也应如此；点击播放必须复用匹配且正在进行的准备工作。当前分段就绪后，从播放头持续缓冲所选视频到结尾，暂停或系统有输入时也应继续。正常播放推进时不得重新设置后台游标。显式跳转、切换素材/缓存/分辨率以及退出时须取消过期任务；当前解码请求优先。播放解码器自身仍最多提前准备一段。保留完整分段复用和源文件变化后的缓存失效。音频通过 `ffplay` 从原文件播放。
 - 可选的 `proxy.idle_render` 默认开启，由 **闲时准备代理** 控制。应用打开、所选视频完成缓冲且桌面会话连续 60 秒无输入时，顺序为项目中的其他视频准备代理。用户输入、所选视频准备、前台预览/播放、切换项目/缓存/分辨率、关闭此设置或退出应用时，应及时取消后台编码。保留完整分段并在下次空闲时继续；达到缓存预算后暂停，避免循环清理和重新编码。空闲检测失败时必须暂停项目闲时任务；所选视频缓冲独立于此开关和空闲时钟。缓存扫描、探测和编码不得阻塞 GUI。
 - 缓冲指示只显示所选源文件与当前分辨率下经验证已完成的分段。后台查询范围，拒绝过期结果，并在发布或清理缓存后更新。蓝色缓冲线须与中性色 I/O 范围及红色播放头区分。
@@ -77,7 +78,7 @@
 - 媒体目录树、选中状态、播放、缩略图、代理和应用中的标签映射使用实际源路径，持久化元数据通过稳定素材 ID 关联。显示名称只影响展示和搜索。单独显示源路径，同时搜索路径和显示名称；**清除显示名称** 只移除名称映射。
 - 对另行授权的实际文件移动或目录整理修改，应保留不覆盖目标、冲突处理、数据库/文件回滚以及准确错误报告。此类移动必须同步更新所有以路径为键的记录，包括显示名称。
 - 显示名称持久化测试和文件修改测试应使用临时数据。不要把用户真实素材上的名称生成、批量修改、回收站或数据库导入作为常规冒烟测试。
-- 正在使用的项目元数据保存在 `.dit-folder/project.sqlite3` 和 `.dit-folder/config.json`；最近项目索引仍位于 `~/.folder/projects.tsv`，全局外观偏好使用 `~/.folder/appearance.json`。项目配置格式为 `{"version":1,"autoplay":true,"file_view":"tree","copy_verify_hash":true,"video":{"decode":"software","encode":"hardware"},"proxy":{"directory":".dit-folder/proxies","idle_render":true,"hardware_decode":false}}`。可选的 `file_view` 接受 `"tree"` 或 `"list"`，默认采用目录树。`video.decode` / `video.encode` 分别接受 `software` 或 `hardware`；Windows 默认软件解码，macOS 默认硬件解码，编码默认硬件优先。仅当 `video` 缺失时读取旧版 `proxy.hardware_decode`。Windows 使用 D3D11VA 解码与 NVENC/QSV/AMF 编码；macOS 使用 VideoToolbox。切换方式时取消过时的预览与代理任务，保留播放位置和暂停状态；导出期间拒绝切换。缓存标识须包含两种方式。代理相对路径从项目根目录解析，不得从 `.dit-folder` 或工作目录解析；绝对自定义路径仍然有效。测试必须使用临时路径，不得占用真实设置或项目注册表。隔离测试会话应将 `FOLDER_PROJECT_REGISTRY` 和 `FOLDER_APPEARANCE_CONFIG` 分别设为两个临时文件的绝对路径，各自只覆盖对应的文件。不得覆盖 `HOME` 或修改正常使用的个人偏好。
+- 正在使用的项目元数据保存在 `.dit-folder/project.sqlite3` 和 `.dit-folder/config.json`；最近项目索引仍位于 `~/.folder/projects.tsv`，全局外观偏好使用 `~/.folder/appearance.json`。项目配置格式为 `{"version":1,"autoplay":true,"playback_speed":1.0,"file_view":"tree","copy_verify_hash":true,"video":{"decode":"software","encode":"hardware"},"proxy":{"directory":".dit-folder/proxies","idle_render":true,"hardware_decode":false}}`。可选的 `file_view` 接受 `"tree"` 或 `"list"`，默认采用目录树。`video.decode` / `video.encode` 分别接受 `software` 或 `hardware`；Windows 默认软件解码，macOS 默认硬件解码，编码默认硬件优先。仅当 `video` 缺失时读取旧版 `proxy.hardware_decode`。Windows 使用 D3D11VA 解码与 NVENC/QSV/AMF 编码；macOS 使用 VideoToolbox。切换方式时取消过时的预览与代理任务，保留播放位置和暂停状态；导出期间拒绝切换。缓存标识须包含两种方式。代理相对路径从项目根目录解析，不得从 `.dit-folder` 或工作目录解析；绝对自定义路径仍然有效。测试必须使用临时路径，不得占用真实设置或项目注册表。隔离测试会话应将 `FOLDER_PROJECT_REGISTRY` 和 `FOLDER_APPEARANCE_CONFIG` 分别设为两个临时文件的绝对路径，各自只覆盖对应的文件。不得覆盖 `HOME` 或修改正常使用的个人偏好。
 - 浏览器外观和主机语言属于全局个人偏好，格式为 `{"version":1,"mode":"auto","language":"auto"}`；外观有效模式为 `"auto"`、`"light"` 和 `"dark"`，语言接受 `"auto"`、`"zh-CN"` 或 `"en"`。旧版 version-1 文件缺少语言时默认为 `auto`；按浏览器支持的语言偏好解析，无匹配时回退英语。保存外观与语言时须读取并保留另一项。`language` IPC 命令仅主机可用；成员在自己浏览器会话选择语言，不修改主机偏好。主机原生对话框操作携带最终的 `zh-CN`/`en` locale，验证后再选择标题。缺少设置时默认跟随系统；已有文件无效时应保留并显示错误，不得静默替换。自动模式实时响应 `prefers-color-scheme` 变化，明确选择的浅色或深色保持固定。选择通过 Rust 持久化，在项目间及重启后保留，不使用浏览器 `localStorage`，因为回环端口会变化。外观独立于项目配置和 SQLite 结构。
 - 保持本地元数据的权威性：已有本地数据库或配置无效时应报错，不得用旧数据替换。使用 SQLite 在线备份 API 迁移旧数据库（包含已提交 WAL），在原子、不覆盖发布前完成校验和备份，并从最终路径重新加载，使素材 ID 保持正确的数据库来源。主目录中的旧数据库保持不变，仅供恢复，本地发布后不再使用。删除根目录中的旧 `dit-config.json` 前必须备份并验证，保留已有代理路径含义。只读扫描不得迁移设置。
 - 媒体扫描应排除 `.dit-folder`、旧版 `dit-config.json`、`.folder-dit-proxies`、`.folder-fastcopy-*` 临时复制目录、`.folder-dit-export-*.tmp.mp4` 和 `.folder-encoder-*` 临时文件以及配置中的缓存目录。不要在开发时向代码仓库添加示例项目元数据；它们应属于作为素材项目打开的文件夹。

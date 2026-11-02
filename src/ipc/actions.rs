@@ -177,6 +177,10 @@ impl Session {
                 self.controller.model.date_from_query = date_from;
                 self.controller.model.date_to_query = date_to;
             }
+            Command::PlaybackSpeed { speed } => {
+                self.require_settings()?;
+                self.controller.set_playback_speed(speed)?;
+            }
             Command::Autoplay { enabled } => {
                 self.require_settings()?;
                 self.controller.set_autoplay(enabled);

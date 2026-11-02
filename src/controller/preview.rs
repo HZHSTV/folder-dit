@@ -312,6 +312,7 @@ impl Controller {
         let thread_control = Arc::clone(&control);
         let (sender, receiver) = mpsc::sync_channel(2);
         let offset_seconds = self.model.preview_seconds;
+        let playback_speed = self.model.preferences.playback_speed;
         let worker_path = path.clone();
         let worker_context = context.clone();
         thread::spawn(move || {
@@ -320,6 +321,7 @@ impl Controller {
                     path: worker_path,
                     offset_seconds,
                     has_audio,
+                    playback_speed,
                     proxy_size,
                     cache,
                 },
