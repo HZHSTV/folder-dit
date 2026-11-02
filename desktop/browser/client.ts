@@ -1,16 +1,19 @@
 import type { AppState, BrowserSession, Command, DesktopAPI, ImageEvent } from '../shared/protocol';
 
-interface PollResponse {
+interface SnapshotResponse {
+  stateRevision?: number;
+  state?: AppState | null;
+  session?: BrowserSession;
+}
+interface PollResponse extends SnapshotResponse {
   revision: number;
   state: AppState | null;
   images: ImageEvent[];
   error: string | null;
   session?: BrowserSession;
 }
-interface CommandResponse {
-  state?: AppState;
-  session?: BrowserSession;
-}
+type CommandResponse = SnapshotResponse;
+type VersionedSession = BrowserSession & { stateRevision?: number };
 interface PendingRepeat {
   type: 'step' | 'navigate';
   projectGeneration: number;
@@ -29,6 +32,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
   let state: AppState | null = null;
   let error: string | null = null;
   let revision = 0;
+  let stateRevision: number | null = null;
   let stopped = false;
   let session: BrowserSession | null = null;
   const sessions = new Set<(session: BrowserSession) => void>();
@@ -82,22 +86,47 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     });
   }
 
+  function acceptSnapshot(next: SnapshotResponse) {
+    if (next.session && session && next.session.commandRevision < session.commandRevision) return false;
+    const version = Number.isSafeInteger(next.stateRevision) && next.stateRevision! >= 0
+      ? next.stateRevision! : null;
+    // Legacy unversioned responses are usable only until the host establishes
+    // snapshot ordering. Commands and autonomous worker updates have separate
+    // clocks: an equal command revision does not imply an equally new snapshot.
+    if (stateRevision !== null && (version === null || version < stateRevision)) return false;
+    if (version !== null) stateRevision = version;
+    acceptSession(next.session);
+    if (next.state) acceptState(next.state);
+    return true;
+  }
+
+  function acceptVersionedSession(next: VersionedSession): BrowserSession {
+    const { stateRevision: version, ...plain } = next;
+    if (!acceptSnapshot({ stateRevision: version, session: plain }) && !session) {
+      throw new Error('项目或素材列表已更新，请等待界面刷新后重试');
+    }
+    return session ?? plain;
+  }
+
   async function poll() {
     if (stopped) return;
     try {
       const batch = await request<PollResponse>(`/api/poll?after=${revision}`);
       if (stopped) return;
-      if (batch.session && session && batch.session.commandRevision < session.commandRevision) return;
-      acceptSession(batch.session);
-      if (batch.state) acceptState(batch.state);
+      acceptSnapshot(batch);
+      // Snapshot ordering must not consume the event cursor or discard images
+      // that only polling can deliver, including in a stale-state response.
       for (const image of batch.images) {
+        // Keep future-project frames until their state arrives, but never let
+        // an obsolete project's frame replace a current cached image.
+        if (state && image.projectGeneration < state.projectGeneration) continue;
         const key = image.target === 'preview' ? 'preview' : `thumbnail:${image.index}`;
         cachedImages.delete(key);
         cachedImages.set(key, image);
         while (cachedImages.size > 256) cachedImages.delete(cachedImages.keys().next().value!);
         if (image.projectGeneration === state?.projectGeneration) images.forEach((listener) => listener(image));
       }
-      revision = batch.revision;
+      revision = Math.max(revision, batch.revision);
       if (batch.error) report(batch.error);
     } catch (cause) {
       if (!stopped) report(cause instanceof Error ? cause.message : '无法连接本地 Rust 服务');
@@ -115,9 +144,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     const locale = typeof document === 'undefined' ? undefined : document.documentElement.lang;
     await queue;
     const result = await request<CommandResponse>('/api/action', { name, useProject, projectGeneration, expectedSelection, commandRevision, locale });
-    const current = !result.session || !session || result.session.commandRevision >= session.commandRevision;
-    if (current) acceptSession(result.session);
-    if (result.state && current) acceptState(result.state);
+    acceptSnapshot(result);
   }
 
   // Serialize commands so quick selection/mark/seek actions preserve user order.
@@ -151,9 +178,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
           guardedRevision = previous.session.commandRevision;
         }
         const result = await request<CommandResponse>('/api/command', { command, projectGeneration, expectedSelection: selection, commandRevision: guardedRevision });
-        const current = !result.session || !session || result.session.commandRevision >= session.commandRevision;
-        if (current) acceptSession(result.session);
-        if (result.state && current) acceptState(result.state);
+        acceptSnapshot(result);
         return result;
       };
       const response = queue.then(run);
@@ -168,17 +193,15 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
       return result;
     },
     async getSession() {
-      const next = await request<BrowserSession>('/api/session');
-      acceptSession(next);
-      return session ?? next;
+      const next = await request<VersionedSession>('/api/session');
+      return acceptVersionedSession(next);
     },
     async setSharing(enabled, address) {
       pendingRepeat = null;
       if (session?.role === 'guest') throw new Error('共享只能由主机控制');
       await queue;
-      const next = await request<BrowserSession>('/api/sharing', { enabled, address });
-      acceptSession(next);
-      return session ?? next;
+      const next = await request<VersionedSession>('/api/sharing', { enabled, address });
+      return acceptVersionedSession(next);
     },
     onSession(callback) {
       sessions.add(callback);
@@ -198,10 +221,8 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     async getState() {
       if (state) return state;
       const requestedAtRevision = revision;
-      const result = await request<{ state: AppState | null; session?: BrowserSession }>('/api/state');
-      const current = revision === requestedAtRevision && (!result.session || !session || result.session.commandRevision >= session.commandRevision);
-      if (current) acceptSession(result.session);
-      if (result.state && current) acceptState(result.state);
+      const result = await request<SnapshotResponse>('/api/state');
+      if (result.stateRevision !== undefined || revision === requestedAtRevision) acceptSnapshot(result);
       return state;
     },
     onState(callback) {
@@ -211,7 +232,9 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     },
     onImage(callback) {
       images.add(callback);
-      cachedImages.forEach(callback);
+      cachedImages.forEach((image) => {
+        if (image.projectGeneration === state?.projectGeneration) callback(image);
+      });
       return () => { images.delete(callback); };
     },
     onError(callback) {
