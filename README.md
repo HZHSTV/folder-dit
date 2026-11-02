@@ -25,7 +25,7 @@ npm install
 npm run dev
 ```
 
-`npm run dev` builds the TypeScript/React interface and Rust executable, then automatically opens the interface in your default browser. The Rust host serves compiled local files; this command does not provide hot reload, so rerun it after source changes. The initial screen waits for a project folder and does not automatically scan a directory. The first build downloads dependencies and compiles bundled SQLite. Use the top-right power button (**关闭应用**, Close app) to stop the local host and its media workers. For terminal launches, keep the command running while using the browser tab; Ctrl+C in that terminal also stops the app.
+`npm run dev` builds the TypeScript/React interface and Rust executable, then automatically opens the interface in your default browser. The Rust host serves compiled local files; this command does not provide hot reload, so rerun it after source changes. The initial screen waits for a project folder and does not automatically scan a directory. The first build downloads dependencies and compiles bundled SQLite. Use **文件 → 关闭应用** (File → Close app) to stop the local host and its media workers. For terminal launches, keep the command running while using the browser tab; Ctrl+C in that terminal also stops the app.
 
 To build without launching, then open the built browser interface:
 
@@ -70,9 +70,9 @@ An owner can sign, notarize, and package the macOS app by manually running **Des
 
 ## Use the desktop app
 
-1. Click **选择项目文件夹** (Choose project folder). The app registers the folder and recursively lists recognized images and videos. If the project has no saved proxy location, choose whether to store proxies inside the project or in another folder. Click **设置 → 代理位置** (Settings → Proxy location) to change this choice later.
-2. Select a file to view its preview and available metadata. Videos play automatically by default. Turn off **自动播放视频** (Autoplay videos) to show a still preview on selection; the setting is saved for this project across launches. Click the preview or **播放** (Play) to start playback, and use the time slider to seek. Metadata and previews load in background workers.
-3. Open **项目 → 标签规则** (Tag rules) to create a hierarchy of **分类** (Category) tags and a separate **镜头类别** (Shot type) hierarchy. Rules can have keyboard shortcuts.
+1. Click **选择项目文件夹** (Choose project folder). The app registers the folder and recursively lists recognized images and videos. If the project has no saved proxy location, choose whether to store proxies inside the project or in another folder. Use **设置 → 代理位置** (Settings → Proxy location) to change this choice later.
+2. Select a file to view its preview and available metadata. Videos play automatically by default. Turn off **设置 → 偏好设置 → 自动播放视频** (Settings → Preferences → Autoplay videos) to show a still preview on selection; the setting is saved for this project across launches. Click the preview or **播放** (Play) to start playback, and use the time slider to seek. Metadata and previews load in background workers.
+3. Open **项目 → 标签规则** (Project → Tag rules) to create a hierarchy of **分类** (Category) tags and a separate **镜头类别** (Shot type) hierarchy. Rules can have keyboard shortcuts.
 4. Apply tags to the selected file using its tag buttons or assigned shortcuts. Search by source filename/path or display name, applied tag, or an inclusive `YYYYMMDD` date range.
 5. Use **生成名称 (R)** (Generate name) for the selected categorized file, or **批量生成名称** (Generate names in bulk) for all categorized files in the project. Bulk generation skips uncategorized files and is not limited to the current search results. These actions save display names in SQLite without changing files on disk.
 
@@ -82,7 +82,7 @@ Drag the dividers to resize the upper and lower panels, or adjust row heights ar
 
 Use **设置 → 偏好设置 → 语言 / Language** (Settings → Preferences → Language) to choose **跟随浏览器** (Follow browser), **简体中文**, or **English**. Follow browser is the default: it uses the first supported Chinese/English language in the browser preferences and falls back to English. The choice is saved globally across projects and launches. Native dialog titles follow the resolved browser language; operating-system controls and external diagnostics retain their own language.
 
-Use **外观** (Appearance) in the browser interface to choose **跟随系统** (Auto), **浅色** (Light), or **深色** (Dark). Auto is the default and follows changes to the browser/system color scheme while the app is open. The choice is a personal preference shared across projects and remembered after restarting the app.
+Use **设置 → 偏好设置 → 外观** (Settings → Preferences → Appearance) to choose **跟随系统** (Auto), **浅色** (Light), or **深色** (Dark). Auto is the default and follows changes to the browser/system color scheme while the app is open. The choice is a personal preference shared across projects and remembered after restarting the app.
 
 The media panel defaults to **目录树** (Directory tree), with expandable folders built from the imported media paths. Switch to **列表** (List) for a flat view; the choice is remembered for the project. Searches show only branches containing matching files. In tree view, next/previous keyboard navigation follows the tree's file order and opens the selected file's parent folders.
 
