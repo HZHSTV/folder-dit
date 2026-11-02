@@ -180,16 +180,17 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
       const repeatPredecessor = repeatType && pendingRepeat?.type === repeatType
         && pendingRepeat.projectGeneration === projectGeneration ? pendingRepeat : null;
       // Thumbnail/viewport traffic is transparent; other commands end repeats.
-      if (command.type !== 'thumbnails' && command.type !== 'preview_width') pendingRepeat = null;
-      // Home/End followed immediately by Space may be queued before the seek's
-      // new selection arrives. Only that playback toggle may use the exact
-      // successful predecessor response. Metadata edits retain their original
-      // scope, and newer polls must never supply this dependent command's scope.
-      const predecessor = command.type === 'toggle_playback'
+      const background = command.type === 'thumbnails' || command.type === 'preview_width';
+      if (!background) pendingRepeat = null;
+      // Playback, frame-step, and navigation commands may be queued before a
+      // tape seek's new selection arrives. Use that exact successful response;
+      // metadata edits retain their original scope, and newer polls must never
+      // supply a dependent command's scope.
+      const predecessor = (command.type === 'toggle_playback' || repeatType !== null)
         && pendingTapeSeek?.projectGeneration === projectGeneration
         && pendingTapeSeek.revision === state?.sourceTape?.revision
         ? pendingTapeSeek : null;
-      pendingTapeSeek = null;
+      if (!background) pendingTapeSeek = null;
       const run = async (): Promise<CommandResponse> => {
         let selection = expectedSelection;
         let revision = commandRevision;
