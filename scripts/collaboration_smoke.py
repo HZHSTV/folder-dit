@@ -117,6 +117,13 @@ def run(binary: Path):
             status, selected = command(origin, token, guest["state"], guest["session"], {"type": "select", "index": 0})
             require(status == 200 and selected["state"]["selected"] == 0, "Guest selection was not synchronized")
             check_guest_paths(selected)
+            # Opening and canceling the host-only proxy panel must not stale a
+            # guest's otherwise-current metadata edit. No native picker opens.
+            owner = snapshot(host.origin, host.token)
+            for kind in ("open_proxy_dialog", "close_proxy_dialog"):
+                status, owner = command(host.origin, host.token, owner["state"], owner["session"], {"type": kind})
+                require(status == 200, f"Host proxy-panel command failed: {kind}")
+                require(owner["session"]["commandRevision"] == selected["session"]["commandRevision"], f"Host proxy-panel bookkeeping advanced the shared revision: {kind}")
             status, dated = command(origin, token, selected["state"], selected["session"], {"type": "manual_date", "value": "20261101"})
             require(status == 200 and dated["state"]["items"][0]["manualDate"] == "20261101", "Guest metadata edit failed")
             owner = snapshot(host.origin, host.token)
