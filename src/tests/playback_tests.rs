@@ -1013,22 +1013,31 @@ fn playback_speed_changes_wall_clock_pacing_without_changing_source_timestamps()
         .unwrap()
         .unwrap();
     for rate in [0.5, 2.0] {
-        let mut run = fixture.playback_at_speed(0.0, PlaybackSpeed::try_from(rate).unwrap());
+        let (published, timestamps) = mpsc::channel();
+        let mut run =
+            fixture.playback_observed(0.0, PlaybackSpeed::try_from(rate).unwrap(), move || {
+                let _ = published.send(Instant::now());
+            });
         let first = run.frame();
         assert_eq!(first.seconds, 0.0);
-        let started = Instant::now();
+        let started = timestamps.recv_timeout(Duration::from_secs(5)).unwrap();
+        if rate == 2.0 {
+            // The bounded queue can hold the whole clip. A delayed consumer
+            // must not turn correctly paced playback into a speed-test failure.
+            thread::sleep(Duration::from_millis(2100));
+        }
         let mut last = first;
+        let mut last_published = started;
         for _ in 1..24 {
             last = run.frame();
+            last_published = timestamps.recv_timeout(Duration::from_secs(5)).unwrap();
         }
         assert!((last.seconds - 23.0 / 24.0).abs() < 1e-6);
-        // A slow machine may add delay; delivering these frames too early is
-        // always incorrect and catches an unscaled or reversed playback clock.
+        // Decoder/OS delays can extend delivery, but never justify early frames.
+        // The exact speed-scaled schedule (including fast rates) is checked
+        // separately without imposing a host-performance ceiling.
         let expected = 23.0 / (24.0 * rate);
-        assert!(started.elapsed().as_secs_f64() >= expected * 0.85);
-        if rate == 2.0 {
-            assert!(started.elapsed() < Duration::from_secs(2));
-        }
+        assert!(last_published.duration_since(started).as_secs_f64() >= expected * 0.85);
         run.stop_and_check();
     }
 }
