@@ -38,6 +38,14 @@ pub(super) struct Sharing {
     listener: Option<std::thread::JoinHandle<()>>,
 }
 
+// Binding prepares a socket, but no worker serves it until the bridge has
+// atomically validated and published its project scope.
+pub(super) struct PreparedSharing {
+    server: TcpListener,
+    origin: String,
+    token: String,
+}
+
 #[derive(Clone)]
 pub(super) struct GuestAccess {
     pub(super) origin: String,
@@ -45,12 +53,8 @@ pub(super) struct GuestAccess {
     pub(super) active: Arc<AtomicBool>,
 }
 
-impl Sharing {
-    pub(super) fn start(
-        address: &str,
-        bridge: Arc<Bridge>,
-        actions: mpsc::SyncSender<NativeAction>,
-    ) -> Result<Self, String> {
+impl PreparedSharing {
+    pub(super) fn bind(address: &str) -> Result<Self, String> {
         let address: Ipv4Addr = address
             .parse()
             .map_err(|_| "请选择本机的局域网 IPv4 地址")?;
@@ -69,22 +73,42 @@ impl Sharing {
             server.local_addr().map_err(|error| error.to_string())?
         );
         let token = super::session_token()?;
+        Ok(Self {
+            server,
+            origin,
+            token,
+        })
+    }
+
+    pub(super) fn start(
+        self,
+        bridge: Arc<Bridge>,
+        actions: mpsc::SyncSender<NativeAction>,
+    ) -> Result<Sharing, String> {
+        let Self {
+            server,
+            origin,
+            token,
+        } = self;
         let active = Arc::new(AtomicBool::new(true));
         let access = GuestAccess {
             origin: origin.clone(),
             token: token.clone(),
             active: Arc::clone(&active),
         };
-        let listener =
-            std::thread::spawn(move || http::serve_guest(server, bridge, actions, access));
-        Ok(Self {
+        let listener = std::thread::Builder::new()
+            .spawn(move || http::serve_guest(server, bridge, actions, access))
+            .map_err(|error| error.to_string())?;
+        Ok(Sharing {
             origin,
             token,
             active,
             listener: Some(listener),
         })
     }
+}
 
+impl Sharing {
     pub(super) fn invite_url(&self) -> String {
         format!("{}/#token={}", self.origin, self.token)
     }
@@ -110,7 +134,7 @@ pub(super) fn permitted_peer(address: std::net::IpAddr) -> bool {
 pub(super) fn session(bridge: &Bridge, guest: bool) -> Value {
     // Routine polling must not enumerate interfaces at preview frame rate.
     // Cache even an empty result, but refresh soon after network changes. These
-    // are suggestions only: Sharing::start still validates and binds the chosen
+    // are suggestions only: PreparedSharing::bind still validates and binds the chosen
     // private address afresh, regardless of the cached list.
     let addresses = if guest {
         Vec::new()
