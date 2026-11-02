@@ -131,12 +131,12 @@ pub(super) fn permitted_peer(address: std::net::IpAddr) -> bool {
     matches!(address, std::net::IpAddr::V4(address) if private_interface(address) || address.is_loopback())
 }
 
-pub(super) fn session(bridge: &Bridge, guest: bool) -> Value {
+pub(super) fn addresses(bridge: &Bridge, guest: bool) -> Vec<String> {
     // Routine polling must not enumerate interfaces at preview frame rate.
     // Cache even an empty result, but refresh soon after network changes. These
     // are suggestions only: PreparedSharing::bind still validates and binds the chosen
     // private address afresh, regardless of the cached list.
-    let addresses = if guest {
+    if guest {
         Vec::new()
     } else {
         bridge
@@ -144,7 +144,12 @@ pub(super) fn session(bridge: &Bridge, guest: bool) -> Value {
             .lock()
             .unwrap()
             .get(Instant::now(), local_addresses)
-    };
+    }
+}
+
+// The caller holds events so revocation cannot change the sharing state between
+// this capture and the stateRevision attached to it.
+pub(super) fn session(bridge: &Bridge, guest: bool, addresses: Vec<String>) -> Value {
     let sharing = bridge.sharing.lock().unwrap();
     let active = sharing
         .as_ref()

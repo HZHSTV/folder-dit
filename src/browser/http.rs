@@ -1,4 +1,8 @@
-use super::{NativeAction, assets::ASSETS, bridge::Bridge};
+use super::{
+    NativeAction,
+    assets::ASSETS,
+    bridge::{Bridge, ResponseKind},
+};
 use serde_json::{Value, json};
 use std::io::{Cursor, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -345,8 +349,7 @@ fn handle(
                 .split_once("?after=")
                 .and_then(|(_, value)| value.parse::<u64>().ok())
                 .unwrap_or(0);
-            let mut batch = bridge.poll(after);
-            batch["session"] = super::sharing::session(bridge, guest.is_some());
+            let batch = bridge.response(ResponseKind::Poll(after), guest.is_some());
             drop(_serial);
             respond_guest_json(request, batch, guest);
         }
@@ -535,19 +538,14 @@ fn handle(
     }
 }
 
-// Callers hold command_gate. Capture the state/version before materializing the
-// session so a delayed response cannot be labelled with a newer state version.
+// Callers hold command_gate; Bridge additionally freezes autonomous IPC state
+// and invitation transitions while capturing the whole response.
 fn snapshot_response(bridge: &Bridge, guest: bool) -> Value {
-    let mut value = bridge.snapshot();
-    value["session"] = super::sharing::session(bridge, guest);
-    value
+    bridge.response(ResponseKind::Snapshot, guest)
 }
 
 fn session_response(bridge: &Bridge, guest: bool) -> Value {
-    let state_revision = bridge.state_revision();
-    let mut value = super::sharing::session(bridge, guest);
-    value["stateRevision"] = json!(state_revision);
-    value
+    bridge.response(ResponseKind::Session, guest)
 }
 
 // Recheck after snapshot construction: the IPC reader can revoke a sharing
