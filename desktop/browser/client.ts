@@ -182,13 +182,14 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
       // Thumbnail/viewport traffic is transparent; other commands end repeats.
       const background = command.type === 'thumbnails' || command.type === 'preview_width';
       if (!background) pendingRepeat = null;
-      // Playback, frame-step, and navigation commands may be queued before a
-      // tape seek's new selection arrives. Use that exact successful response;
+      // Playback, frame-step, navigation, and subsequent tape seeks may be
+      // queued before a seek's new selection arrives. Use its exact response;
       // metadata edits retain their original scope, and newer polls must never
       // supply a dependent command's scope.
-      const predecessor = (command.type === 'toggle_playback' || repeatType !== null)
+      const predecessor = (command.type === 'toggle_playback' || repeatType !== null || command.type === 'source_tape_seek')
         && pendingTapeSeek?.projectGeneration === projectGeneration
         && pendingTapeSeek.revision === state?.sourceTape?.revision
+        && (command.type !== 'source_tape_seek' || command.revision === pendingTapeSeek.revision)
         ? pendingTapeSeek : null;
       if (!background) pendingTapeSeek = null;
       const run = async (): Promise<CommandResponse> => {
