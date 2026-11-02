@@ -216,6 +216,7 @@ impl Controller {
             );
         }
         if item.media_type == folder::MediaType::Video
+            && !self.model.scanning
             && item.metadata.is_none()
             && item.probe_error.is_none()
             && self
@@ -226,9 +227,10 @@ impl Controller {
             let sender = self.worker_sender.clone();
             let context = context.clone();
             let probe_path = path.clone();
+            let generation = self.model.scan_generation;
             thread::spawn(move || {
                 let result = folder::probe_media(&probe_path);
-                let _ = sender.send(WorkerResult::Probe(probe_path, result));
+                let _ = sender.send(WorkerResult::Probe(generation, probe_path, result));
                 context.request_repaint();
             });
         }

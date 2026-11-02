@@ -20,7 +20,7 @@ export function SearchChips({ query, disabled, invalid, onEdit }: {
           className="search-chip search-chip-operator search-chip-implicit"
           title={t("省略的 AND")} aria-label={t("省略的 AND")}
           onMouseDown={(event) => event.preventDefault()}
-          onClick={() => onEdit(chip.end, chip.end)}>{chip.value}</button>
+          onClick={() => onEdit(chip.start, chip.end)}>{chip.value}</button>
       : <button key={`${chip.start}-${chip.end}-${index}`} type="button" disabled={disabled}
           className={`search-chip search-chip-${chip.kind}`}
           title={t("点击编辑：{value}", { value: chip.raw })}
