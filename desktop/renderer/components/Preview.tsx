@@ -106,7 +106,7 @@ function Timeline({ state, send }: Pick<Props, "state" | "send">) {
         <span
           className="buffer-caption"
           title={t("蓝色底线表示已完成且匹配当前源文件和预览尺寸的代理片段")}
-        >{t("已代理")}{duration(completed)} / {duration(length)} ·{" "}
+        >{t("已代理 {completed} / {total}", { completed: duration(completed), total: duration(length) })} ·{" "}
           {validLength
             ? Math.min(100, Math.round((completed / total) * 100))
             : 0}
@@ -285,14 +285,14 @@ export function Preview({ state, item, image, send, run }: Props) {
                 onClick={() => {
                   void send({ type: "mark", markIn: true });
                 }}
-              >{t("标记入点")}<kbd>I</kbd>
+              >{t("标记入点")}{" "}<kbd>I</kbd>
               </Button>
               <Button
                 disabled={!canMark}
                 onClick={() => {
                   void send({ type: "mark", markIn: false });
                 }}
-              >{t("标记出点")}<kbd>O</kbd>
+              >{t("标记出点")}{" "}<kbd>O</kbd>
               </Button>
               <span className="range-readout">
                 {preview.splitIn === null
@@ -332,7 +332,7 @@ export function Preview({ state, item, image, send, run }: Props) {
               {preview.canExport &&
                 preview.splitIn !== null &&
                 preview.splitOut !== null && (
-                  <span className="muted">{t("选中")}{(preview.splitOut - preview.splitIn).toFixed(3)}{t("秒")}</span>
+                  <span className="muted">{t("选中 {seconds} 秒", { seconds: (preview.splitOut - preview.splitIn).toFixed(3) })}</span>
                 )}
             </div>
             {preview.splitIn !== null &&

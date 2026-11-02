@@ -60,6 +60,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   const [nativeBusy, setNativeBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [languageSaving, setLanguageSaving] = useState(false);
   useEffect(() => {
     if (state?.appearance.language && state.appearance.language !== language) setLanguage(state.appearance.language);
   }, [state?.appearance.language, language, setLanguage]);
@@ -316,11 +317,13 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
         <Modal title={t("偏好设置")} open={settingsOpen} onCancel={() => setSettingsOpen(false)} footer={<Button onClick={() => setSettingsOpen(false)}>{t("完成")}</Button>}>
           <div className="settings-form">
             <label className="setting-row"><span>{t("语言 / Language")}</span>
-              <Select<LanguagePreference> aria-label={t("语言 / Language")} value={language}
+              <Select<LanguagePreference> aria-label={t("语言 / Language")} loading={languageSaving} disabled={languageSaving} value={language}
                 options={[{ value: "auto", label: t("跟随浏览器") }, { value: "zh-CN", label: t("简体中文") }, { value: "en", label: "English" }]}
-                onChange={(value) => { void run(async () => {
-                  await window.folder.command({ type: "language", language: value });
-                  setLanguage(value);
+                onChange={(value) => { setLanguageSaving(true); void run(async () => {
+                  try {
+                    await window.folder.command({ type: "language", language: value });
+                    setLanguage(value);
+                  } finally { setLanguageSaving(false); }
                 }); }} />
             </label>
             <>
@@ -423,7 +426,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
           }}
         >
           <p>{t("分别选择视频解码与编码方式，设置保存在当前项目。")}</p>
-          {([ ["decode", t("视频解码")], ["encode", t("视频编码")] ] as const).map(([key, label]) => (
+          {([ ["decode", t("视频解码")], ["encode", t("视频编码方式")] ] as const).map(([key, label]) => (
             <label key={key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBlock: 16 }}>
               <span>{label}</span>
               <Select<AccelerationMode>

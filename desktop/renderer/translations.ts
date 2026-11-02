@@ -61,6 +61,7 @@ export const componentEnglish: Record<string, string> = {
   "视频时间线": "Video timeline",
   "蓝色底线表示已完成且匹配当前源文件和预览尺寸的代理片段": "Blue segments show completed proxies matching this source and preview size",
   "已代理": "Buffered",
+  "已代理 {completed} / {total}": "Buffered {completed} / {total}",
   "预览时间": "Preview time",
   "预览时间（秒）": "Preview time (seconds)",
   "秒": "s",
