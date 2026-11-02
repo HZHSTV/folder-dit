@@ -227,13 +227,18 @@ impl AppModel {
             hash.update((source.len() as u64).to_le_bytes());
             hash.update(source);
             hash.update(item.size.to_le_bytes());
-            let modified = item
-                .modified
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
-            hash.update([u8::from(modified.is_some())]);
-            if let Some(modified) = modified {
+            if let Some(time) = item.modified {
+                // Preserve the sign: pre-epoch times are valid source identity,
+                // distinct from missing timestamps and positive offsets.
+                let (marker, modified) = match time.duration_since(std::time::UNIX_EPOCH) {
+                    Ok(modified) => (1, modified),
+                    Err(error) => (2, error.duration()),
+                };
+                hash.update([marker]);
                 hash.update(modified.as_secs().to_le_bytes());
                 hash.update(modified.subsec_nanos().to_le_bytes());
+            } else {
+                hash.update([0]);
             }
             hash.update(tape.duration.to_bits().to_le_bytes());
             hash.update(duration.to_bits().to_le_bytes());
@@ -332,6 +337,31 @@ mod tests {
             .display_labels
             .insert("a/clip.mp4".into(), "review label".into());
         assert_eq!(model.source_tape().segments[0].index, 1);
+    }
+
+    #[test]
+    fn source_tape_revision_distinguishes_pre_epoch_modification_times() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let mut model = model();
+        let mut revisions = Vec::new();
+        for modified in [
+            None,
+            Some(UNIX_EPOCH),
+            Some(UNIX_EPOCH + Duration::new(1, 1)),
+            Some(UNIX_EPOCH - Duration::new(1, 1)),
+            Some(UNIX_EPOCH - Duration::new(1, 2)),
+            Some(UNIX_EPOCH - Duration::new(2, 1)),
+        ] {
+            model.items[0].modified = modified;
+            let tape = definition(&model);
+            assert!(
+                !revisions.contains(&tape.revision),
+                "modification time {modified:?} reused another source revision"
+            );
+            revisions.push(tape.revision.clone());
+            assert!(Arc::ptr_eq(&tape, &definition(&model)));
+        }
     }
 
     #[test]
