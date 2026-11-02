@@ -344,13 +344,15 @@ mod tests {
 
         let mut model = model();
         let mut revisions = Vec::new();
+        // Millisecond differences remain distinct on Windows, whose SystemTime
+        // has 100 ns precision, while still exercising subsecond revision data.
         for modified in [
             None,
             Some(UNIX_EPOCH),
-            Some(UNIX_EPOCH + Duration::new(1, 1)),
-            Some(UNIX_EPOCH - Duration::new(1, 1)),
-            Some(UNIX_EPOCH - Duration::new(1, 2)),
-            Some(UNIX_EPOCH - Duration::new(2, 1)),
+            Some(UNIX_EPOCH + Duration::from_millis(1001)),
+            Some(UNIX_EPOCH - Duration::from_millis(1001)),
+            Some(UNIX_EPOCH - Duration::from_millis(1002)),
+            Some(UNIX_EPOCH - Duration::from_millis(2001)),
         ] {
             model.items[0].modified = modified;
             let tape = definition(&model);

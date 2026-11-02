@@ -1130,12 +1130,13 @@ fn ipc_source_tape_rejects_seek_after_pre_epoch_modification_change() {
     session.controller.model.preferences.playback_mode =
         folder::preferences::PlaybackMode::SourceTape;
     session.controller.model.preview_seconds = 2.5;
+    // Keep this subsecond change representable by Windows SystemTime too.
     session.controller.model.items[0].modified =
-        Some(SystemTime::UNIX_EPOCH - std::time::Duration::new(10, 7));
+        Some(SystemTime::UNIX_EPOCH - std::time::Duration::from_millis(10_007));
     let revision = session.controller.model.source_tape().revision;
 
     session.controller.model.items[0].modified =
-        Some(SystemTime::UNIX_EPOCH - std::time::Duration::new(10, 8));
+        Some(SystemTime::UNIX_EPOCH - std::time::Duration::from_millis(10_008));
     assert!(
         execute(
             &mut session,
