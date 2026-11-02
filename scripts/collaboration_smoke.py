@@ -53,12 +53,12 @@ def command(origin: str, token: str, state: dict, session: dict, value: dict, se
     })
 
 
-def wait_for_project(host: BrowserHost):
+def wait_for_project(host: BrowserHost, item_count: int = 2):
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         value = snapshot(host.origin, host.token)
         state = value["state"]
-        if state and state["projectRoot"] and not state["scanning"] and len(state["items"]) == 2:
+        if state and state["projectRoot"] and not state["scanning"] and len(state["items"]) == item_count:
             return value
         time.sleep(0.05)
     raise AssertionError("Temporary project failed to load")
@@ -159,8 +159,38 @@ def run(binary: Path):
             status, followed = command(origin, token, action["state"], action["session"], {"type": "manual_date", "value": "20261101"})
             require(status == 200, "Immediate edit after a native action was rejected")
             check_guest_paths(followed)
+            require(followed["session"]["sharing"] and snapshot(origin, token)["session"]["sharing"], "Ordinary metadata edits revoked the invitation")
             require(all((project / name).read_bytes() == image for name in ("one.png", "two.png")), "Collaboration changed source media")
             print("PASS synchronized selection, persisted guest edits, rejected-command revision isolation, and unchanged source media", flush=True)
+
+            # A same-folder rescan creates a new indexed-source generation even
+            # when paths stay unchanged. Previous invitations must not regain
+            # access by fetching the newer generation after refresh.
+            for changed_sources in (False, True):
+                if changed_sources:
+                    (project / "three.png").write_bytes(image)
+                owner = snapshot(host.origin, host.token)
+                status, refreshed = command(host.origin, host.token, owner["state"], owner["session"], {"type": "refresh"})
+                require(status == 200 and not refreshed["session"]["sharing"], "Same-folder refresh retained its invitation")
+                require(refreshed["state"]["projectRoot"] == owner["state"]["projectRoot"] and refreshed["state"]["projectGeneration"] != owner["state"]["projectGeneration"], "Refresh did not create a new same-project generation")
+                try:
+                    status, _ = request(origin, token, "/api/state")
+                    require(status in (401, 403), "Old invitation exposed the rescanned project")
+                except (OSError, http.client.HTTPException):
+                    pass
+                wait_for_project(host, 3 if changed_sources else 2)
+                status, sharing = request(host.origin, host.token, "/api/sharing", {"enabled": True, "address": addresses[0]})
+                require(status == 200 and sharing["sharing"], "Unable to share the rescanned project")
+                invitation = urlsplit(sharing["inviteUrl"])
+                origin = f"{invitation.scheme}://{invitation.netloc}"
+                old_token = token
+                token = parse_qs(invitation.fragment)["token"][0]
+                require(token != old_token, "Rescanned project reused the previous invitation token")
+                status, _ = request(origin, old_token, "/api/state")
+                require(status == 401, "Old invitation authorized the new sharing listener")
+                require(snapshot(origin, token)["session"]["sharing"], "New invitation cannot read the rescanned project")
+            (project / "three.png").unlink()
+            print("PASS same-folder rescan revocation with unchanged and changed indexed sources", flush=True)
 
             # Guest departure must not trigger the owner's eight-second shutdown.
             status, _ = request(origin, token, "/api/disconnect", {"token": token})
