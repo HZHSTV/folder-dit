@@ -360,9 +360,18 @@ fn hardware_decode_playback_preserves_seek_and_cleans_up() {
 
 #[test]
 fn foreground_selection_prepares_current_chunk_immediately_and_resizing_refreshes_it() {
-    let Some(fixture) = Fixture::new() else {
+    let Some(mut fixture) = Fixture::new() else {
         return;
     };
+    // Test foreground scheduling, resolution changes, and cache reuse without
+    // including the separate hardware admission and fallback timeout budgets.
+    fixture.cache = Arc::new(ProxyCache::with_video_preferences(
+        fixture.directory.join("cache"),
+        folder::preferences::VideoPreferences {
+            decode: AccelerationMode::Software,
+            encode: AccelerationMode::Software,
+        },
+    ));
     let context = egui::Context::default();
     let mut app = fixture.paused_app();
     // A previous selection's seek debounce must not delay this selection.
