@@ -425,7 +425,14 @@ fn handle(
             drop(_serial);
             match result {
                 Ok(()) => respond_guest_json(request, value, guest),
-                Err(error) => respond_result(request, Err(error)),
+                Err(error) => respond_result(
+                    request,
+                    Err(if guest.is_some() {
+                        super::guest::command_error(&error)
+                    } else {
+                        error
+                    }),
+                ),
             }
         }
         (Method::Post, "/api/action") if guest.is_none() => {
@@ -531,8 +538,12 @@ fn handle(
                 bridge.command_revision.fetch_add(1, Ordering::AcqRel);
             }
             bridge.dialog_open.store(false, Ordering::Relaxed);
+            let value = json!({"ok":true,"state":bridge.state(),"session":super::sharing::session(bridge, false)});
             drop(serial);
-            respond_result(request, result);
+            match result {
+                Ok(()) => respond_json(request, 200, value),
+                Err(error) => respond_result(request, Err(error)),
+            }
         }
         _ => respond_json(request, 404, json!({"error":"Unknown endpoint"})),
     }
@@ -540,7 +551,14 @@ fn handle(
 
 // Recheck after snapshot construction: the IPC reader can revoke a sharing
 // session during an owner project switch independently of the HTTP command gate.
-fn respond_guest_json(request: Request, value: Value, guest: Option<&super::sharing::GuestAccess>) {
+fn respond_guest_json(
+    request: Request,
+    mut value: Value,
+    guest: Option<&super::sharing::GuestAccess>,
+) {
+    if guest.is_some() {
+        super::guest::redact_payload(&mut value);
+    }
     if guest.is_some_and(|guest| !guest.active.load(Ordering::Acquire)) {
         respond_json(request, 403, json!({"error":"共享已停止"}));
     } else {

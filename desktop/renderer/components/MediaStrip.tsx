@@ -37,7 +37,7 @@ export function MediaStrip({ state, send, thumbnails, requestThumbnail }: Props)
     const width = Math.max(0, node.clientWidth - 16);
     node.scrollLeft = revealStripItem(position, items.length, width, node.scrollLeft);
     setViewport({ width, left: node.scrollLeft });
-  }, [position, items.length, state.projectGeneration]);
+  }, [position, items.length, state.projectGeneration, viewport.width]);
   const window = stripWindow(items.length, viewport.width, viewport.left);
   const positions = Array.from({ length: window.end - window.start }, (_, index) => window.start + index);
   // A wheel/trackpad scroll must not unmount the button holding keyboard focus.

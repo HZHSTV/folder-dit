@@ -1,0 +1,128 @@
+//! Guest responses expose project-relative media data, not host filesystem
+//! locations or free-form process/database diagnostics that can contain them.
+use serde_json::Value;
+
+pub(super) const HOST_DETAILS: &str = "详细信息请在主机查看";
+
+pub(super) fn command_error(error: &str) -> String {
+    match error {
+        "共享已停止"
+        | "此操作只能由主机执行"
+        | "此操作只能通过本地文件对话框执行"
+        | "请先完成本地文件选择"
+        | "素材列表已更新，请重试此操作"
+        | "其他协作者已更新工作区，请等待界面刷新后重试"
+        | "所选素材已改变，请等待界面刷新后重试"
+        | "缺少所选素材状态，请刷新界面"
+        | "所选素材状态无效" => error.to_owned(),
+        _ => HOST_DETAILS.to_owned(),
+    }
+}
+
+fn hide_details(value: &mut Value) {
+    if !value.is_null() && value.as_str() != Some("") {
+        *value = Value::String(HOST_DETAILS.into());
+    }
+}
+
+pub(super) fn redact_payload(value: &mut Value) {
+    if let Some(error) = value.get_mut("error") {
+        hide_details(error);
+    }
+    let Some(state) = value.get_mut("state").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if let Some(root) = state.get_mut("projectRoot")
+        && let Some(path) = root.as_str()
+    {
+        // Keep the existing nonempty project/title contract without sending its
+        // ancestors. Handle both separators, including a Windows host snapshot.
+        let name = path
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next();
+        *root = Value::String(
+            name.filter(|name| !name.is_empty())
+                .unwrap_or("Shared project")
+                .into(),
+        );
+    }
+    for name in ["message", "tagError", "configError", "proxyStatus"] {
+        if let Some(value) = state.get_mut(name) {
+            hide_details(value);
+        }
+    }
+    for name in ["organizePlan", "organizationReport"] {
+        state.insert(name.into(), Value::Null);
+    }
+    state.insert("proxyLocationNeeded".into(), Value::Bool(false));
+    for name in ["appearance", "mediaTools", "preview"] {
+        if let Some(error) = state.get_mut(name).and_then(|value| value.get_mut("error")) {
+            hide_details(error);
+        }
+    }
+    if let Some(items) = state.get_mut("items").and_then(Value::as_array_mut) {
+        for item in items {
+            if let Some(error) = item.get_mut("error") {
+                hide_details(error);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn guest_payload_keeps_relative_media_and_error_presence_without_host_details() {
+        for root in [
+            "/Users/private-owner/Projects/Footage",
+            "C:\\Users\\private-owner\\Footage",
+        ] {
+            let owner = json!({"error":format!("Read failed: {root}/private.log"), "state":{
+                "projectRoot":root, "projectGeneration":9, "selected":0,
+                "message":format!("Saved {root}/database.sqlite3"),
+                "tagError":format!("Database error at {root}"), "configError":null,
+                "proxyStatus":format!("Encoder failed at {root}"), "proxyLocationNeeded":true,
+                "organizePlan":[{"source":format!("{root}/original.mp4"),"destination":"/outside/private.mp4"}],
+                "organizationReport":"Failure at /outside/private.mp4",
+                "appearance":{"mode":"auto","error":format!("{root}/appearance.json")},
+                "mediaTools":{"checking":false,"error":"C:\\private-tools\\ffmpeg.exe failed"},
+                "preview":{"seconds":2,"error":format!("{root}/original.mp4 failed")},
+                "items":[{"index":0,"path":"category/original.mp4","name":"original.mp4","displayLabel":"Literal label","error":format!("{root}/original.mp4 failed")}],
+                "rules":[{"name":"Literal tag"}],"filters":{"query":"literal search"}
+            }});
+            let mut guest = owner.clone();
+            redact_payload(&mut guest);
+            assert_eq!(owner["state"]["projectRoot"], root);
+            assert_eq!(guest["state"]["projectRoot"], "Footage");
+            assert!(!guest.to_string().contains("private"));
+            assert_eq!(guest["state"]["tagError"], HOST_DETAILS);
+            assert!(guest["state"]["configError"].is_null());
+            assert!(guest["state"]["organizePlan"].is_null());
+            assert_eq!(guest["state"]["items"][0]["path"], "category/original.mp4");
+            assert_eq!(guest["state"]["items"][0]["displayLabel"], "Literal label");
+            assert_eq!(guest["state"]["rules"], owner["state"]["rules"]);
+            assert_eq!(guest["state"]["filters"], owner["state"]["filters"]);
+            assert_eq!(guest["state"]["preview"]["seconds"], 2);
+        }
+    }
+
+    #[test]
+    fn guest_command_errors_allow_only_fixed_path_free_guards() {
+        assert_eq!(
+            command_error("所选素材已改变，请等待界面刷新后重试"),
+            "所选素材已改变，请等待界面刷新后重试"
+        );
+        assert_eq!(
+            command_error("无法保存：/Users/private/project.sqlite3"),
+            HOST_DETAILS
+        );
+        let mut payload = json!({"state":null,"error":null,"session":{"role":"guest"}});
+        let original = payload.clone();
+        redact_payload(&mut payload);
+        assert_eq!(payload, original);
+    }
+}
