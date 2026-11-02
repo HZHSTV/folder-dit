@@ -13,7 +13,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, MoveFileExW};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -23,6 +27,9 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
     RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
 };
 
 pub(super) fn detect() -> Option<PathBuf> {
@@ -296,7 +303,7 @@ fn run_command(
     super::check_copy_cancelled(cancelled)?;
     let job = new_job()?;
     super::check_copy_cancelled(cancelled)?;
-    let child = match command.spawn() {
+    let child = match spawn_suspended(command) {
         Ok(child) => child,
         Err(error) => {
             super::check_copy_cancelled(cancelled)?;
@@ -306,12 +313,7 @@ fn run_command(
     };
     let mut process = CopyProcess { child, job };
     let result = (|| {
-        if unsafe {
-            AssignProcessToJobObject(process.job.as_raw_handle(), process.child.as_raw_handle())
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
+        process.assign_and_resume()?;
         let started = Instant::now();
         loop {
             super::check_copy_cancelled(cancelled)?;
@@ -339,6 +341,50 @@ fn run_command(
         ))));
     }
     result
+}
+
+fn spawn_suspended(command: &mut Command) -> io::Result<Child> {
+    // A running child can create descendants before AssignProcessToJobObject.
+    // Those descendants do not retroactively join the job and can outlive copy
+    // cancellation. Keep the initial thread suspended until assignment succeeds.
+    command
+        .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
+        .spawn()
+}
+
+fn resume_initial_thread(process_id: u32) -> io::Result<()> {
+    // Stable Rust exposes the child process handle but not its initial thread.
+    // Before resuming, this newly created process has exactly one thread.
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut entry = THREADENTRY32 {
+        dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    if unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    loop {
+        if entry.th32OwnerProcessID == process_id {
+            let raw = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+            if raw.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let thread = unsafe { OwnedHandle::from_raw_handle(raw) };
+            return match unsafe { ResumeThread(thread.as_raw_handle()) } {
+                1 => Ok(()),
+                u32::MAX => Err(io::Error::last_os_error()),
+                _ => Err(io::Error::other("FastCopy 初始线程挂起状态无效")),
+            };
+        }
+        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        if unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) } == 0 {
+            return Err(io::Error::other("无法找到 FastCopy 初始线程"));
+        }
+    }
 }
 
 fn new_job() -> io::Result<OwnedHandle> {
@@ -369,6 +415,15 @@ struct CopyProcess {
 }
 
 impl CopyProcess {
+    fn assign_and_resume(&self) -> io::Result<()> {
+        if unsafe { AssignProcessToJobObject(self.job.as_raw_handle(), self.child.as_raw_handle()) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        resume_initial_thread(self.child.id())
+    }
+
     fn terminate_and_reap(&mut self, timeout: Duration) -> io::Result<()> {
         unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) };
         let _ = self.child.kill(); // Also covers a failed job assignment.
