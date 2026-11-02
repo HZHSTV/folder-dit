@@ -188,12 +188,29 @@ test('FastCopy cleanup envelopes retain literal paths and opaque operation and c
     }
     assert.equal(translateBackend(`${error}；已保留临时目录 ${retained}`, 'zh-CN'), `${error}；已保留临时目录 ${retained}`);
     const report = `目录整理已取消：移动 0 个，失败 0 个；已完成的移动和标签已保留；首个问题：${source}：${error}；已保留临时目录 ${retained}`;
-    // An opaque operation diagnostic is not split into path/error components.
-    const firstIssue = operation === diagnostic ? `${source}：${operation}; Unable to confirm that the FastCopy process exited: ${translatedCleanup}` : `${source}: ${expected}`;
-    assert.equal(translateBackend(report, 'en'), `Organization cancelled: moved 0, failed 0. Completed moves and tags were retained; first issue: ${firstIssue}; temporary folder retained: ${retained}`);
+    // Path-prefixed cleanup envelopes are ambiguous: a filename can contain
+    // the same markers. Keep the complete issue literal in this report.
+    const firstIssue = `${source}：${error}；已保留临时目录 ${retained}`;
+    assert.equal(translateBackend(report, 'en'), `Organization cancelled: moved 0, failed 0. Completed moves and tags were retained; first issue: ${firstIssue}`);
   }
   assert.equal(translateBackend(`external diagnostic: FastCopy 进程列表不完整`, 'en'), 'external diagnostic: FastCopy 进程列表不完整');
   const name = 'FastCopy 复制超时；无法确认 FastCopy 进程已退出：FastCopy 进程列表不完整；已保留临时目录 用户文件.mov';
   assert.equal(translateBackend(`闲时代理：${name}`, 'en'), `Idle proxies: ${name}`);
   assert.equal(translateBackend(`已保存显示名称：${name}（原文件名未改变）`, 'en'), `Display name saved: ${name} (source filename unchanged)`);
+});
+
+
+test('cleanup-like filenames remain literal in reports with opaque copy failures', () => {
+  for (const source of [
+    '素材；无法确认 FastCopy 进程已退出：字面文件名.mp4',
+    '素材：未知操作；无法确认 FastCopy 进程已退出：FastCopy 进程列表不完整.mp4',
+    '素材：无法确认 FastCopy 进程已退出：字面文件名.mp4',
+    '素材：FastCopy 复制超时；无法确认 FastCopy 进程已退出：字面文件名.mp4',
+    'FastCopy 复制超时；无法确认 FastCopy 进程已退出：字面文件名.mp4',
+  ]) {
+    const issue = `${source}：Permission denied (os error 13)`;
+    const report = `目录整理完成：移动 0 个，失败 1 个；已完成的移动和标签已保留；首个问题：${issue}`;
+    assert.equal(translateBackend(report, 'en'), `Organization complete: moved 0, failed 1. Completed moves and tags were retained; first issue: ${issue}`);
+    assert.equal(translateBackend(report, 'zh-CN'), report);
+  }
 });
