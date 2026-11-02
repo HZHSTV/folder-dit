@@ -1,4 +1,5 @@
 export const appEnglish: Record<string, string> = {
+  "后台准备延迟（秒）": "Background preparation delay (seconds)",
   "FFmpeg 工具…": "FFmpeg tools…",
   "FFmpeg 视频工具": "FFmpeg media tools",
   "Folder DIT 正在准备素材工作台。": "Preparing your media workspace.",
@@ -40,7 +41,7 @@ export const appEnglish: Record<string, string> = {
   "已安装？选择 ffmpeg 可执行文件。它所在的目录需同时包含 ffprobe 和 ffplay；位置会保存到本机。": "Already installed? Choose the ffmpeg executable. The same folder must contain ffprobe and ffplay. This location is saved on the host.",
   "应用已关闭": "Application closed",
   "应用菜单": "Application menu",
-  "当前视频持续缓冲；其他视频在电脑闲置 60 秒后逐个准备。播放与代理设置保存在当前项目，外观应用于本机所有项目。": "The selected video buffers continuously. Other videos are prepared after 60 seconds of inactivity. Playback and proxy settings belong to this project; appearance applies to every project on this host.",
+  "当前视频持续缓冲；其他视频在电脑闲置 {seconds} 秒后逐个准备。播放与代理设置保存在当前项目，外观应用于本机所有项目。": "The selected video buffers continuously. Other videos are prepared after {seconds} seconds of inactivity. Playback and proxy settings belong to this project; appearance applies to every project on this host.",
   "当前路径": "Current path",
   "待整理": "Ready to move",
   "所有代理、标签和显示名称都保存在本地。": "Proxies, tags and display names stay on your computer.",

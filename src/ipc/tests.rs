@@ -75,6 +75,8 @@ fn ipc_protocol_rejects_unknown_fields_and_invalid_ids() {
     for value in [
         json!({"id": 1, "command": {"type": "shell", "command": "anything"}}),
         json!({"id": 1, "command": {"type": "select", "index": -1}}),
+        json!({"id": 1, "command": {"type": "idle_delay", "seconds": 15.5}}),
+        json!({"id": 1, "command": {"type": "idle_delay", "seconds": -1}}),
         json!({"id": 1, "command": {"type": "select", "index": 0, "path": "/tmp/file"}}),
         json!({"id": 1.5, "command": {"type": "snapshot"}}),
         json!({"id": 0, "command": {"type": "snapshot"}}),
@@ -278,6 +280,7 @@ fn ipc_settings_reject_invalid_authoritative_config_without_overwrite() {
         json!({"type": "autoplay", "enabled": true}),
         json!({"type": "video_acceleration", "decode": "hardware", "encode": "software"}),
         json!({"type": "idle_render", "enabled": false}),
+        json!({"type": "idle_delay", "seconds": 45}),
         json!({"type": "hardware_decode", "enabled": false}),
         json!({"type": "file_view", "value": "list"}),
         json!({"type": "copy_verification", "enabled": false}),
@@ -292,6 +295,19 @@ fn ipc_settings_persist_only_in_temporary_project() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
     assert_eq!(session.snapshot()["preferences"]["copyVerifyHash"], true);
+    assert_eq!(session.snapshot()["preferences"]["idleSeconds"], 15);
+    for seconds in [0, 4, 3601] {
+        assert!(
+            execute(
+                &mut session,
+                json!({"type": "idle_delay", "seconds": seconds})
+            )
+            .is_err()
+        );
+        assert_eq!(session.snapshot()["preferences"]["idleSeconds"], 15);
+    }
+    execute(&mut session, json!({"type": "idle_delay", "seconds": 45})).unwrap();
+    assert_eq!(session.snapshot()["preferences"]["idleSeconds"], 45);
     execute(
         &mut session,
         json!({"type": "copy_verification", "enabled": false}),
@@ -327,6 +343,7 @@ fn ipc_settings_persist_only_in_temporary_project() {
     session.controller.load_project_config();
     assert!(!session.controller.model.preferences.copy_verify_hash);
     assert!(!settings.proxy.idle_render);
+    assert_eq!(settings.proxy.idle_seconds, 45);
     assert!(settings.proxy.hardware_decode);
     assert_eq!(settings.file_view, FileView::List);
     assert_eq!(

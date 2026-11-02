@@ -5,6 +5,7 @@ import {
   Checkbox,
   ConfigProvider,
   Dropdown,
+  InputNumber,
   Modal,
   Select,
   Spin,
@@ -345,7 +346,16 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             </label>
             <Checkbox disabled={!configReady} checked={state?.preferences.autoplay ?? true} onChange={(event) => { void send({ type: "autoplay", enabled: event.target.checked }); }}>{t("自动播放视频")}</Checkbox>
             <Checkbox disabled={!configReady} checked={state?.preferences.idleRender ?? true} onChange={(event) => { void send({ type: "idle_render", enabled: event.target.checked }); }}>{t("闲时准备代理")}</Checkbox>
-            <p className="muted">{t("当前视频持续缓冲；其他视频在电脑闲置 60 秒后逐个准备。播放与代理设置保存在当前项目，外观应用于本机所有项目。")}</p>
+            <label className="setting-row"><span>{t("后台准备延迟（秒）")}</span>
+              <InputNumber aria-label={t("后台准备延迟（秒）")} min={5} max={3600} precision={0} step={1}
+                disabled={!configReady || !state?.preferences.idleRender} value={state?.preferences.idleSeconds ?? 15}
+                onChange={(seconds) => {
+                  if (typeof seconds === "number" && Number.isInteger(seconds) && seconds >= 5 && seconds <= 3600) {
+                    void send({ type: "idle_delay", seconds });
+                  }
+                }} />
+            </label>
+            <p className="muted">{t("当前视频持续缓冲；其他视频在电脑闲置 {seconds} 秒后逐个准备。播放与代理设置保存在当前项目，外观应用于本机所有项目。", { seconds: state?.preferences.idleSeconds ?? 15 })}</p>
             </>}
           </div>
         </Modal>

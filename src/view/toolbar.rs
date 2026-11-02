@@ -82,7 +82,7 @@ impl FolderApp {
                         self.controller.model.project_root.is_some() && self.controller.model.config_error.is_none(),
                         egui::Checkbox::new(&mut idle_render, "闲时准备代理"),
                     )
-                    .on_hover_text("系统闲置 60 秒后逐个准备项目视频；操作电脑或预览播放时暂停。设置保存在此项目。")
+                    .on_hover_text(format!("系统闲置 {} 秒后逐个准备项目视频；操作电脑或预览播放时暂停。设置保存在此项目。", self.controller.model.preferences.proxy.idle_seconds))
                     .changed()
                 {
                     self.controller.set_idle_proxy_enabled(idle_render);

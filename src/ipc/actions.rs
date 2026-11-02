@@ -209,6 +209,10 @@ impl Session {
                 self.require_settings()?;
                 self.controller.set_idle_proxy_enabled(enabled);
             }
+            Command::IdleDelay { seconds } => {
+                self.require_settings()?;
+                self.controller.set_idle_proxy_delay(seconds)?;
+            }
             Command::HardwareDecode { enabled } => {
                 self.require_settings()?;
                 self.controller.set_hardware_decode_enabled(enabled)?;

@@ -104,7 +104,7 @@ export interface AppState {
   configError: string | null;
   proxyLocationNeeded: boolean;
   proxyStatus: string | null;
-  preferences: { autoplay: boolean; playbackSpeed: number; playbackMode: PlaybackMode; fileView: 'tree' | 'list'; copyVerifyHash: boolean; idleRender: boolean; hardwareDecode: boolean; hardwareDecodeAvailable: boolean; video: { decode: AccelerationMode; encode: AccelerationMode } };
+  preferences: { autoplay: boolean; playbackSpeed: number; playbackMode: PlaybackMode; fileView: 'tree' | 'list'; copyVerifyHash: boolean; idleRender: boolean; idleSeconds: number; hardwareDecode: boolean; hardwareDecodeAvailable: boolean; video: { decode: AccelerationMode; encode: AccelerationMode } };
   filters: MediaFilters;
   filterRevision: string;
   preview: {
@@ -138,6 +138,7 @@ export type Command =
   | { type: 'playback_mode'; mode: PlaybackMode }
   | { type: 'file_view'; value: 'tree' | 'list' }
   | { type: 'idle_render'; enabled: boolean }
+  | { type: 'idle_delay'; seconds: number }
   | { type: 'hardware_decode'; enabled: boolean }
   | { type: 'video_acceleration'; decode: AccelerationMode; encode: AccelerationMode }
   | { type: 'preview_width'; width: number }

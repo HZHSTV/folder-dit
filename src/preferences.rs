@@ -6,6 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const CONFIG_FILENAME: &str = "config.json";
 const LEGACY_CONFIG_FILENAME: &str = "dit-config.json";
+pub const DEFAULT_IDLE_SECONDS: u64 = 15;
+pub const MIN_IDLE_SECONDS: u64 = 5;
+pub const MAX_IDLE_SECONDS: u64 = 3600;
 static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -123,6 +126,7 @@ pub struct ProxyPreferences {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub directory: Option<PathBuf>,
     pub idle_render: bool,
+    pub idle_seconds: u64,
     pub hardware_decode: bool,
 }
 
@@ -131,6 +135,7 @@ impl Default for ProxyPreferences {
         Self {
             directory: None,
             idle_render: true,
+            idle_seconds: DEFAULT_IDLE_SECONDS,
             hardware_decode: cfg!(target_os = "macos"),
         }
     }
@@ -271,6 +276,7 @@ impl ProjectConfig {
                 self.version
             ));
         }
+        validate_idle_seconds(self.proxy.idle_seconds)?;
         if let Some(directory) = &self.proxy.directory {
             let directory = directory
                 .to_str()
@@ -289,6 +295,13 @@ impl ProjectConfig {
         }
         Ok(())
     }
+}
+
+pub fn validate_idle_seconds(seconds: u64) -> Result<(), String> {
+    if !(MIN_IDLE_SECONDS..=MAX_IDLE_SECONDS).contains(&seconds) {
+        return Err("后台准备延迟必须为 5 到 3600 秒的整数".into());
+    }
+    Ok(())
 }
 
 fn normalized_location(path: &Path) -> Result<PathBuf, String> {
@@ -449,6 +462,7 @@ mod tests {
         assert_eq!(config.playback_mode, PlaybackMode::Clip);
         assert!(config.copy_verify_hash);
         assert!(config.proxy.idle_render);
+        assert_eq!(config.proxy.idle_seconds, 15);
         assert_eq!(config.proxy.hardware_decode, cfg!(target_os = "macos"));
         assert_eq!(config.version, 1);
         assert_eq!(config.file_view, FileView::Tree);
@@ -516,6 +530,7 @@ mod tests {
             proxy: ProxyPreferences {
                 directory: Some(PathBuf::from(".folder-dit-proxies")),
                 idle_render: false,
+                idle_seconds: 45,
                 hardware_decode: false,
             },
             ..ProjectConfig::default()
@@ -528,6 +543,7 @@ mod tests {
         assert_eq!(serialized["file_view"], "list");
         assert_eq!(serialized["copy_verify_hash"], false);
         assert_eq!(serialized["proxy"]["idle_render"], false);
+        assert_eq!(serialized["proxy"]["idle_seconds"], 45);
         assert_eq!(serialized["proxy"]["hardware_decode"], false);
         assert_eq!(
             loaded.resolved_proxy_directory(&fixture.0),
@@ -554,6 +570,45 @@ mod tests {
                 ProjectConfig::load(&fixture.0).unwrap(),
                 ProjectConfig::default()
             );
+        }
+    }
+
+    #[test]
+    fn idle_delay_defaults_without_rewriting_older_configs_and_roundtrips() {
+        let fixture = Fixture::new();
+        for original in ["{}", r#"{"proxy":{"idle_render":false}}"#] {
+            fixture.write_config(original);
+            assert_eq!(
+                ProjectConfig::load(&fixture.0).unwrap().proxy.idle_seconds,
+                15
+            );
+            assert_eq!(fs::read_to_string(fixture.path()).unwrap(), original);
+        }
+        for seconds in [5, 15, 90, 3600] {
+            let mut config = ProjectConfig::default();
+            config.proxy.idle_seconds = seconds;
+            config.save(&fixture.0).unwrap();
+            assert_eq!(ProjectConfig::load(&fixture.0).unwrap(), config);
+        }
+    }
+
+    #[test]
+    fn invalid_idle_delays_preserve_authoritative_files_and_reject_saves() {
+        let fixture = Fixture::new();
+        for value in ["0", "4", "3601", "-1", "15.0", "15.5", "null", "\"15\""] {
+            let original = format!(r#"{{"proxy":{{"idle_seconds":{value}}}}}"#);
+            fixture.write_config(&original);
+            assert!(ProjectConfig::load(&fixture.0).is_err(), "accepted {value}");
+            assert!(ProjectConfig::default().save(&fixture.0).is_err());
+            assert_eq!(fs::read_to_string(fixture.path()).unwrap(), original);
+        }
+        let original = r#"{"proxy":{"idle_seconds":20}}"#;
+        fixture.write_config(original);
+        for seconds in [0, 4, 3601, u64::MAX] {
+            let mut config = ProjectConfig::default();
+            config.proxy.idle_seconds = seconds;
+            assert!(config.save(&fixture.0).is_err());
+            assert_eq!(fs::read_to_string(fixture.path()).unwrap(), original);
         }
     }
 

@@ -95,7 +95,7 @@ impl Session {
             "proxyStatus": proxy_status,
             "mediaTools": { "checking": model.media_tools_checking, "error": model.media_tools_error, "platform": std::env::consts::OS },
             "sourceTape": source_tape,
-            "preferences": { "autoplay": model.preferences.autoplay, "playbackSpeed": model.preferences.playback_speed, "playbackMode": model.preferences.playback_mode, "fileView": model.preferences.file_view, "copyVerifyHash": model.preferences.copy_verify_hash, "idleRender": model.preferences.proxy.idle_render, "hardwareDecode": model.preferences.video.decode == folder::preferences::AccelerationMode::Hardware, "hardwareDecodeAvailable": cfg!(any(target_os = "macos", target_os = "windows")), "video": model.preferences.video },
+            "preferences": { "autoplay": model.preferences.autoplay, "playbackSpeed": model.preferences.playback_speed, "playbackMode": model.preferences.playback_mode, "fileView": model.preferences.file_view, "copyVerifyHash": model.preferences.copy_verify_hash, "idleRender": model.preferences.proxy.idle_render, "idleSeconds": model.preferences.proxy.idle_seconds, "hardwareDecode": model.preferences.video.decode == folder::preferences::AccelerationMode::Hardware, "hardwareDecodeAvailable": cfg!(any(target_os = "macos", target_os = "windows")), "video": model.preferences.video },
             "filterRevision": model.filter_revision(),
             "filters": filters,
             "preview": {

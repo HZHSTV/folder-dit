@@ -565,6 +565,7 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "autoplay"
             | "file_view"
             | "idle_render"
+            | "idle_delay"
             | "hardware_decode"
             | "video_acceleration"
             | "check_media_tools"
@@ -758,6 +759,7 @@ mod tests {
 
     #[test]
     fn guest_commands_exclude_file_mutations_settings_and_generic_shortcuts() {
+        assert!(renderer_command_allowed("idle_delay"));
         for command in [
             "trash",
             "shortcut",
@@ -768,6 +770,7 @@ mod tests {
             "appearance",
             "language",
             "playback_speed",
+            "idle_delay",
             "autoplay",
             "preview_width",
             "dialog",

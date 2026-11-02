@@ -122,6 +122,10 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
   let pendingTapeSeek: PendingTapeSeek | null = null;
   const api: DesktopAPI & { dispose(): void } = {
     command(command: Command) {
+      if (command.type === 'idle_delay') {
+        if (session?.role === 'guest') return Promise.reject(new Error('此操作只能由主机执行'));
+        if (!Number.isInteger(command.seconds) || command.seconds < 5 || command.seconds > 3600) return Promise.reject(new Error('后台准备延迟必须为 5 到 3600 秒的整数'));
+      }
       if (command.type === 'playback_mode') {
         if (session?.role === 'guest') return Promise.reject(new Error('此操作只能由主机执行'));
         if (command.mode !== 'clip' && command.mode !== 'source_tape') return Promise.reject(new Error('播放模式无效'));

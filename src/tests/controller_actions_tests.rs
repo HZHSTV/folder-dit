@@ -295,3 +295,28 @@ fn playback_speed_change_does_not_replace_invalid_config_or_mutate_on_save_failu
         b"invalid existing configuration"
     );
 }
+
+#[test]
+fn idle_delay_saves_before_updating_state_and_preserves_invalid_config() {
+    let fixture = Fixture::new();
+    let mut controller = Controller::default();
+    controller.model.project_root = Some(fixture.0.clone());
+    controller.model.preview_seconds = 5.0;
+    controller.model.is_playing = true;
+    controller.set_idle_proxy_delay(60).unwrap();
+    assert_eq!(controller.model.preferences.proxy.idle_seconds, 60);
+    assert_eq!(
+        ProjectConfig::load(&fixture.0).unwrap().proxy.idle_seconds,
+        60
+    );
+    assert_eq!(controller.model.preview_seconds, 5.0);
+    assert!(controller.model.is_playing);
+    let config_path = ProjectConfig::path(&fixture.0);
+    fs::write(&config_path, b"invalid existing configuration").unwrap();
+    assert!(controller.set_idle_proxy_delay(30).is_err());
+    assert_eq!(controller.model.preferences.proxy.idle_seconds, 60);
+    assert_eq!(
+        fs::read(&config_path).unwrap(),
+        b"invalid existing configuration"
+    );
+}

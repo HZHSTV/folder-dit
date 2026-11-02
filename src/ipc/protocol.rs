@@ -84,6 +84,9 @@ pub(super) enum Command {
     IdleRender {
         enabled: bool,
     },
+    IdleDelay {
+        seconds: u64,
+    },
     HardwareDecode {
         enabled: bool,
     },
