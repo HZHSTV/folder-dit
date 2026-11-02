@@ -130,7 +130,7 @@ pub(crate) enum WorkerResult {
         Result<(folder::ScanReport, Vec<ScannedMediaIdentity>), String>,
     ),
     Probe(PathBuf, Result<folder::MediaMetadata, folder::ProbeError>),
-    ImageValidation(PathBuf, Result<(), String>),
+    ImageValidation(u64, PathBuf, Result<(u32, u32), String>),
     Preview(
         u64,
         PathBuf,

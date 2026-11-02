@@ -225,10 +225,11 @@ impl Controller {
                                 }
                                 for path in image_paths {
                                     let result = image::image_dimensions(&path)
-                                        .map(|_| ())
                                         .map_err(|error| error.to_string());
                                     if sender
-                                        .send(WorkerResult::ImageValidation(path, result))
+                                        .send(WorkerResult::ImageValidation(
+                                            generation, path, result,
+                                        ))
                                         .is_err()
                                     {
                                         break;
@@ -300,15 +301,33 @@ impl Controller {
                         }
                     }
                 }
-                WorkerResult::ImageValidation(path, result) => {
+                WorkerResult::ImageValidation(generation, path, result)
+                    if generation == self.model.scan_generation =>
+                {
                     if let Some(item) = self
                         .model
                         .items
                         .iter_mut()
                         .find(|item| item.absolute_path == path)
-                        && let Err(error) = result
                     {
-                        item.probe_error = Some(format!("图片无法读取：{error}"));
+                        match result {
+                            Ok((width, height)) => {
+                                item.metadata = Some(folder::MediaMetadata {
+                                    duration_seconds: None,
+                                    frame_rate: None,
+                                    width: Some(width),
+                                    height: Some(height),
+                                    video_codec: None,
+                                    audio_codec: None,
+                                    has_audio: false,
+                                    capture_time: None,
+                                });
+                                item.probe_error = None;
+                            }
+                            Err(error) => {
+                                item.probe_error = Some(format!("图片无法读取：{error}"));
+                            }
+                        }
                     }
                 }
                 WorkerResult::Preview(generation, path, position, result) => {

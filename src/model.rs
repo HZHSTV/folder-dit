@@ -166,11 +166,11 @@ pub(crate) fn empty_rule(tree: TagTree, parent: Option<u64>) -> TagRule {
 
 impl AppModel {
     pub(crate) fn item_matches_search(&self, item: &folder::MediaItem) -> bool {
-        if item.media_type == folder::MediaType::Unknown {
-            return false;
-        }
         self.filter_expression.as_ref().map_or_else(
             || {
+                if item.media_type == folder::MediaType::Unknown {
+                    return false;
+                }
                 filters::matches_criteria(
                     item,
                     &self.tags,

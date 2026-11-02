@@ -1,6 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { SearchChips } from "../renderer/components/SearchChips";
+import { I18nProvider } from "../renderer/i18n";
 import { describeSearch } from "../renderer/searchChips";
+
+test("every in-field chip including implicit AND is a native keyboard-operable button", () => {
+  const render = (disabled: boolean) => renderToStaticMarkup(React.createElement(I18nProvider, {
+    locale: "en", children: React.createElement(SearchChips, {
+      query: 'type:video tag:"Night scene"', disabled, invalid: false, onEdit() {},
+    }),
+  }));
+  const markup = render(false);
+  assert.equal((markup.match(/<button\b/g) ?? []).length, 3);
+  assert.match(markup, /aria-label="Implicit AND"/);
+  assert.doesNotMatch(markup, /tabindex="-1"|<span[^>]*class="search-chip-implicit"/);
+  assert.equal((render(true).match(/<button[^>]*disabled=""/g) ?? []).length, 3);
+});
 
 test("condition chips use short labels, readable bounds, explicit units, and enum-only translations", () => {
   const chips = describeSearch("type:video duration:>=10 fps:24..60 resolution:1080p codec:hevc audio:no classified:yes date:>=20260101");
