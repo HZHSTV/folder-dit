@@ -1125,6 +1125,33 @@ fn ipc_source_tape_seek_requires_current_revision_and_exposes_aggregate_state() 
 }
 
 #[test]
+fn ipc_source_tape_rejects_seek_after_pre_epoch_modification_change() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    session.controller.model.preferences.playback_mode =
+        folder::preferences::PlaybackMode::SourceTape;
+    session.controller.model.preview_seconds = 2.5;
+    session.controller.model.items[0].modified =
+        Some(SystemTime::UNIX_EPOCH - std::time::Duration::new(10, 7));
+    let revision = session.controller.model.source_tape().revision;
+
+    session.controller.model.items[0].modified =
+        Some(SystemTime::UNIX_EPOCH - std::time::Duration::new(10, 8));
+    assert!(
+        execute(
+            &mut session,
+            json!({"type":"source_tape_seek", "seconds":1.0, "revision":revision})
+        )
+        .unwrap_err()
+        .contains("源磁带已更新")
+    );
+    assert_eq!(session.controller.model.selected, Some(0));
+    assert_eq!(session.controller.model.preview_seconds, 2.5);
+    assert!(!session.controller.model.is_playing);
+    assert_ne!(session.controller.model.source_tape().revision, revision);
+}
+
+#[test]
 fn ipc_source_tape_can_start_without_selection_and_pause_after_filters_remove_every_video() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
