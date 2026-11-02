@@ -332,7 +332,7 @@ impl Bridge {
             command["type"].as_str(),
             Some("snapshot" | "thumbnails" | "preview_width" | "dialog")
         );
-        let changes_shared_state = synchronize && command["type"] != "open_proxy_dialog";
+        let changes_shared_state = command_changes_shared_state(command["type"].as_str());
         let command_result = match self.raw_command(command, generation, selection) {
             Ok((result, _)) => result,
             Err(error) => {
@@ -451,6 +451,20 @@ impl Bridge {
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+fn command_changes_shared_state(kind: Option<&str>) -> bool {
+    !matches!(
+        kind,
+        Some(
+            "snapshot"
+                | "thumbnails"
+                | "preview_width"
+                | "dialog"
+                | "open_proxy_dialog"
+                | "close_proxy_dialog"
+        )
+    )
 }
 
 // A backend acknowledgement and its following snapshot are separate outcomes.
@@ -641,6 +655,29 @@ mod tests {
             assert_eq!(result.unwrap_err(), failure);
             assert_eq!(revision.load(Ordering::Acquire), 8);
         }
+    }
+
+    #[test]
+    fn proxy_dialog_commands_do_not_advance_revision_but_location_changes_do() {
+        let revision = AtomicU64::new(7);
+        for kind in ["dialog", "open_proxy_dialog", "close_proxy_dialog"] {
+            complete_command(
+                &revision,
+                command_changes_shared_state(Some(kind)),
+                Ok(()),
+                || Ok(()),
+            )
+            .unwrap();
+            assert_eq!(revision.load(Ordering::Acquire), 7, "{kind}");
+        }
+        complete_command(
+            &revision,
+            command_changes_shared_state(Some("proxy_location")),
+            Ok(()),
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(revision.load(Ordering::Acquire), 8);
     }
 
     #[test]
