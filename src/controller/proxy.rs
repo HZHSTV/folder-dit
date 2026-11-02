@@ -197,7 +197,7 @@ impl Controller {
             if scope.sources.is_empty() {
                 return;
             }
-            self.idle_proxy = Some(IdleProxyWorker::start(
+            self.idle_proxy = Some(IdleProxyWorker::start_with_idle_seconds(
                 scope
                     .sources
                     .iter()

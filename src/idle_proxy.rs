@@ -97,7 +97,13 @@ pub struct IdleProxyWorker {
 }
 
 impl IdleProxyWorker {
-    pub fn start(
+    /// Prepare project videos after the default system-input idle delay.
+    pub fn start(paths: Vec<PathBuf>, cache: Arc<ProxyCache>, size: ProxySize) -> Self {
+        Self::start_with_idle_seconds(paths, cache, size, crate::preferences::DEFAULT_IDLE_SECONDS)
+    }
+
+    /// Prepare project videos after a configured system-input idle delay.
+    pub fn start_with_idle_seconds(
         paths: Vec<PathBuf>,
         cache: Arc<ProxyCache>,
         size: ProxySize,
@@ -404,6 +410,49 @@ mod tests {
         worker.stop();
         worker.thread.take().unwrap().join().unwrap();
         assert!(worker.shared.active.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn constructors_preserve_default_api_and_configurable_delay() {
+        let fixture = Fixture::new();
+        let cache = Arc::new(ProxyCache::new(fixture.0.join("cache")));
+        let size = ProxySize {
+            width: 160,
+            height: 90,
+        };
+        for (worker, seconds) in [
+            (
+                IdleProxyWorker::start(Vec::new(), Arc::clone(&cache), size),
+                15,
+            ),
+            (
+                IdleProxyWorker::start_with_idle_seconds(Vec::new(), Arc::clone(&cache), size, 45),
+                45,
+            ),
+        ] {
+            let at_threshold: IdleClock = Arc::new(move || Some(Duration::from_secs(seconds)));
+            let before_threshold: IdleClock =
+                Arc::new(move || Some(Duration::from_millis(seconds * 1000 - 1)));
+            // Both public constructors must retain the startup foreground guard.
+            assert!(
+                !worker
+                    .shared
+                    .allowed(&at_threshold, PreparationMode::SystemIdle)
+            );
+            worker.set_foreground_busy(false);
+            assert!(
+                !worker
+                    .shared
+                    .allowed(&before_threshold, PreparationMode::SystemIdle)
+            );
+            assert!(
+                worker
+                    .shared
+                    .allowed(&at_threshold, PreparationMode::SystemIdle)
+            );
+            stop_and_join(worker);
+        }
+        assert!(!fixture.0.join("cache").exists());
     }
 
     #[test]
