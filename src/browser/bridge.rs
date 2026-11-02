@@ -99,6 +99,36 @@ impl Events {
 
 type Reply = mpsc::SyncSender<(Result<(), String>, u64)>;
 
+#[derive(Clone, Copy)]
+pub(super) enum ResponseKind {
+    Snapshot,
+    Poll(u64),
+    Session,
+}
+
+fn capture_response(
+    events: &Mutex<Events>,
+    kind: ResponseKind,
+    session: impl FnOnce() -> Value,
+) -> Value {
+    // The reader revokes invitations under this same events -> sharing order.
+    // Keep its transition out of the whole state/version/session capture.
+    let events = events.lock().unwrap();
+    let mut value = match kind {
+        ResponseKind::Snapshot => events.snapshot(),
+        ResponseKind::Poll(after) => events.since(after),
+        ResponseKind::Session => json!({"stateRevision":events.state_revision()}),
+    };
+    let mut session = session();
+    if matches!(kind, ResponseKind::Session) {
+        session["stateRevision"] = value["stateRevision"].take();
+        session
+    } else {
+        value["session"] = session;
+        value
+    }
+}
+
 fn publish_sharing<T>(
     events: &Mutex<Events>,
     sharing: &Mutex<Option<T>>,
@@ -319,18 +349,13 @@ impl Bridge {
         events.state.as_ref().map(|(_, state)| state.clone())
     }
 
-    pub(super) fn snapshot(&self) -> Value {
-        // Both fields must come from the same events-lock acquisition: the IPC
-        // reader publishes autonomous preview updates outside command_gate.
-        self.events.lock().unwrap().snapshot()
-    }
-
-    pub(super) fn state_revision(&self) -> u64 {
-        self.events.lock().unwrap().state_revision()
-    }
-
-    pub(super) fn poll(&self, after: u64) -> Value {
-        self.events.lock().unwrap().since(after)
+    pub(super) fn response(&self, kind: ResponseKind, guest: bool) -> Value {
+        // Interface discovery is independent of project state; do it before
+        // locking events so network enumeration cannot delay the IPC reader.
+        let addresses = super::sharing::addresses(self, guest);
+        capture_response(&self.events, kind, || {
+            super::sharing::session(self, guest, addresses)
+        })
     }
 
     pub(super) fn touch(&self) {
@@ -754,6 +779,62 @@ mod tests {
         assert_eq!(current["stateRevision"], 2);
         assert_eq!(current["state"]["preview"]["seconds"], 5);
         assert_eq!(events.since(0)["stateRevision"], current["stateRevision"]);
+    }
+
+    #[test]
+    fn invitation_revocation_cannot_split_state_version_and_session_capture() {
+        for kind in [
+            ResponseKind::Snapshot,
+            ResponseKind::Poll(0),
+            ResponseKind::Poll(1),
+            ResponseKind::Session,
+        ] {
+            let events = sharing_events("/media/project", 7);
+            let active = AtomicBool::new(true);
+            let session = || json!({"sharing":active.load(Ordering::Acquire),"commandRevision":3});
+            let delayed = capture_response(&events, kind, session);
+            let mut transition_blocked = false;
+            let during = capture_response(&events, kind, || {
+                // Deterministically attempt the reader's generation/revocation
+                // transition after the version is captured, before session is.
+                match events.try_lock() {
+                    Ok(mut events) => {
+                        active.store(false, Ordering::Release);
+                        events.accept(json!({"event":"state","state":{
+                            "projectRoot":"/media/project","projectGeneration":8
+                        }}));
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => transition_blocked = true,
+                    Err(error) => panic!("unexpected lock failure: {error}"),
+                }
+                session()
+            });
+            let sharing = |value: &Value| {
+                if matches!(kind, ResponseKind::Session) {
+                    value["sharing"].clone()
+                } else {
+                    value["session"]["sharing"].clone()
+                }
+            };
+            assert!(
+                transition_blocked,
+                "revocation must wait for the complete capture"
+            );
+            assert_eq!(during["stateRevision"], delayed["stateRevision"]);
+            assert_eq!(sharing(&during), json!(true));
+            // Once capture releases the lock, the reader can publish both the
+            // revoked session and its new version. A delayed invite is older.
+            {
+                let mut events = events.lock().unwrap();
+                active.store(false, Ordering::Release);
+                events.accept(json!({"event":"state","state":{
+                    "projectRoot":"/media/project","projectGeneration":8
+                }}));
+            }
+            let revoked = capture_response(&events, kind, session);
+            assert_eq!(sharing(&revoked), json!(false));
+            assert!(revoked["stateRevision"].as_u64() > delayed["stateRevision"].as_u64());
+        }
     }
 
     #[test]
