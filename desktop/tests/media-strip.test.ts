@@ -25,6 +25,24 @@ test('selection reveals the correct ordered slot without scrolling an already vi
   assert.equal(revealStripItem(5, 100, 0, 50), 50);
 });
 
+test('narrowing the viewport reveals a selected item that was visible at the old width', () => {
+  const position = 7;
+  const count = 100;
+  const wideWidth = 1120;
+  const narrowWidth = 280;
+  const originalLeft = revealStripItem(position, count, wideWidth, 0);
+  assert.equal(originalLeft, 0);
+  assert.ok(position * STRIP_STEP >= originalLeft + narrowWidth);
+
+  const resizedLeft = revealStripItem(position, count, narrowWidth, originalLeft);
+  assert.equal(resizedLeft, position * STRIP_STEP + 136 - narrowWidth);
+  assert.ok(position * STRIP_STEP >= resizedLeft);
+  assert.ok(position * STRIP_STEP + 136 <= resizedLeft + narrowWidth);
+  const range = stripWindow(count, narrowWidth, resizedLeft);
+  assert.ok(range.start <= position && position < range.end);
+  assert.equal(revealStripItem(position, count, narrowWidth, resizedLeft), resizedLeft);
+});
+
 test('rendering thousands of sources mounts only the visible filmstrip rows and retains source indices', () => {
   const items = Array.from({ length: 10_000 }, (_, index) => ({
     index: index * 2, name: `clip-${index}`, path: `clip-${index}.mp4`,
