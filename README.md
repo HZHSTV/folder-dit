@@ -100,6 +100,8 @@ Everyone shares one selection, playback position, filters, and tag/display-name 
 
 The host centrally generates, caches, and decodes proxies; guest browsers receive the resulting preview images and thumbnails. Guests do not generate proxies or download the original media. Audio plays on the host through `ffplay`; guest browsers currently receive no audio stream. Project files and SQLite stay on the host, with all durable edits routed through its Rust controller.
 
+Guest responses contain the project name and relative media paths. Host filesystem locations, organization plans/reports, and detailed process/database diagnostics remain on the host; guests are directed there for error details.
+
 Sharing is off at startup and uses a separate invitation token over HTTP on the selected private interface. Use it only on a trusted local network: the connection is not encrypted and anyone with the link has guest editing access. **关闭共享并撤销邀请** (Stop sharing and revoke invitation) disables the current invitation; enabling sharing again creates a new one. Changing projects or shutting down the host also revokes it. The owner API remains on loopback, and this feature does not publish a site or expose a cloud backend.
 
 ### Video preview proxies

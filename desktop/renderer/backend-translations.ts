@@ -135,6 +135,7 @@ export const backendEnglish: Record<string, string> = {
   "播放速度必须为 0.25、0.5、0.75、1、1.25、1.5、2 或 4 倍": "Playback speed must be 0.25×, 0.5×, 0.75×, 1×, 1.25×, 1.5×, 2×, or 4×",
   "共享已停止，请向主机获取新的邀请链接": "Sharing has stopped; ask the host for a new invitation",
   "共享已停止": "Sharing has stopped",
+  "详细信息请在主机查看": "View details on the host",
   "本地会话无效，请使用应用启动时打开的地址": "Invalid session; use the address opened by the application",
   "缺少共享开关": "The sharing setting is missing",
   "请先完成本地文件选择": "Finish the host's file selection first",

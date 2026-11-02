@@ -91,6 +91,15 @@ def run(binary: Path):
             require(token != host.token, "Guest token equals owner token")
             guest = snapshot(origin, token)
             require(guest["session"]["role"] == "guest" and guest["session"]["inviteUrl"] is None and guest["session"]["addresses"] == [], "Guest received host capabilities")
+            def check_guest_paths(value):
+                require(value["state"]["projectRoot"] == project.name, "Guest did not receive the project display name")
+                require(all(path not in json.dumps(value) for path in (str(root), str(root.resolve()))), "Guest response exposed a host absolute path")
+                require([item["path"] for item in value["state"]["items"]] == ["one.png", "two.png"], "Guest relative media paths changed")
+            check_guest_paths(guest)
+            require(Path(initial["state"]["projectRoot"]) == project.resolve(), "Owner project root was redacted")
+            status, poll = request(origin, token, "/api/poll?after=0")
+            require(status == 200, "Guest poll failed")
+            check_guest_paths(poll)
             for target, wrong_token in ((origin, host.token), (host.origin, token)):
                 status, _ = request(target, wrong_token, "/api/state")
                 require(status == 401, "A token crossed listener roles")
@@ -107,6 +116,7 @@ def run(binary: Path):
 
             status, selected = command(origin, token, guest["state"], guest["session"], {"type": "select", "index": 0})
             require(status == 200 and selected["state"]["selected"] == 0, "Guest selection was not synchronized")
+            check_guest_paths(selected)
             status, dated = command(origin, token, selected["state"], selected["session"], {"type": "manual_date", "value": "20261101"})
             require(status == 200 and dated["state"]["items"][0]["manualDate"] == "20261101", "Guest metadata edit failed")
             owner = snapshot(host.origin, host.token)
@@ -136,6 +146,19 @@ def run(binary: Path):
             status, recovered = command(origin, token, newer["state"], newer["session"], {"type": "select", "index": 0})
             require(status == 200 and recovered["state"]["selected"] == 0, "Rejected commands invalidated another client's valid edit")
             require(recovered["session"]["commandRevision"] == newer["session"]["commandRevision"] + 1, "Successful command did not advance the shared revision exactly once")
+            # Project-default proxy selection is a real native-action path that
+            # needs no picker. Its response must make the next edit usable
+            # immediately, without an intervening state request or poll.
+            status, action = request(host.origin, host.token, "/api/action", {
+                "name": "chooseProxyLocation", "useProject": True,
+                "projectGeneration": recovered["state"]["projectGeneration"],
+                "expectedSelection": recovered["state"]["selected"],
+                "commandRevision": recovered["session"]["commandRevision"], "locale": "en",
+            })
+            require(status == 200 and action.get("session", {}).get("commandRevision") == recovered["session"]["commandRevision"] + 1, "Native action omitted its completed session revision")
+            status, followed = command(origin, token, action["state"], action["session"], {"type": "manual_date", "value": "20261101"})
+            require(status == 200, "Immediate edit after a native action was rejected")
+            check_guest_paths(followed)
             require(all((project / name).read_bytes() == image for name in ("one.png", "two.png")), "Collaboration changed source media")
             print("PASS synchronized selection, persisted guest edits, rejected-command revision isolation, and unchanged source media", flush=True)
 
