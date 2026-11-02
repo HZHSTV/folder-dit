@@ -140,3 +140,59 @@ test('idle proxy status translates known states but retains opaque diagnostics a
     assert.equal(translateBackend(source, 'zh-CN'), source);
   }
 });
+
+test('FastCopy errors translate at the leaf and inside the actual organization report', () => {
+  const path = 'FastCopy 复制超时\\素材：目录整理已取消\\{value}\\$&.mp4';
+  const failures = [
+    ['只能复制文件', 'Only regular files can be copied'],
+    ['文件操作已取消', 'File operation cancelled'],
+    ['复制后的文件大小与原文件不一致', 'The copied file size does not match the source'],
+    ['复制后的文件哈希校验失败，原文件已保留', 'Copied file hash verification failed; the source was preserved'],
+    ['FastCopy 复制后的文件大小与原文件不一致', 'The FastCopy output size does not match the source'],
+    ['FastCopy 复制超时', 'FastCopy timed out'],
+    ['FastCopy 初始线程挂起状态无效', 'Invalid FastCopy initial thread suspension state'],
+    ['无法找到 FastCopy 初始线程', 'Unable to find the FastCopy initial thread'],
+    ['FastCopy 进程清理超时', 'FastCopy process cleanup timed out'],
+    ['FastCopy 进程列表不完整', 'The FastCopy process list is incomplete'],
+    ['FastCopy 进程标识无效', 'Invalid FastCopy process identifier'],
+    ['无法创建 FastCopy 临时目录', 'Unable to create a FastCopy temporary folder'],
+    ['FastCopy 复制失败（exit code: 1）', 'FastCopy failed (exit code: 1)'],
+  ];
+  for (const [source, expected] of failures) {
+    assert.equal(translateBackend(source, 'en'), expected);
+    const report = `目录整理完成：移动 0 个，失败 1 个；已完成的移动和标签已保留；首个问题：${path}：${source}`;
+    assert.equal(translateBackend(report, 'en'), `Organization complete: moved 0, failed 1. Completed moves and tags were retained; first issue: ${path}: ${expected}`);
+    assert.equal(translateBackend(report, 'zh-CN'), report);
+    assert.equal(translateBackend(`${path}：${source}`, 'en'), `${path}：${source}`);
+  }
+});
+
+test('FastCopy cleanup envelopes retain literal paths and opaque operation and cleanup diagnostics', () => {
+  const source = 'FastCopy 复制超时\\标签：不支持\\$&.mp4';
+  const retained = 'D:\\素材：FastCopy 进程标识无效\\.folder-fastcopy-1\\；已保留临时目录 {value}\\$&\n尾部';
+  const diagnostic = '导出失败：无法找到 FastCopy 初始线程\\用户文件 (os error 5)';
+  const cases = [
+    ['', 'FastCopy 进程列表不完整', '', 'The FastCopy process list is incomplete'],
+    ['FastCopy 复制超时', 'FastCopy 进程清理超时', 'FastCopy timed out; ', 'FastCopy process cleanup timed out'],
+    ['文件操作已取消', 'FastCopy 进程标识无效', 'File operation cancelled; ', 'Invalid FastCopy process identifier'],
+    ['FastCopy 复制失败（exit code: 5）', diagnostic, 'FastCopy failed (exit code: 5); ', diagnostic],
+    [diagnostic, 'FastCopy 进程清理超时', `${diagnostic}; `, 'FastCopy process cleanup timed out'],
+  ];
+  for (const [operation, cleanup, translatedOperation, translatedCleanup] of cases) {
+    const error = `${operation ? `${operation}；` : ''}无法确认 FastCopy 进程已退出：${cleanup}`;
+    const expected = `${translatedOperation}Unable to confirm that the FastCopy process exited: ${translatedCleanup}`;
+    if (operation !== diagnostic) {
+      assert.equal(translateBackend(error, 'en'), expected);
+      assert.equal(translateBackend(`${error}；已保留临时目录 ${retained}`, 'en'), `${expected}; temporary folder retained: ${retained}`);
+    }
+    assert.equal(translateBackend(`${error}；已保留临时目录 ${retained}`, 'zh-CN'), `${error}；已保留临时目录 ${retained}`);
+    const report = `目录整理已取消：移动 0 个，失败 0 个；已完成的移动和标签已保留；首个问题：${source}：${error}；已保留临时目录 ${retained}`;
+    // An opaque operation diagnostic is not split into path/error components.
+    const firstIssue = operation === diagnostic ? `${source}：${operation}; Unable to confirm that the FastCopy process exited: ${translatedCleanup}` : `${source}: ${expected}`;
+    assert.equal(translateBackend(report, 'en'), `Organization cancelled: moved 0, failed 0. Completed moves and tags were retained; first issue: ${firstIssue}; temporary folder retained: ${retained}`);
+  }
+  assert.equal(translateBackend(`external diagnostic: FastCopy 进程列表不完整`, 'en'), 'external diagnostic: FastCopy 进程列表不完整');
+  const name = 'FastCopy 复制超时；无法确认 FastCopy 进程已退出：FastCopy 进程列表不完整；已保留临时目录 用户文件.mov';
+  assert.equal(translateBackend(`闲时代理：${name}`, 'en'), `Idle proxies: ${name}`);
+  assert.equal(translateBackend(`已保存显示名称：${name}（原文件名未改变）`, 'en'), `Display name saved: ${name} (source filename unchanged)`);
+});
