@@ -415,11 +415,7 @@ fn handle(
                     } else {
                         value["projectGeneration"].as_u64()
                     };
-                let result = bridge.command_guarded(command.clone(), scope, selection);
-                if changes_shared_state && result.is_ok() {
-                    bridge.command_revision.fetch_add(1, Ordering::AcqRel);
-                }
-                result
+                bridge.command_guarded(command.clone(), scope, selection)
             });
             let value = json!({"ok":true,"state":bridge.state(),"session":super::sharing::session(bridge, guest.is_some())});
             drop(_serial);
@@ -534,9 +530,8 @@ fn handle(
                 Err(_) => Err("无法打开本地文件选择窗口".into()),
             };
             let serial = bridge.command_gate.lock().unwrap();
-            if result.is_ok() {
-                bridge.command_revision.fetch_add(1, Ordering::AcqRel);
-            }
+            // Only an acknowledged native IPC command advances the revision;
+            // a canceled picker has no shared update to publish.
             bridge.dialog_open.store(false, Ordering::Relaxed);
             let value = json!({"ok":true,"state":bridge.state(),"session":super::sharing::session(bridge, false)});
             drop(serial);
