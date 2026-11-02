@@ -36,7 +36,6 @@ export const appEnglish: Record<string, string> = {
   "尚未安装？下载安装脚本，运行后点击“重新检测”。脚本会安装工具并保存位置。": "Not installed yet? Download and run the installer script, then click Recheck. The script installs the tools and saves their location.",
   "尚未打开项目": "No project open",
   "局域网 · 共享选择与播放": "Local network · Shared selection and playback",
-  "局域网协作": "Local collaboration",
   "工作区": "Workspace",
   "已安装？选择 ffmpeg 可执行文件。它所在的目录需同时包含 ffprobe 和 ffplay；位置会保存到本机。": "Already installed? Choose the ffmpeg executable. The same folder must contain ffprobe and ffplay. This location is saved on the host.",
   "应用已关闭": "Application closed",
