@@ -135,6 +135,7 @@ export const backendEnglish: Record<string, string> = {
   "播放速度必须为 0.25、0.5、0.75、1、1.25、1.5、2 或 4 倍": "Playback speed must be 0.25×, 0.5×, 0.75×, 1×, 1.25×, 1.5×, 2×, or 4×",
   "共享已停止，请向主机获取新的邀请链接": "Sharing has stopped; ask the host for a new invitation",
   "共享已停止": "Sharing has stopped",
+  "详细信息请在主机查看": "View details on the host",
   "本地会话无效，请使用应用启动时打开的地址": "Invalid session; use the address opened by the application",
   "缺少共享开关": "The sharing setting is missing",
   "请先完成本地文件选择": "Finish the host's file selection first",
@@ -269,12 +270,34 @@ const errorPrefixes: Record<string, string> = {
 };
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+// Organization reports prefix validation failures with a literal source path.
+// Recognize only the known complete reasons; never split arbitrary diagnostics.
+function translateOrganizationIssue(message: string, nested: NestedTranslation): string {
+  const reasons = [
+    "源素材已变化，请刷新项目后重新生成计划",
+    "源素材不存在、不是普通文件或是符号链接",
+    "源素材指向项目目录外",
+    "目标路径位于项目元数据或代理目录",
+    "目标目录指向项目目录外",
+    "源素材不在项目目录内",
+    "目标路径不在项目目录内",
+    "目录整理已取消",
+  ];
+  for (const reason of reasons) {
+    const suffix = `：${reason}`;
+    if (message.endsWith(suffix)) {
+      return `${message.slice(0, -suffix.length)}: ${nested(reason)}`;
+    }
+  }
+  return nested(message);
+}
+
 export const backendPatterns: readonly BackendPattern[] = [
-  [/^(目录整理已取消|目录整理完成)：移动 (\d+) 个，失败 (\d+) 个；已完成的移动和标签已保留(?:；首个问题：(.*))?$/s, (m) => `${m[1] === "目录整理已取消" ? "Organization cancelled" : "Organization complete"}: moved ${m[2]}, failed ${m[3]}. Completed moves and tags were retained${m[4] ? `; first issue: ${m[4]}` : ""}`],
+  [/^(目录整理已取消|目录整理完成)：移动 (\d+) 个，失败 (\d+) 个；已完成的移动和标签已保留(?:；首个问题：(.*))?$/s, (m, nested) => `${m[1] === "目录整理已取消" ? "Organization cancelled" : "Organization complete"}: moved ${m[2]}, failed ${m[3]}. Completed moves and tags were retained${m[4] ? `; first issue: ${translateOrganizationIssue(m[4], nested)}` : ""}`],
   [/^代理编码失败（(.*)）：(.*)$/s, (m) => `Proxy encoding failed (${m[1]}): ${m[2]}`],
   [/^当前视频缓冲：第 (\d+) 段$/, (m) => `Current video buffer: chunk ${m[1]}`],
   [/^闲时代理：(.+) · 第 (\d+) 段$/, (m) => `Idle proxies: ${m[1]} · chunk ${m[2]}`],
-  [/^闲时代理：(.+)$/s, (m, nested) => `Idle proxies: ${nested(m[1])}`],
+  [/^闲时代理：(.+)$/s, (m) => `Idle proxies: ${m[1]}`],
   [/^项目播放速度已设为 ([\d.]+) 倍$/, (m) => `Project playback speed set to ${m[1]}×`],
   [/^扫描完成：(\d+) 个素材(.*)$/s, (m, nested) => `Scan complete: ${m[1]} media items${m[2] ? `; ${nested(m[2].replace(/^；/, ""))}` : ""}`],
   [/^已识别 (\d+) 个移动文件(?:；(.*))?$/s, (m, nested) => `Recognized ${m[1]} moved files${m[2] ? `; ${nested(m[2])}` : ""}`],

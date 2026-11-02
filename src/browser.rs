@@ -2,6 +2,7 @@
 //! listener. Native dialogs stay here; application actions travel over a private
 //! child-process JSONL pipe to the existing controller.
 mod bridge;
+mod guest;
 mod http;
 mod process;
 mod sharing;
