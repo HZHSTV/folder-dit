@@ -281,3 +281,48 @@ fn source_tape_controller_steps_across_boundary_while_clip_mode_stays_on_source(
     assert_eq!(controller.model.selected, Some(0));
     assert_eq!(controller.model.preview_seconds, 47.0 / 24.0);
 }
+
+#[test]
+fn native_clip_view_keeps_source_tape_preference_without_cross_source_playback() {
+    let fixture = Fixture::new();
+    let mut browser = fixture.controller();
+    browser.model.preferences.save(&fixture.0).unwrap();
+    let mut native = FolderApp::default().controller;
+    native.model = std::mem::take(&mut browser.model);
+    native.model.preferences = ProjectConfig::load(&fixture.0).unwrap();
+
+    // The legacy timeline is source-local, even for a project saved in Tape mode.
+    native.model.preview_seconds = 47.0 / 24.0;
+    native.step_video_frame(true, &Repaint::default());
+    assert_eq!(native.model.selected, Some(0));
+    assert_eq!(native.model.preview_seconds, 47.0 / 24.0);
+    finish_playback(&mut native, true, false, true);
+    assert_eq!(native.model.selected, Some(0));
+    assert!(!native.model.autoplay_pending);
+    assert!(!native.model.is_playing);
+
+    // Play must not implicitly select the beginning of the saved tape.
+    native.model.selected = Some(2);
+    native.model.preview_path = Some(fixture.0.join("still.jpg"));
+    native.toggle_selected_playback(&Repaint::default());
+    assert_eq!(native.model.selected, Some(2));
+    assert!(!native.model.autoplay_pending);
+    let revision = native.model.source_tape().revision;
+    assert!(
+        native
+            .seek_source_tape(0.0, &revision, &Repaint::default())
+            .is_err()
+    );
+    assert_eq!(native.model.selected, Some(2));
+
+    // Editing another preference in the native view must retain the browser mode.
+    native.set_autoplay(true);
+    assert_eq!(
+        native.model.preferences.playback_mode,
+        PlaybackMode::SourceTape
+    );
+    assert_eq!(
+        ProjectConfig::load(&fixture.0).unwrap().playback_mode,
+        PlaybackMode::SourceTape
+    );
+}

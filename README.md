@@ -110,6 +110,8 @@ Source Tape places the currently filtered videos in the media view’s tree or l
 
 Playback advances to the next tape segment when the current video finishes and stops at the final segment. Seeking across segments preserves playing or paused state. Paused Left/Right frame steps can cross segment boundaries. The blue buffer indicator and I/O marks describe only the current source, offset to its position in the tape. Range export remains limited to that source; Source Tape does not join files or export a multi-source edit. Preparing an uncached next source may introduce a pause between clips.
 
+The legacy `gui` view keeps single-clip playback and frame stepping because it has only a source-local timeline. It preserves the saved browser timeline mode, including when another preference is changed.
+
 ### Playback speed
 
 The centered playback row has separate **Slower playback** and **Faster playback** icon buttons. They step through **0.25×, 0.5×, 0.75×, 1×, 1.25×, 1.5×, 2×, or 4×**. Click the displayed speed below the row to reset to 1×. The host saves this choice per project; missing settings default to 1×. Changing speed preserves the source position, pause state, and I/O marks, and adjusts host audio tempo with playback. Seeking, displayed timestamps, frame stepping, and exported ranges continue to use source time. Speed changes do not alter originals, exported playback speed, or the proxy cache's encoding parameters. Finish or cancel an export before changing speed.

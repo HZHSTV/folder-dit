@@ -8,7 +8,7 @@ impl Session {
     pub(super) fn snapshot(&self) -> Value {
         let model = &self.controller.model;
         let visible = model.visible_media_indices();
-        let source_tape = model.source_tape();
+        let source_tape = model.source_tape_for_visible(&visible);
         let items: Vec<Value> = model.items.iter().enumerate().map(|(index, item)| {
             let duration = item.metadata.as_ref().and_then(|metadata| metadata.duration_seconds).filter(|seconds| seconds.is_finite() && *seconds >= 0.0 && *seconds < u64::MAX as f64);
             let duration_state = if duration.is_some() { "ready" } else if self.controller.pending_probes.contains(&item.absolute_path) { "loading" } else { "unavailable" };
