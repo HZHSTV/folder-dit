@@ -41,16 +41,21 @@ def request(origin: str, token: str, path: str, value=None, headers=None):
 def snapshot(origin: str, token: str):
     status, data = request(origin, token, "/api/state")
     require(status == 200, f"State request failed: {status}")
+    require(type(data.get("stateRevision")) is int and data["stateRevision"] >= 0, "State response omitted its version")
+    require(data["state"] is None or data["stateRevision"] > 0, "Present state has no version")
     return data
 
 
 def command(origin: str, token: str, state: dict, session: dict, value: dict, selected=None):
-    return request(origin, token, "/api/command", {
+    result = request(origin, token, "/api/command", {
         "command": value,
         "projectGeneration": state["projectGeneration"],
         "expectedSelection": state["selected"] if selected is None else selected,
         "commandRevision": session["commandRevision"],
     })
+    if result[0] == 200:
+        require(type(result[1].get("stateRevision")) is int and result[1]["stateRevision"] > 0, "Command response omitted its state version")
+    return result
 
 
 def wait_for_project(host: BrowserHost, item_count: int = 2):
@@ -85,6 +90,7 @@ def run(binary: Path):
                 require(status == 400, "Invalid sharing interface was accepted")
             status, sharing = request(host.origin, host.token, "/api/sharing", {"enabled": True, "address": addresses[0]})
             require(status == 200 and sharing["sharing"], "Unable to start LAN sharing")
+            require(type(sharing.get("stateRevision")) is int and sharing["stateRevision"] >= initial["stateRevision"], "Sharing response omitted its state version")
             invitation = urlsplit(sharing["inviteUrl"])
             origin = f"{invitation.scheme}://{invitation.netloc}"
             token = parse_qs(invitation.fragment)["token"][0]
@@ -100,6 +106,14 @@ def run(binary: Path):
             status, poll = request(origin, token, "/api/poll?after=0")
             require(status == 200, "Guest poll failed")
             check_guest_paths(poll)
+            require(type(poll.get("stateRevision")) is int and guest["stateRevision"] <= poll["stateRevision"] <= poll["revision"], "Poll conflated state version and image cursor")
+            status, no_delta = request(origin, token, "/api/poll?after=9007199254740991")
+            require(status == 200 and no_delta["state"] is None and no_delta["images"] == [], "Caught-up poll unexpectedly returned a delta")
+            require(no_delta["stateRevision"] >= poll["stateRevision"] and no_delta["revision"] >= no_delta["stateRevision"], "Empty poll lost its current state version")
+            for session_origin, session_token in ((host.origin, host.token), (origin, token)):
+                status, flat = request(session_origin, session_token, "/api/session")
+                require(status == 200 and type(flat.get("stateRevision")) is int and flat["stateRevision"] > 0, "Flat session omitted its state version")
+                require(snapshot(session_origin, session_token)["stateRevision"] >= flat["stateRevision"], "Session version came from a future state")
             for target, wrong_token in ((origin, host.token), (host.origin, token)):
                 status, _ = request(target, wrong_token, "/api/state")
                 require(status == 401, "A token crossed listener roles")
@@ -163,6 +177,7 @@ def run(binary: Path):
                 "commandRevision": recovered["session"]["commandRevision"], "locale": "en",
             })
             require(status == 200 and action.get("session", {}).get("commandRevision") == recovered["session"]["commandRevision"] + 1, "Native action omitted its completed session revision")
+            require(type(action.get("stateRevision")) is int and action["stateRevision"] > recovered["stateRevision"], "Native action omitted its completed state version")
             status, followed = command(origin, token, action["state"], action["session"], {"type": "manual_date", "value": "20261101"})
             require(status == 200, "Immediate edit after a native action was rejected")
             check_guest_paths(followed)
