@@ -140,4 +140,3 @@ test('idle proxy status translates known states but retains opaque diagnostics a
     assert.equal(translateBackend(source, 'zh-CN'), source);
   }
 });
-
