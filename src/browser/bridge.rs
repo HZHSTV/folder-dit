@@ -21,6 +21,9 @@ pub(super) struct Events {
 
 impl Events {
     pub(super) fn accept(&mut self, value: Value) {
+        if self.error.is_some() {
+            return;
+        }
         self.revision += 1;
         if value["event"] == "state" {
             if self.state.as_ref().is_some_and(|(_, previous)| {
@@ -46,8 +49,8 @@ impl Events {
     pub(super) fn since(&self, after: u64) -> Value {
         json!({
             "revision": self.revision,
-            "state": self.state.as_ref().filter(|(revision, _)| *revision > after).map(|(_, state)| state),
-            "images": self.images.iter().filter(|(revision, _)| *revision > after).map(|(_, image)| image).collect::<Vec<_>>(),
+            "state": self.state.as_ref().filter(|(revision, _)| self.error.is_none() && *revision > after).map(|(_, state)| state),
+            "images": self.images.iter().filter(|(revision, _)| self.error.is_none() && *revision > after).map(|(_, image)| image).collect::<Vec<_>>(),
             "error": self.error,
         })
     }
@@ -212,12 +215,11 @@ impl Bridge {
     }
 
     pub(super) fn state(&self) -> Option<Value> {
-        self.events
-            .lock()
-            .unwrap()
-            .state
-            .as_ref()
-            .map(|(_, state)| state.clone())
+        let events = self.events.lock().unwrap();
+        if events.error.is_some() {
+            return None;
+        }
+        events.state.as_ref().map(|(_, state)| state.clone())
     }
 
     pub(super) fn poll(&self, after: u64) -> Value {
@@ -252,34 +254,58 @@ impl Bridge {
             command["type"].as_str(),
             Some("snapshot" | "thumbnails" | "preview_width" | "dialog")
         );
-        let command_result = self.raw_command(command, generation, selection)?.0;
-        if synchronize {
-            // Snapshot replies precede their state in the JSONL stream. Wait for
-            // that state before releasing the command lock, so the next browser
-            // command sees the previous edit rather than a cached old snapshot.
-            let (result, after) = self.raw_command(json!({"type":"snapshot"}), None, None)?;
-            result?;
-            let deadline = Instant::now() + Duration::from_secs(3);
-            loop {
-                let events = self.events.lock().unwrap();
-                if events
-                    .state
-                    .as_ref()
-                    .is_some_and(|(revision, _)| *revision > after)
-                {
-                    break;
-                }
-                if let Some(error) = &events.error {
-                    return Err(error.clone());
-                }
-                drop(events);
-                if Instant::now() >= deadline {
-                    return Err("状态同步超时，请等待界面刷新后重试".into());
-                }
-                std::thread::sleep(Duration::from_millis(5));
+        let changes_shared_state = synchronize && command["type"] != "open_proxy_dialog";
+        let command_result = match self.raw_command(command, generation, selection) {
+            Ok((result, _)) => result,
+            Err(error) => {
+                // A lost acknowledgement leaves the commit outcome unknown.
+                self.fail(error.clone());
+                return Err(error);
             }
+        };
+        complete_command(
+            &self.command_revision,
+            changes_shared_state,
+            command_result,
+            || {
+                if !synchronize {
+                    return Ok(());
+                }
+                let result = self.synchronize_state();
+                if let Err(error) = &result {
+                    // The controller may already have committed the operation.
+                    // Never accept another edit against a cached old snapshot.
+                    self.fail(error.clone());
+                }
+                result
+            },
+        )
+    }
+
+    fn synchronize_state(&self) -> Result<(), String> {
+        // Snapshot replies precede their state in the JSONL stream. Wait for
+        // that state before releasing the command lock and HTTP command gate.
+        let (result, after) = self.raw_command(json!({"type":"snapshot"}), None, None)?;
+        result?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let events = self.events.lock().unwrap();
+            if let Some(error) = &events.error {
+                return Err(error.clone());
+            }
+            if events
+                .state
+                .as_ref()
+                .is_some_and(|(revision, _)| *revision > after)
+            {
+                return Ok(());
+            }
+            drop(events);
+            if Instant::now() >= deadline {
+                return Err("状态同步超时，请关闭应用后重新启动".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
-        command_result
     }
 
     fn raw_command(
@@ -349,9 +375,61 @@ impl Bridge {
     }
 }
 
+// A backend acknowledgement and its following snapshot are separate outcomes.
+// Record the applied operation even if the snapshot transport subsequently fails.
+fn complete_command(
+    revision: &AtomicU64,
+    changes_shared_state: bool,
+    applied: Result<(), String>,
+    synchronize: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if changes_shared_state && applied.is_ok() {
+        revision.fetch_add(1, Ordering::AcqRel);
+    }
+    synchronize()?;
+    applied
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn applied_command_keeps_its_revision_when_snapshot_synchronization_fails() {
+        for failure in ["snapshot request failed", "state wait timed out"] {
+            let revision = AtomicU64::new(7);
+            let result = complete_command(&revision, true, Ok(()), || Err(failure.into()));
+            assert_eq!(result.unwrap_err(), failure);
+            assert_eq!(revision.load(Ordering::Acquire), 8);
+        }
+    }
+
+    #[test]
+    fn rejected_commands_and_dialog_bookkeeping_do_not_advance_revision() {
+        let revision = AtomicU64::new(7);
+        assert!(complete_command(&revision, true, Err("stale edit".into()), || Ok(())).is_err());
+        assert_eq!(revision.load(Ordering::Acquire), 7);
+        complete_command(&revision, false, Ok(()), || Ok(())).unwrap();
+        assert_eq!(revision.load(Ordering::Acquire), 7);
+        complete_command(&revision, true, Ok(()), || Ok(())).unwrap();
+        assert_eq!(revision.load(Ordering::Acquire), 8);
+    }
+
+    #[test]
+    fn failed_synchronization_withholds_cached_and_late_events() {
+        let mut events = Events::default();
+        events.accept(json!({"event":"state","state":{"projectGeneration":1}}));
+        events.accept(json!({"event":"image","target":"preview","dataUrl":"old"}));
+        events.error = Some("synchronization failed".into());
+        let revision = events.revision;
+        events.accept(json!({"event":"state","state":{"projectGeneration":2}}));
+        events.accept(json!({"event":"image","target":"preview","dataUrl":"late"}));
+        let poll = events.since(0);
+        assert_eq!(poll["revision"], revision);
+        assert!(poll["state"].is_null());
+        assert_eq!(poll["images"], json!([]));
+        assert_eq!(poll["error"], "synchronization failed");
+    }
 
     #[test]
     fn coalesces_frames_and_discards_old_project_images() {
