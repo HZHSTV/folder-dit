@@ -63,3 +63,40 @@ test('every source-language translation key used by the browser interface has an
   }
   assert.deepEqual([...new Set(missing)], []);
 });
+
+test('scan notices translate their templates while paths and external errors remain literal', () => {
+  const path = '/素材/不支持/{value}/$&\nclip.mp4';
+  const error = '不支持：permission denied ($&)';
+  const notices = [
+    [`无法读取 ${path} 中的目录项：${error}`, `Unable to read a directory entry in ${path}: ${error}`],
+    [`无法读取 ${path} 的属性：${error}`, `Unable to read attributes for ${path}: ${error}`],
+    [`无效的素材相对路径：${path}`, `Invalid relative media path: ${path}`],
+    [`${path}：扫描中出现重复路径；保留已有素材记录`, `${path}: Duplicate path found during scanning; existing media record preserved`],
+    [`${path}：读取素材首段失败：${error}；保留已有素材记录`, `${path}: Unable to read the initial media chunk: ${error}; existing media record preserved`],
+  ];
+  for (const [source, expected] of notices) {
+    assert.equal(translateBackend(source, 'en'), expected);
+    assert.equal(translateBackend(`扫描完成：2 个素材；1 条提示：${source}`, 'en'), `Scan complete: 2 media items; 1 notices: ${expected}`);
+    assert.equal(translateBackend(source, 'zh-CN'), source);
+    if (source.startsWith('无法读取') || source.startsWith('无效的素材')) {
+      assert.equal(translateBackend(`external diagnostic: ${source}`, 'en'), `external diagnostic: ${source}`);
+    }
+  }
+});
+
+test('tag shortcut statuses retain literal shortcuts and tag paths', () => {
+  assert.equal(translateBackend('请先打开项目，再使用标记快捷键', 'en'), 'Open a project before using tag shortcuts');
+  assert.equal(translateBackend('请先选择一个素材，再使用标记快捷键', 'en'), 'Select media before using tag shortcuts');
+  assert.equal(translateBackend('快捷键 Ctrl+Shift+1 已被其他标签使用', 'en'), 'Shortcut Ctrl+Shift+1 is already assigned to another tag');
+  assert.equal(translateBackend('请先选择上级标签：不支持 / $&', 'en'), 'Select the parent tag first: 不支持 / $&');
+});
+
+test('metadata codec and encoding controls have distinct canonical translations', async () => {
+  const { componentEnglish } = await import('../renderer/translations');
+  const { appEnglish } = await import('../renderer/app-translations');
+  const conflicts = Object.keys(componentEnglish).filter((key) => key in appEnglish && componentEnglish[key] !== appEnglish[key]);
+  assert.deepEqual(conflicts, []);
+  assert.equal(translate('视频编码', 'en'), 'Video codec');
+  assert.equal(translate('视频编码方式', 'en'), 'Video encoding');
+  assert.equal(translate('已代理 {completed} / {total}', 'en', { completed: '00:02', total: '00:05' }), 'Buffered 00:02 / 00:05');
+});

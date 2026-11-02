@@ -59,6 +59,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
     if (state?.appearance.language && state.appearance.language !== language) setLanguage(state.appearance.language);
   }, [state?.appearance.language, language, setLanguage]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [languageSaving, setLanguageSaving] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [nativeBusy, setNativeBusy] = useState(false);
   const [databaseMenuOpen, setDatabaseMenuOpen] = useState(false);
@@ -225,7 +226,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
               }}
               trigger={["click"]}
             >
-              <Button icon={<DatabaseOutlined />} disabled={!tagReady}>{t("项目数据库")}<MoreOutlined />
+              <Button icon={<DatabaseOutlined />} disabled={!tagReady}>{t("项目数据库")}{" "}<MoreOutlined />
               </Button>
             </Dropdown>
           </div>
@@ -417,9 +418,12 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
         <Modal title={t("偏好设置")} open={settingsOpen} onCancel={() => setSettingsOpen(false)}
           footer={<Button onClick={() => setSettingsOpen(false)}>{t("关闭")}</Button>}>
           <label>{t("语言 / Language")}
-            <Select<LanguagePreference> aria-label={t("语言 / Language")} value={language} style={{ width: "100%", marginTop: 8 }}
+            <Select<LanguagePreference> aria-label={t("语言 / Language")} loading={languageSaving} disabled={languageSaving} value={language} style={{ width: "100%", marginTop: 8 }}
               options={[{ value: "auto", label: t("跟随浏览器") }, { value: "zh-CN", label: "简体中文" }, { value: "en", label: "English" }]}
-              onChange={(value) => { void send({ type: "language", language: value }); }} />
+              onChange={(value) => {
+                setLanguageSaving(true);
+                void send({ type: "language", language: value }).finally(() => setLanguageSaving(false));
+              }} />
           </label>
         </Modal>
         <Modal
@@ -503,7 +507,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
           }}
         >
           <p>{t("分别选择视频解码与编码方式，设置保存在当前项目。")}</p>
-          {([ ["decode", t("视频解码")], ["encode", t("视频编码")] ] as const).map(([key, label]) => (
+          {([ ["decode", t("视频解码")], ["encode", t("视频编码方式")] ] as const).map(([key, label]) => (
             <label key={key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBlock: 16 }}>
               <span>{label}</span>
               <Select<AccelerationMode>

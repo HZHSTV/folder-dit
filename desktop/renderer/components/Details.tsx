@@ -168,7 +168,7 @@ export function Details({ state, item, send }: Props) {
               onClick={() => {
                 void send({ type: "generate_label" });
               }}
-            >{t("生成名称")}<kbd>R</kbd>
+            >{t("生成名称")}{" "}<kbd>R</kbd>
             </Button>
           </Tooltip>
           <Button
@@ -214,7 +214,7 @@ export function Details({ state, item, send }: Props) {
             onClick={() => {
               void send({ type: "trash" });
             }}
-          >{t("移入回收站")}<kbd>D</kbd>
+          >{t("移入回收站")}{" "}<kbd>D</kbd>
           </Button>
         </div>
       </div>
