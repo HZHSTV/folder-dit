@@ -88,6 +88,61 @@ test('native actions wait for earlier commands and retain their original project
   assert.equal(requests[1].locale, 'en');
 });
 
+test('awaited native actions publish their resulting session before immediate follow-up edits', async (t) => {
+  const commands: GuardedCommand[] = [];
+  const initial = { ...state(1), selected: 0 };
+  const changed = { ...state(1), selected: 1 };
+  const client = createBrowserClient({ token: 'host-token', pollInterval: 1000, fetch: async (url, init) => {
+    if (String(url).startsWith('/api/poll')) return response({ revision: 1, state: initial, session: sharedSession(1), images: [], error: null });
+    if (url === '/api/action') return response({ ok: true, state: changed, session: sharedSession(2) });
+    commands.push(JSON.parse(String(init?.body)));
+    return response({ ok: true, state: changed, session: sharedSession(3) });
+  } });
+  t.after(() => client.dispose());
+  let publishedRevision = 0;
+  client.onSession((next) => { publishedRevision = next.commandRevision; });
+  await until(() => publishedRevision === 1);
+  await client.chooseProxyLocation(true);
+  assert.equal(publishedRevision, 2);
+  await client.command({ type: 'manual_date', value: '20261101' });
+  assert.equal(commands[0].commandRevision, 2);
+  assert.equal(commands[0].expectedSelection, 1);
+});
+
+test('pending native actions do not rebase previously invoked edits or overwrite newer polls', async (t) => {
+  const actionGate = gate();
+  let actionStarted = false;
+  let pollRevision = 1;
+  const commands: GuardedCommand[] = [];
+  const client = createBrowserClient({ token: 'host-token', pollInterval: 1, fetch: async (url, init) => {
+    if (String(url).startsWith('/api/poll')) return response({ revision: pollRevision, state: { ...state(1), selected: pollRevision }, session: sharedSession(pollRevision), images: [], error: null });
+    if (url === '/api/action') {
+      actionStarted = true;
+      await actionGate.pending;
+      return response({ ok: true, state: { ...state(1), selected: 2 }, session: sharedSession(2) });
+    }
+    commands.push(JSON.parse(String(init?.body)));
+    return response({ ok: true });
+  } });
+  t.after(() => client.dispose());
+  let publishedRevision = 0;
+  let selected = 0;
+  client.onSession((next) => { publishedRevision = next.commandRevision; });
+  client.onState((next) => { selected = next.selected!; });
+  await until(() => publishedRevision === 1);
+  const action = client.exportDatabase();
+  await until(() => actionStarted);
+  await client.command({ type: 'manual_date', value: '20261101' });
+  assert.equal(commands[0].commandRevision, 1);
+  assert.equal(commands[0].expectedSelection, 1);
+  pollRevision = 3;
+  await until(() => publishedRevision === 3);
+  actionGate.release();
+  await action;
+  assert.equal(publishedRevision, 3);
+  assert.equal(selected, 3);
+});
+
 test('retains a paused image that arrives before its new project state, and replays it to subscribers', async (t) => {
   let count = 0;
   const image: ImageEvent = { event: 'image', target: 'preview', projectGeneration: 2, index: 0, dataUrl: 'data:image/jpeg;base64,test' };

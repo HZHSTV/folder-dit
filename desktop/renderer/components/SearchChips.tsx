@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import React, { useMemo } from "react";
 import { describeSearch } from "../searchChips";
 import { useI18n } from "../i18n";
 
@@ -16,9 +16,12 @@ export function SearchChips({ query, disabled, invalid, onEdit }: {
     data-invalid={invalid || undefined} onKeyDown={(event) => event.stopPropagation()}
     onClick={(event) => { if (event.target === event.currentTarget) onEdit(query.length, query.length); }}>
     {chips.map((chip, index) => chip.implicit
-      ? <span key={`implicit-${index}`} className="search-chip-implicit"
-          title={t("省略的 AND")} onClick={() => onEdit(chip.end, chip.end)}>{chip.value}</span>
-      : <button key={`${chip.start}-${chip.end}-${index}`} type="button" disabled={disabled} tabIndex={-1}
+      ? <button key={`implicit-${index}`} type="button" disabled={disabled}
+          className="search-chip search-chip-operator search-chip-implicit"
+          title={t("省略的 AND")} aria-label={t("省略的 AND")}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => onEdit(chip.end, chip.end)}>{chip.value}</button>
+      : <button key={`${chip.start}-${chip.end}-${index}`} type="button" disabled={disabled}
           className={`search-chip search-chip-${chip.kind}`}
           title={t("点击编辑：{value}", { value: chip.raw })}
           aria-label={t("编辑搜索片段：{value}", { value: chip.raw })}

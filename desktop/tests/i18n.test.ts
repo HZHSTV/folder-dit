@@ -92,6 +92,31 @@ test('tag shortcut statuses retain literal shortcuts and tag paths', () => {
   assert.equal(translateBackend('请先选择上级标签：不支持 / $&', 'en'), 'Select the parent tag first: 不支持 / $&');
 });
 
+test('organization reports translate known first failures without changing source paths or diagnostics', () => {
+  const path = '素材/目录整理已取消：源素材已变化/{value}/$&\nclip.mp4';
+  const reason = '源素材已变化，请刷新项目后重新生成计划';
+  const translatedReason = 'The source media changed; refresh the project and generate a new plan';
+  const diagnostic = `external diagnostic: ${path}：不支持：permission denied ($&)`;
+  const failures = [
+    [reason, translatedReason],
+    [`${path}：${reason}`, `${path}: ${translatedReason}`],
+    [`${path}：源素材指向项目目录外`, `${path}: The source points outside the project folder`],
+    [`目标目录不可写：${path}`, `Destination folder is not writable: ${path}`],
+    [diagnostic, diagnostic],
+    ['', ''],
+  ];
+  for (const [status, translatedStatus] of [['目录整理完成', 'Organization complete'], ['目录整理已取消', 'Organization cancelled']]) {
+    for (const [failure, expectedFailure] of failures) {
+      const source = `${status}：移动 2 个，失败 1 个；已完成的移动和标签已保留${failure ? `；首个问题：${failure}` : ''}`;
+      const expected = `${translatedStatus}: moved 2, failed 1. Completed moves and tags were retained${failure ? `; first issue: ${expectedFailure}` : ''}`;
+      assert.equal(translateBackend(source, 'en'), expected);
+      assert.equal(translateBackend(source, 'zh-CN'), source);
+    }
+  }
+  // Path-prefixed issue recognition belongs only to the organization envelope.
+  assert.equal(translateBackend(`${path}：${reason}`, 'en'), `${path}：${reason}`);
+});
+
 test('metadata codec and encoding controls have distinct canonical translations', async () => {
   const { componentEnglish } = await import('../renderer/translations');
   const { appEnglish } = await import('../renderer/app-translations');
@@ -100,4 +125,19 @@ test('metadata codec and encoding controls have distinct canonical translations'
   assert.equal(translate('视频编码', 'en'), 'Video codec');
   assert.equal(translate('视频编码方式', 'en'), 'Video encoding');
   assert.equal(translate('已代理 {completed} / {total}', 'en', { completed: '00:02', total: '00:05' }), 'Buffered 00:02 / 00:05');
+});
+
+test('idle proxy status translates known states but retains opaque diagnostics and filenames', () => {
+  for (const [source, expected] of [
+    ['闲时代理：等待系统闲置', 'Idle proxies: waiting for system inactivity'],
+    ['闲时代理：缓存已满', 'Idle proxies: cache full'],
+    ['闲时代理：已完成', 'Idle proxies: complete'],
+    ['闲时代理：当前视频缓冲：第 3 段', 'Idle proxies: 当前视频缓冲：第 3 段'],
+    ['闲时代理：目录整理已取消', 'Idle proxies: 目录整理已取消'],
+    ['闲时代理：当前视频缓冲：第 3 段 · 第 9 段', 'Idle proxies: 当前视频缓冲：第 3 段 · chunk 9'],
+    ['闲时代理：素材/{value}/$&\n目录整理已取消.mov', 'Idle proxies: 素材/{value}/$&\n目录整理已取消.mov'],
+  ]) {
+    assert.equal(translateBackend(source, 'en'), expected);
+    assert.equal(translateBackend(source, 'zh-CN'), source);
+  }
 });

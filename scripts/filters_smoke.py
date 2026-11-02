@@ -79,7 +79,9 @@ def wait_for_media(host: BrowserHost) -> dict:
             raise AssertionError(f"Media tools unavailable: {state['mediaTools']['error']}")
         if (state and not state["scanning"] and len(state["items"]) == 4
                 and all(item["durationState"] != "loading" for item in state["items"]
-                        if item["mediaType"] == "video")):
+                        if item["mediaType"] == "video")
+                and all(item["width"] and item["height"] for item in state["items"]
+                        if item["mediaType"] == "image")):
             return result
         time.sleep(0.05)
     raise AssertionError("Temporary media metadata did not finish loading")
@@ -119,6 +121,15 @@ def run(binary: Path) -> None:
             require(len(visible(initial)) == 4, "Unfiltered media was excluded")
             require({segment["index"] for segment in initial["state"]["sourceTape"]["segments"]} == {alpha, beta},
                     "Source Tape included unavailable/nonvideo media")
+
+            image_filters = empty_filters()
+            image_filters["advanced"].update(mediaType="image", resolution="sd")
+            require(visible(apply(host, image_filters)) == [indices["still.png"]],
+                    "Scanned image dimensions were unavailable to resolution filters")
+            image_filters["advanced"]["resolution"] = "full_hd"
+            require(visible(apply(host, image_filters)) == [], "Image matched an incorrect resolution tier")
+            apply(host, empty_filters())
+            print("PASS scanned image dimensions and resolution filtering", flush=True)
 
             rule = command(host, {"type": "save_rule", "rule": {"id": 0, "tree": "category", "parent": None,
                           "name": "Chosen", "shortcut": None, "order": 0, "ignoreShortMedia": None}})

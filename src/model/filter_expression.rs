@@ -167,7 +167,7 @@ mod tests {
         model.filter_expression = Some(expression(
             json!({"op":"not", "expr":leaf(json!({"tagQuery":"missing"}))}),
         ));
-        assert_eq!(model.visible_media_indices(), vec![0, 1, 2, 3]);
+        assert_eq!(model.visible_media_indices(), vec![0, 1, 2, 3, 4]);
         model.filter_expression = None;
         model.tag_query = "Nature AND Wide".into();
         assert!(
@@ -193,8 +193,8 @@ mod tests {
         ));
         assert_eq!(
             model.visible_media_indices(),
-            vec![0, 2, 3],
-            "NOT includes images and videos whose FPS is unknown"
+            vec![0, 2, 3, 4],
+            "NOT includes all entries whose positive FPS predicate fails"
         );
         assert_ne!(model.source_tape().revision, tape.revision);
         model.filter_expression = Some(expression(leaf(
@@ -208,6 +208,26 @@ mod tests {
             model.visible_media_indices().is_empty(),
             "criteria inside each leaf remain ANDed"
         );
+    }
+
+    #[test]
+    fn filter_expression_negation_includes_unknown_media_without_changing_legacy_defaults() {
+        let mut model = fixture();
+        assert_eq!(model.visible_media_indices(), vec![0, 1, 2, 3]);
+        let fps = leaf(json!({"advanced":{"frameRateMin":24,"frameRateMax":24}}));
+        model.filter_expression = Some(expression(fps.clone()));
+        assert_eq!(model.visible_media_indices(), vec![0]);
+        model.filter_expression = Some(expression(json!({"op":"not", "expr":fps})));
+        assert_eq!(model.visible_media_indices(), vec![1, 2, 3, 4]);
+        model.filter_expression = Some(expression(json!({"op":"and", "children":[
+            {"op":"not", "expr":leaf(json!({"advanced":{"mediaType":"video"}}))},
+            leaf(json!({"query":"unknown"}))
+        ]})));
+        assert_eq!(model.visible_media_indices(), vec![4]);
+        assert!(model.source_tape().segments.is_empty());
+        assert_eq!(model.source_tape().excluded_count, 1);
+        model.filter_expression = None;
+        assert_eq!(model.visible_media_indices(), vec![0, 1, 2, 3]);
     }
 
     #[test]

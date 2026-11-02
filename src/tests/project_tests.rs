@@ -41,6 +41,68 @@ impl Drop for ProjectFixture {
 }
 
 #[test]
+fn scanned_images_retain_dimensions_for_resolution_filters_and_reject_stale_results() {
+    let fixture = ProjectFixture::new();
+    let image_path = fixture.0.join("portrait.png");
+    image::RgbImage::new(1080, 1920).save(&image_path).unwrap();
+    let (database, tags) =
+        folder::project_storage::open_project_database(&fixture.0, None, None).unwrap();
+    let mut controller = Controller::default();
+    controller.model.project_root = Some(fixture.0.clone());
+    controller.model.tag_path = Some(database);
+    controller.model.tags = tags;
+    controller.scan_current_project(&Repaint::default());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        controller.poll_workers(&Repaint::default());
+        if controller
+            .model
+            .items
+            .first()
+            .is_some_and(|item| item.metadata.is_some())
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "image dimensions were not loaded"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let metadata = controller.model.items[0].metadata.as_ref().unwrap();
+    assert_eq!((metadata.width, metadata.height), (Some(1080), Some(1920)));
+    assert!(metadata.frame_rate.is_none() && metadata.duration_seconds.is_none());
+    controller.model.filter_expression = Some(
+        serde_json::from_value(serde_json::json!({
+            "op":"filter", "filters":{"advanced":{"mediaType":"image", "resolution":"full_hd"}}
+        }))
+        .unwrap(),
+    );
+    assert_eq!(controller.model.visible_media_indices(), vec![0]);
+    let generation = controller.model.scan_generation;
+    controller
+        .worker_sender
+        .send(WorkerResult::ImageValidation(
+            generation.wrapping_sub(1),
+            image_path.clone(),
+            Ok((1, 1)),
+        ))
+        .unwrap();
+    controller.poll_workers(&Repaint::default());
+    assert_eq!(controller.model.visible_media_indices(), vec![0]);
+    controller
+        .worker_sender
+        .send(WorkerResult::ImageValidation(
+            generation,
+            image_path,
+            Ok((640, 480)),
+        ))
+        .unwrap();
+    controller.poll_workers(&Repaint::default());
+    assert!(controller.model.visible_media_indices().is_empty());
+}
+
+#[test]
 fn completed_scan_relocates_labels_and_persists_same_media_id() {
     let fixture = ProjectFixture::new();
     fs::write(fixture.0.join("old.mov"), b"unique original content").unwrap();

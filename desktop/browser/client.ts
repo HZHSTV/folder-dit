@@ -120,7 +120,10 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     const commandRevision = session?.commandRevision ?? 0;
     const locale = typeof document === 'undefined' ? undefined : document.documentElement.lang;
     await queue;
-    await request('/api/action', { name, useProject, projectGeneration, expectedSelection, commandRevision, locale });
+    const result = await request<CommandResponse>('/api/action', { name, useProject, projectGeneration, expectedSelection, commandRevision, locale });
+    const current = !result.session || !session || result.session.commandRevision >= session.commandRevision;
+    if (current) acceptSession(result.session);
+    if (result.state && current) acceptState(result.state);
   }
 
   // Serialize commands so quick selection/mark/seek actions preserve user order.
