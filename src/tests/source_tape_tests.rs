@@ -326,3 +326,63 @@ fn native_clip_view_keeps_source_tape_preference_without_cross_source_playback()
         PlaybackMode::SourceTape
     );
 }
+
+#[test]
+fn source_tape_resume_does_not_reactivate_a_completed_worker() {
+    let fixture = Fixture::new();
+    let mut controller = fixture.controller();
+    controller.model.preview_seconds = 1.5;
+    let control = Arc::new(PlaybackControl::default());
+    // Natural EOF has been published but cleanup still retains the sender.
+    control.completed.store(true, Ordering::Release);
+    control.stop();
+    let (sender, receiver) = mpsc::sync_channel(2);
+    controller.playback = Some(PlaybackState { control, receiver });
+    controller.model.is_playing = true;
+    controller.toggle_selected_playback(&Repaint::default());
+    assert!(!controller.model.is_playing);
+    controller.poll_playback(&Repaint::default());
+    assert!(
+        controller.playback.is_some(),
+        "cleanup has not disconnected yet"
+    );
+
+    // Play must restart from the paused visible source time, not revive a
+    // stopped worker and consume its old EOF as a new playback completion.
+    // This fixture disables media tools, so that restart must remain paused.
+    controller.toggle_selected_playback(&Repaint::default());
+    drop(sender);
+    controller.poll_playback(&Repaint::default());
+    assert_eq!(
+        controller.model.selected,
+        Some(0),
+        "stale EOF advanced the tape after resume"
+    );
+    assert_eq!(controller.model.preview_seconds, 1.5);
+    assert!(!controller.model.is_playing);
+    assert!(!controller.model.autoplay_pending);
+}
+
+#[test]
+fn source_tape_resume_reuses_a_live_paused_worker() {
+    let fixture = Fixture::new();
+    let mut controller = fixture.controller();
+    controller.model.preview_seconds = 1.5;
+    let control = Arc::new(PlaybackControl::default());
+    control.pause();
+    let (_sender, receiver) = mpsc::sync_channel(2);
+    controller.playback = Some(PlaybackState {
+        control: Arc::clone(&control),
+        receiver,
+    });
+    controller.toggle_selected_playback(&Repaint::default());
+    assert!(controller.model.is_playing);
+    assert!(Arc::ptr_eq(
+        &controller.playback.as_ref().unwrap().control,
+        &control
+    ));
+    assert!(!*control.paused.lock().unwrap());
+    assert!(!control.stop.load(Ordering::Relaxed));
+    assert_eq!(controller.model.selected, Some(0));
+    assert_eq!(controller.model.preview_seconds, 1.5);
+}

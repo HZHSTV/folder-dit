@@ -90,11 +90,20 @@ impl Controller {
                 while playback.receiver.try_recv().is_ok() {}
             }
             self.model.is_playing = false;
-        } else if let Some(playback) = &self.playback {
+        } else if let Some(playback) = &self.playback
+            && !playback.control.completed.load(Ordering::Acquire)
+            && !playback.control.stop.load(Ordering::Relaxed)
+        {
             while playback.receiver.try_recv().is_ok() {}
             playback.control.resume();
             self.model.is_playing = true;
         } else {
+            // EOF/error cleanup can retain the receiver after the worker stops.
+            // Restart from the paused visible position instead of reviving its
+            // terminal state and interpreting an old EOF as fresh tape progress.
+            if self.playback.is_some() {
+                self.stop_foreground_playback();
+            }
             self.start_playback(
                 item.absolute_path.clone(),
                 item.metadata.as_ref().is_none_or(|data| data.has_audio),
