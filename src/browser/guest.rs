@@ -11,6 +11,7 @@ pub(super) fn command_error(error: &str) -> String {
         | "此操作只能通过本地文件对话框执行"
         | "请先完成本地文件选择"
         | "素材列表已更新，请重试此操作"
+        | "项目或素材列表已更新，请等待界面刷新后重试"
         | "其他协作者已更新工作区，请等待界面刷新后重试"
         | "所选素材已改变，请等待界面刷新后重试"
         | "缺少所选素材状态，请刷新界面"
@@ -107,6 +108,18 @@ mod tests {
             assert_eq!(guest["state"]["rules"], owner["state"]["rules"]);
             assert_eq!(guest["state"]["filters"], owner["state"]["filters"]);
             assert_eq!(guest["state"]["preview"]["seconds"], 2);
+        }
+    }
+
+    #[test]
+    fn stale_project_generation_error_is_safe_only_as_an_exact_message() {
+        let error = "项目或素材列表已更新，请等待界面刷新后重试";
+        assert_eq!(command_error(error), error);
+        for diagnostic in [
+            format!("{error}：/Users/private/project.sqlite3"),
+            format!("/Users/private/project.sqlite3：{error}"),
+        ] {
+            assert_eq!(command_error(&diagnostic), HOST_DETAILS);
         }
     }
 
