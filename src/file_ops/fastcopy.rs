@@ -13,23 +13,27 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, MoveFileExW};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
-    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+    JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
     RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenProcess, OpenThread, PROCESS_QUERY_LIMITED_INFORMATION,
+    ResumeThread, SYNCHRONIZATION_SYNCHRONIZE, THREAD_SUSPEND_RESUME, WaitForSingleObject,
 };
 
 pub(super) fn detect() -> Option<PathBuf> {
@@ -425,13 +429,24 @@ impl CopyProcess {
     }
 
     fn terminate_and_reap(&mut self, timeout: Duration) -> io::Result<()> {
+        let started = Instant::now();
+        // Job accounting can reach zero before descendant process objects are
+        // signaled. Retain their handles before initiating asynchronous teardown.
+        let members = seal_and_capture_job_processes(&self.job);
         unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) };
         let _ = self.child.kill(); // Also covers a failed job assignment.
-        let started = Instant::now();
+        let members = members?;
         loop {
             let child_exited = self.child.try_wait()?.is_some();
+            let members_exited = members.iter().try_fold(true, |exited, process| {
+                match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
+                    WAIT_OBJECT_0 => Ok(exited),
+                    WAIT_TIMEOUT => Ok(false),
+                    _ => Err(io::Error::last_os_error()),
+                }
+            })?;
             // A query failure is not proof of exit: the caller retains staging.
-            if active_processes(&self.job)? == 0 && child_exited {
+            if active_processes(&self.job)? == 0 && child_exited && members_exited {
                 return Ok(());
             }
             if started.elapsed() >= timeout {
@@ -443,6 +458,96 @@ impl CopyProcess {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+fn seal_and_capture_job_processes(job: &OwnedHandle) -> io::Result<Vec<OwnedHandle>> {
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    if unsafe {
+        QueryInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&mut limits as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of_val(&limits) as u32,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // Every live creator itself occupies a slot. Limit one prevents any new
+    // descendant from being admitted between this snapshot and termination;
+    // existing members remain owned, even when there are already several.
+    limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+    limits.BasicLimitInformation.ActiveProcessLimit = 1;
+    if unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // Bound memory and cleanup work. An oversized/unreadable list is not proof
+    // of exit: still terminate the Job, but retain staging via CleanupUnconfirmed.
+    #[repr(C)]
+    struct ProcessList {
+        assigned: u32,
+        count: u32,
+        ids: [usize; 1024],
+    }
+    let mut list = ProcessList {
+        assigned: 0,
+        count: 0,
+        ids: [0; 1024],
+    };
+    if unsafe {
+        QueryInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectBasicProcessIdList,
+            (&mut list as *mut ProcessList).cast(),
+            std::mem::size_of_val(&list) as u32,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if list.count < list.assigned || list.count as usize > list.ids.len() {
+        return Err(io::Error::other("FastCopy 进程列表不完整"));
+    }
+    let mut processes = Vec::new();
+    for &pid in &list.ids[..list.count as usize] {
+        let pid = u32::try_from(pid).map_err(|_| io::Error::other("FastCopy 进程标识无效"))?;
+        let raw = unsafe {
+            OpenProcess(
+                SYNCHRONIZATION_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            )
+        };
+        if raw.is_null() {
+            let error = io::Error::last_os_error();
+            // A process that exited and no longer has a PID has no live writer.
+            if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+                continue;
+            }
+            return Err(error);
+        }
+        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut member = 0;
+        if unsafe { IsProcessInJob(process.as_raw_handle(), job.as_raw_handle(), &mut member) } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // Do not wait on an unrelated process if a naturally exited PID was reused.
+        if member != 0 {
+            processes.push(process);
+        }
+    }
+    Ok(processes)
 }
 
 impl Drop for CopyProcess {
