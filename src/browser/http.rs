@@ -309,12 +309,12 @@ fn handle(
     }
     match (request.method().clone(), path) {
         (Method::Get, "/api/state") => {
-            let value = json!({"state":bridge.state(), "session":super::sharing::session(bridge, guest.is_some())});
+            let value = snapshot_response(bridge, guest.is_some());
             drop(_serial);
             respond_guest_json(request, value, guest);
         }
         (Method::Get, "/api/session") => {
-            let value = super::sharing::session(bridge, guest.is_some());
+            let value = session_response(bridge, guest.is_some());
             drop(_serial);
             respond_guest_json(request, value, guest);
         }
@@ -333,7 +333,7 @@ fn handle(
                 bridge.command_revision.fetch_add(1, Ordering::AcqRel);
                 Ok(())
             });
-            let session = super::sharing::session(bridge, false);
+            let session = session_response(bridge, false);
             drop(_serial);
             match result {
                 Ok(()) => respond_json(request, 200, session),
@@ -406,7 +406,8 @@ fn handle(
                     };
                 bridge.command_guarded(command.clone(), scope, selection)
             });
-            let value = json!({"ok":true,"state":bridge.state(),"session":super::sharing::session(bridge, guest.is_some())});
+            let mut value = snapshot_response(bridge, guest.is_some());
+            value["ok"] = json!(true);
             drop(_serial);
             match result {
                 Ok(()) => respond_guest_json(request, value, guest),
@@ -522,7 +523,8 @@ fn handle(
             // Only an acknowledged native IPC command advances the revision;
             // a canceled picker has no shared update to publish.
             bridge.dialog_open.store(false, Ordering::Relaxed);
-            let value = json!({"ok":true,"state":bridge.state(),"session":super::sharing::session(bridge, false)});
+            let mut value = snapshot_response(bridge, false);
+            value["ok"] = json!(true);
             drop(serial);
             match result {
                 Ok(()) => respond_json(request, 200, value),
@@ -531,6 +533,21 @@ fn handle(
         }
         _ => respond_json(request, 404, json!({"error":"Unknown endpoint"})),
     }
+}
+
+// Callers hold command_gate. Capture the state/version before materializing the
+// session so a delayed response cannot be labelled with a newer state version.
+fn snapshot_response(bridge: &Bridge, guest: bool) -> Value {
+    let mut value = bridge.snapshot();
+    value["session"] = super::sharing::session(bridge, guest);
+    value
+}
+
+fn session_response(bridge: &Bridge, guest: bool) -> Value {
+    let state_revision = bridge.state_revision();
+    let mut value = super::sharing::session(bridge, guest);
+    value["stateRevision"] = json!(state_revision);
+    value
 }
 
 // Recheck after snapshot construction: the IPC reader can revoke a sharing
