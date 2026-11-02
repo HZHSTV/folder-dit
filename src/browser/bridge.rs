@@ -20,6 +20,14 @@ pub(super) struct Events {
 }
 
 impl Events {
+    fn changes_project(&self, value: &Value) -> bool {
+        value["event"] == "state"
+            && self.state.as_ref().is_some_and(|(_, previous)| {
+                previous["projectRoot"] != value["state"]["projectRoot"]
+                    || previous["projectGeneration"] != value["state"]["projectGeneration"]
+            })
+    }
+
     pub(super) fn accept(&mut self, value: Value) {
         if self.error.is_some() {
             return;
@@ -173,21 +181,20 @@ impl Bridge {
                 } else {
                     let project_changed = {
                         let mut events = reader_bridge.events.lock().unwrap();
-                        let changed = value["event"] == "state"
-                            && events.state.as_ref().is_some_and(|(_, state)| {
-                                state["projectRoot"] != value["state"]["projectRoot"]
-                            });
+                        let changed = events.changes_project(&value);
                         if changed
                             && let Some(sharing) = reader_bridge.sharing.lock().unwrap().as_ref()
                         {
-                            // Revoke before publishing the next project's data.
+                            // Revoke before publishing a new project/source
+                            // generation, including same-folder reopen/rescan.
                             sharing.active.store(false, Ordering::Release);
                         }
                         events.accept(value);
                         changed
                     };
                     if project_changed {
-                        // Opening a different project revokes the old invitation.
+                        // A project/source generation transition revokes the
+                        // old invitation; ordinary edits/playback do not.
                         let mut sharing = reader_bridge.sharing.lock().unwrap();
                         if sharing
                             .as_ref()
@@ -452,5 +459,48 @@ mod tests {
         );
         events.accept(json!({"event":"state","state":{"projectGeneration":2}}));
         assert!(events.since(0)["images"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn same_project_reopen_and_rescan_invalidate_the_invitation_scope() {
+        let mut events = Events::default();
+        events.accept(json!({"event":"state","state":{
+            "projectRoot":"/media/project", "projectGeneration":7, "scanning":false
+        }}));
+        // Both reopening this folder and starting a rescan increment generation,
+        // even before any newly indexed sources are published.
+        assert!(events.changes_project(&json!({"event":"state","state":{
+            "projectRoot":"/media/project", "projectGeneration":8, "scanning":true
+        }})));
+        events.accept(json!({"event":"state","state":{
+            "projectRoot":"/media/project", "projectGeneration":8, "scanning":true
+        }}));
+        assert!(events.changes_project(&json!({"event":"state","state":{
+            "projectRoot":"/media/project", "projectGeneration":9, "scanning":false
+        }})));
+        assert!(events.changes_project(&json!({"event":"state","state":{
+            "projectRoot":"/media/other", "projectGeneration":8
+        }})));
+    }
+
+    #[test]
+    fn metadata_selection_and_playback_keep_the_invitation_scope() {
+        let mut events = Events::default();
+        events.accept(json!({"event":"state","state":{
+            "projectRoot":"/media/project", "projectGeneration":7
+        }}));
+        for changes in [
+            json!({"selected":1}),
+            json!({"items":[{"manualDate":"20261101", "displayName":"new label"}]}),
+            json!({"preview":{"playing":true, "seconds":3.5}}),
+        ] {
+            let mut state = changes;
+            state["projectRoot"] = json!("/media/project");
+            state["projectGeneration"] = json!(7);
+            assert!(!events.changes_project(&json!({"event":"state","state":state})));
+        }
+        assert!(!events.changes_project(&json!({
+            "event":"image", "projectGeneration":8, "target":"preview"
+        })));
     }
 }

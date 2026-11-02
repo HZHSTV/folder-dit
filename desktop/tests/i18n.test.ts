@@ -33,6 +33,21 @@ test('translation interpolation preserves literal user names, paths, braces, and
   assert.equal(translate('选中 {seconds} 秒', 'en', { seconds: '1.250' }), 'Selected 1.250 s');
 });
 
+test('prototype-name messages remain literal instead of resolving inherited catalog properties', () => {
+  for (const value of Object.getOwnPropertyNames(Object.prototype)) {
+    assert.equal(translate(value, 'en'), value, `UI key ${value}`);
+    assert.equal(translate(value, 'zh-CN'), value);
+    assert.equal(translateBackend(value, 'en'), value, `Backend diagnostic ${value}`);
+    assert.equal(translateBackend(value, 'zh-CN'), value);
+    // A recognized error wrapper may contain an unknown external diagnostic.
+    assert.equal(translateBackend(`导出失败：${value}`, 'en'), `Export failed: ${value}`);
+    assert.equal(translateBackend(`项目设置读取失败：${value}`, 'en'), `Unable to read project settings: ${value}`);
+    // Opaque status captures and user-provided names must also remain literal.
+    assert.equal(translateBackend(`闲时代理：${value}`, 'en'), `Idle proxies: ${value}`);
+    assert.equal(translateBackend(`已保存显示名称：${value}（原文件名未改变）`, 'en'), `Display name saved: ${value} (source filename unchanged)`);
+  }
+});
+
 test('backend status templates translate only application text and retain original paths and labels', () => {
   assert.equal(translateBackend('扫描完成：12 个素材', 'en'), 'Scan complete: 12 media items');
   assert.equal(translateBackend('当前视频缓冲：第 3 段', 'en'), 'Current video buffer: chunk 3');
