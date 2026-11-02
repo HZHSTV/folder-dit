@@ -2,6 +2,11 @@ use super::*;
 use folder::preferences::PlaybackMode;
 
 impl Controller {
+    pub(crate) fn source_tape_active(&self) -> bool {
+        self.source_tape_supported
+            && self.model.preferences.playback_mode == PlaybackMode::SourceTape
+    }
+
     pub(crate) fn set_playback_mode(&mut self, mode: PlaybackMode) -> Result<(), String> {
         self.organization_guard()?;
         let root = self
@@ -34,7 +39,7 @@ impl Controller {
         repaint: &Repaint,
     ) -> Result<(), String> {
         self.organization_guard()?;
-        if self.model.preferences.playback_mode != PlaybackMode::SourceTape {
+        if !self.source_tape_active() {
             return Err("请先切换到源磁带播放模式".into());
         }
         if self.model.scanning {
@@ -101,8 +106,7 @@ impl Controller {
     /// source has naturally finished. Pausing and ordinary clip resumes fall
     /// through to the existing playback control.
     pub(crate) fn start_source_tape_if_needed(&mut self, repaint: &Repaint) -> bool {
-        if self.model.preferences.playback_mode != PlaybackMode::SourceTape || self.model.is_playing
-        {
+        if !self.source_tape_active() || self.model.is_playing {
             return false;
         }
         let tape = self.model.source_tape();
@@ -129,7 +133,7 @@ impl Controller {
     }
 
     pub(crate) fn advance_source_tape(&mut self, repaint: &Repaint) {
-        if self.model.preferences.playback_mode != PlaybackMode::SourceTape {
+        if !self.source_tape_active() {
             return;
         }
         let Some(selected) = self.model.selected else {

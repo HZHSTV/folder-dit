@@ -12,6 +12,7 @@ import {
 } from "antd";
 import zhCN from "antd/locale/zh_CN";
 import enUS from "antd/locale/en_US";
+import { workspacePanelMenuItems } from "./workspaceMenu";
 import { I18nProvider, useI18n, resolveLocale, translateBackend } from "./i18n";
 import { Workspace, useWorkspaceLayout } from "./components/Workspace";
 import type { WorkspacePanel, WorkspacePreset } from "./workspace";
@@ -70,6 +71,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   const [sharingOpen, setSharingOpen] = useState(false);
   const session = useBrowserSession(run);
   const isHost = session?.role === "host";
+  const [languageSaving, setLanguageSaving] = useState(false);
   useEffect(() => {
     if (isHost && state?.appearance.language && state.appearance.language !== language) setLanguage(state.appearance.language);
   }, [isHost, state?.appearance.language, language, setLanguage]);
@@ -86,8 +88,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   const organizeOpen = isHost && state?.organizePlan !== null && state?.organizePlan !== undefined;
   const toolsVisible = isHost && (toolsOpen || Boolean(state?.mediaTools.error && !toolsDismissed));
   const localDialogOpen =
-    rulesOpen || proxyOpen || organizeOpen || menuOpen !== null || settingsOpen || sharingOpen || appearanceOpen || videoOpen || toolsVisible;
-  const dialogOpen = localDialogOpen || nativeBusy || closed || Boolean(state?.organizing);
+    rulesOpen || proxyOpen || organizeOpen || settingsOpen || sharingOpen || appearanceOpen || videoOpen || toolsVisible;
+  const dialogOpen = localDialogOpen || menuOpen !== null || nativeBusy || closed || Boolean(state?.organizing);
   useKeyboard(state, dialogOpen, send, isHost);
   useEffect(() => {
     // Native pickers own their backend dialog guard; restore local modal state
@@ -182,8 +184,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 { key: "preset:preview", label: t("预览优先") },
                 { key: "preset:classification", label: t("分类优先") },
                 { type: "divider" },
-                ...([["preview", t("显示预览")], ["library", t("显示素材管理")], ["strip", t("显示素材串")], ["classification", t("显示分类操作区")], ["information", t("显示素材信息")]] as const).map(([panel, label]) => ({
-                  key: `panel:${panel}`, label, icon: <CheckOutlined style={{ opacity: layout.visible[panel] ? 1 : 0 }} />,
+                ...workspacePanelMenuItems(layout, t).map((item) => ({
+                  ...item, icon: <CheckOutlined aria-hidden="true" style={{ opacity: item["aria-checked"] ? 1 : 0 }} />,
                 })),
                 { type: "divider" },
                 { key: "reset", label: t("重置工作区布局") },
@@ -331,11 +333,13 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
         <Modal title={t("偏好设置")} open={settingsOpen} onCancel={() => setSettingsOpen(false)} footer={<Button onClick={() => setSettingsOpen(false)}>{t("完成")}</Button>}>
           <div className="settings-form">
             <label className="setting-row"><span>{t("语言 / Language")}</span>
-              <Select<LanguagePreference> aria-label={t("语言 / Language")} value={language}
+              <Select<LanguagePreference> aria-label={t("语言 / Language")} loading={languageSaving} disabled={languageSaving} value={language}
                 options={[{ value: "auto", label: t("跟随浏览器") }, { value: "zh-CN", label: t("简体中文") }, { value: "en", label: "English" }]}
-                onChange={(value) => { void run(async () => {
-                  if (isHost) await window.folder.command({ type: "language", language: value });
-                  setLanguage(value);
+                onChange={(value) => { setLanguageSaving(true); void run(async () => {
+                  try {
+                    if (isHost) await window.folder.command({ type: "language", language: value });
+                    setLanguage(value);
+                  } finally { setLanguageSaving(false); }
                 }); }} />
             </label>
             {isHost && <>
@@ -447,7 +451,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
           }}
         >
           <p>{t("分别选择视频解码与编码方式，设置保存在当前项目。")}</p>
-          {([ ["decode", t("视频解码")], ["encode", t("视频编码")] ] as const).map(([key, label]) => (
+          {([ ["decode", t("视频解码")], ["encode", t("视频编码方式")] ] as const).map(([key, label]) => (
             <label key={key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBlock: 16 }}>
               <span>{label}</span>
               <Select<AccelerationMode>

@@ -33,6 +33,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub(crate) struct Controller {
+    source_tape_supported: bool,
     pub(crate) model: AppModel,
     pub(crate) export_job: Option<VideoExportJob>,
     pub(crate) tools_job: Option<VideoExportJob>,
@@ -63,6 +64,7 @@ impl Default for Controller {
     fn default() -> Self {
         let (worker_sender, worker_receiver) = mpsc::channel();
         Self {
+            source_tape_supported: true,
             model: AppModel::default(),
             export_job: None,
             tools_job: None,
@@ -89,6 +91,17 @@ impl Default for Controller {
             preview_change_at: None,
             selected_at: None,
         }
+    }
+}
+
+impl Controller {
+    /// The legacy native timeline only represents the current source. Keep its
+    /// runtime behavior local without changing the project's saved browser mode.
+    #[cfg(any(feature = "native-gui", test))]
+    pub(crate) fn clip_only() -> Self {
+        let mut controller = Self::default();
+        controller.source_tape_supported = false;
+        controller
     }
 }
 

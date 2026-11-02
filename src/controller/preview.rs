@@ -107,7 +107,7 @@ impl Controller {
         if self.model.is_playing {
             return;
         }
-        if self.model.preferences.playback_mode == folder::preferences::PlaybackMode::SourceTape {
+        if self.source_tape_active() {
             self.step_source_tape(forward, context);
             return;
         }

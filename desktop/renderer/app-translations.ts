@@ -81,7 +81,7 @@ export const appEnglish: Record<string, string> = {
   "视频处理…": "Video processing…",
   "视频工具尚未就绪": "Media tools are not ready",
   "视频工具已就绪": "Media tools are ready",
-  "视频编码": "Video encoding",
+  "视频编码方式": "Video encoding",
   "视频范围导出": "Video range export",
   "视频解码": "Video decoding",
   "视频预览、导出和音频播放需要 FFmpeg、ffprobe 与 ffplay。": "Video preview, export and audio playback require FFmpeg, ffprobe and ffplay.",

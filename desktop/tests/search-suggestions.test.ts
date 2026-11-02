@@ -10,7 +10,7 @@ const rules: TagRule[] = [
   { id: 3, tree: "shot", parent: null, name: "Wide shot", shortcut: null, order: 0, ignoreShortMedia: null },
 ];
 
-test("empty tokens suggest all keys and partial prefixes omit keys used elsewhere", () => {
+test("empty tokens and partial prefixes keep repeated qualifier names available", () => {
   const all = suggestSearch("", 0, rules);
   assert.deepEqual(all.map(({ label }) => label), ["type:", "duration:", "fps:", "resolution:", "codec:", "audio:", "classified:", "tag:", "date:", "NOT"]);
   for (const item of all) {
@@ -20,13 +20,13 @@ test("empty tokens suggest all keys and partial prefixes omit keys used elsewher
     assert.ok(item.hintKey);
   }
   const query = "TYPE:video duration:10 t";
-  assert.deepEqual(suggestSearch(query, query.length, rules).map(({ label }) => label), ["tag:"]);
+  assert.deepEqual(suggestSearch(query, query.length, rules).map(({ label }) => label), ["type:", "tag:"]);
   assert.deepEqual(suggestSearch("CO", 2, rules).map(({ label }) => label), ["codec:"]);
   const beforeSuffix = "t fps:30";
   assert.deepEqual(suggestSearch(beforeSuffix, 1, rules).map(({ label }) => label), ["type:", "tag:"]);
   const emptyBetween = "type:video  fps:30";
   const missing = suggestSearch(emptyBetween, 11, rules).map(({ label }) => label);
-  assert.ok(!missing.includes("type:") && !missing.includes("fps:") && missing.includes("date:"));
+  assert.ok(missing.includes("type:") && missing.includes("fps:") && missing.includes("date:"));
 });
 
 test("value presets are parser-valid and match partial values without case sensitivity", () => {
@@ -150,4 +150,19 @@ test("completion inside groups preserves parentheses and suffix while accepting 
   const literal = '"(type:video OR tag:旅行)" ';
   assert.ok(suggestSearch(literal, literal.length, rules).some(({ label }) => label === "type:"));
   assert.deepEqual(suggestSearch('"NOT (codec:H', 12, rules), []);
+});
+
+test("implicit AND completes repeated qualifier names and values at the caret", () => {
+  for (const [key, value] of [["type", "video"], ["duration", ">=10"], ["fps", "24"], ["resolution", "720p"], ["codec", "h264"], ["audio", "yes"], ["classified", "yes"], ["date", "2026-01-01"]]) {
+    const prefix = `${key}:${value} ${key.slice(0, 2)}`;
+    const name = suggestSearch(prefix, prefix.length, rules).find(({ label }) => label === `${key}:`)!;
+    assert.ok(name, prefix);
+    assert.equal(name.value, `${key}:${value} ${key}:`);
+    const values = suggestSearch(name.value, name.caret, rules);
+    assert.ok(values.length > 0, name.value);
+    for (const suggestion of values) assert.equal(parseMediaSearch(suggestion.value).error, null);
+    const middle = `${prefix} tag:旅行`;
+    const replacement = suggestSearch(middle, prefix.length, rules).find(({ label }) => label === `${key}:`)!;
+    assert.equal(replacement.value, `${key}:${value} ${key}: tag:旅行`);
+  }
 });

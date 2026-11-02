@@ -416,7 +416,7 @@ fn handle(
                         value["projectGeneration"].as_u64()
                     };
                 let result = bridge.command_guarded(command.clone(), scope, selection);
-                if changes_shared_state {
+                if changes_shared_state && result.is_ok() {
                     bridge.command_revision.fetch_add(1, Ordering::AcqRel);
                 }
                 result
@@ -527,7 +527,9 @@ fn handle(
                 Err(_) => Err("无法打开本地文件选择窗口".into()),
             };
             let serial = bridge.command_gate.lock().unwrap();
-            bridge.command_revision.fetch_add(1, Ordering::AcqRel);
+            if result.is_ok() {
+                bridge.command_revision.fetch_add(1, Ordering::AcqRel);
+            }
             bridge.dialog_open.store(false, Ordering::Relaxed);
             drop(serial);
             respond_result(request, result);
