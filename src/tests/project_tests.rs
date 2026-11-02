@@ -1,18 +1,22 @@
 use super::*;
 use std::fs;
+use std::sync::atomic::AtomicU64;
 use std::time::SystemTime;
+
+static PROJECT_FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 struct ProjectFixture(PathBuf);
 
 impl ProjectFixture {
     fn new() -> Self {
         let root = env::temp_dir().join(format!(
-            "folder-app-project-{}-{}",
+            "folder-app-project-{}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            PROJECT_FIXTURE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&root).unwrap();
         Self(root)
