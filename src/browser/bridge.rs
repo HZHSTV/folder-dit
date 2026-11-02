@@ -11,6 +11,12 @@ use std::time::{Duration, Instant};
 
 const MAX_EVENT_BYTES: u64 = 32 * 1024 * 1024;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProjectScope {
+    root: String,
+    generation: u64,
+}
+
 #[derive(Default)]
 pub(super) struct Events {
     revision: u64,
@@ -20,6 +26,14 @@ pub(super) struct Events {
 }
 
 impl Events {
+    fn project_scope(&self) -> Option<ProjectScope> {
+        let (_, state) = self.state.as_ref()?;
+        Some(ProjectScope {
+            root: state["projectRoot"].as_str()?.to_owned(),
+            generation: state["projectGeneration"].as_u64()?,
+        })
+    }
+
     fn changes_project(&self, value: &Value) -> bool {
         value["event"] == "state"
             && self.state.as_ref().is_some_and(|(_, previous)| {
@@ -66,6 +80,37 @@ impl Events {
 
 type Reply = mpsc::SyncSender<(Result<(), String>, u64)>;
 
+fn publish_sharing<T>(
+    events: &Mutex<Events>,
+    sharing: &Mutex<Option<T>>,
+    stopping: &AtomicBool,
+    expected: &ProjectScope,
+    activate: impl FnOnce() -> Result<T, String>,
+    revoke: impl FnOnce(&T),
+) -> Result<Option<T>, String> {
+    // Match the reader's events -> sharing lock order. Keep validation,
+    // activation and publication together; never publish an inactive candidate.
+    let events = events.lock().unwrap();
+    let mut sharing = sharing.lock().unwrap();
+    if let Some(error) = &events.error {
+        return Err(error.clone());
+    }
+    if stopping.load(Ordering::Acquire) {
+        return Err("共享已停止".into());
+    }
+    if events.project_scope().as_ref() != Some(expected) {
+        return Err("项目或素材列表已更新，请等待界面刷新后重试".into());
+    }
+    let previous = sharing.replace(activate()?);
+    if let Some(previous) = &previous {
+        // Removed tokens must already be inactive when the reader can publish
+        // another generation; it only sees the newly installed listener.
+        revoke(previous);
+    }
+    // Return the previous listener so it is joined only after both locks drop.
+    Ok(previous)
+}
+
 pub(super) struct Bridge {
     pub(super) origin: String,
     pub(super) token: String,
@@ -89,6 +134,30 @@ pub(super) struct Bridge {
 }
 
 impl Bridge {
+    pub(super) fn start_sharing(
+        self: &Arc<Self>,
+        address: &str,
+        actions: mpsc::SyncSender<super::NativeAction>,
+    ) -> Result<(), String> {
+        let expected = self
+            .events
+            .lock()
+            .unwrap()
+            .project_scope()
+            .ok_or("请先打开要共享的项目")?;
+        let prepared = super::sharing::PreparedSharing::bind(address)?;
+        let previous = publish_sharing(
+            &self.events,
+            &self.sharing,
+            &self.stopping,
+            &expected,
+            || prepared.start(Arc::clone(self), actions),
+            |previous| previous.active.store(false, Ordering::Release),
+        )?;
+        drop(previous);
+        Ok(())
+    }
+
     pub(super) fn start(origin: String, token: String) -> Result<Arc<Self>, String> {
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
         let mut command = Command::new(executable);
@@ -402,6 +471,167 @@ fn complete_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sharing_events(root: &str, generation: u64) -> Mutex<Events> {
+        let mut events = Events::default();
+        events.accept(json!({"event":"state","state":{
+            "projectRoot":root,"projectGeneration":generation
+        }}));
+        Mutex::new(events)
+    }
+
+    struct TestListener(Arc<AtomicBool>, Option<Arc<AtomicBool>>);
+    impl Drop for TestListener {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+            if let Some(dropped) = &self.1 {
+                dropped.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    #[test]
+    fn sharing_publication_rejects_a_transition_during_preparation() {
+        for (root, generation) in [("/media/other", 7), ("/media/project", 8)] {
+            let events = sharing_events("/media/project", 7);
+            let expected = events.lock().unwrap().project_scope().unwrap();
+            let sharing = Mutex::new(None);
+            let stopping = AtomicBool::new(false);
+            let prepared_alive = Arc::new(AtomicBool::new(true));
+            let prepared = TestListener(Arc::clone(&prepared_alive), None);
+            let starts = AtomicUsize::new(0);
+            // The reader publishes a transition after capture/socket preparation
+            // but before publication. No timing or scheduler luck is required.
+            events
+                .lock()
+                .unwrap()
+                .accept(json!({"event":"state","state":{
+                    "projectRoot":root,"projectGeneration":generation
+                }}));
+            let result = publish_sharing(
+                &events,
+                &sharing,
+                &stopping,
+                &expected,
+                || {
+                    starts.fetch_add(1, Ordering::Relaxed);
+                    Ok(prepared)
+                },
+                |previous| previous.0.store(false, Ordering::Release),
+            );
+            assert!(result.is_err());
+            assert_eq!(
+                starts.load(Ordering::Relaxed),
+                0,
+                "candidate must never serve"
+            );
+            assert!(
+                !prepared_alive.load(Ordering::Acquire),
+                "rejected candidate must close"
+            );
+            assert!(sharing.lock().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn sharing_publication_accepts_same_scope_updates_and_retires_old_listener_outside_locks() {
+        let events = sharing_events("/media/project", 7);
+        let expected = events.lock().unwrap().project_scope().unwrap();
+        let old_active = Arc::new(AtomicBool::new(true));
+        let old_dropped = Arc::new(AtomicBool::new(false));
+        let sharing = Mutex::new(Some(TestListener(
+            Arc::clone(&old_active),
+            Some(Arc::clone(&old_dropped)),
+        )));
+        let stopping = AtomicBool::new(false);
+        events
+            .lock()
+            .unwrap()
+            .accept(json!({"event":"state","state":{
+                "projectRoot":"/media/project","projectGeneration":7,
+                "selected":1,"preview":{"playing":true,"seconds":3.5}
+            }}));
+        let new_active = Arc::new(AtomicBool::new(false));
+        let old = publish_sharing(
+            &events,
+            &sharing,
+            &stopping,
+            &expected,
+            || {
+                assert!(events.try_lock().is_err());
+                assert!(sharing.try_lock().is_err());
+                new_active.store(true, Ordering::Release);
+                Ok(TestListener(Arc::clone(&new_active), None))
+            },
+            |previous| {
+                assert!(events.try_lock().is_err());
+                assert!(sharing.try_lock().is_err());
+                previous.0.store(false, Ordering::Release);
+            },
+        )
+        .unwrap();
+        assert!(events.try_lock().is_ok());
+        assert!(sharing.try_lock().is_ok());
+        assert!(
+            !old_active.load(Ordering::Acquire),
+            "old token must be revoked before unlocking"
+        );
+        assert!(
+            !old_dropped.load(Ordering::Acquire),
+            "joining waits until after unlocking"
+        );
+        drop(old);
+        assert!(old_dropped.load(Ordering::Acquire));
+        assert!(!old_active.load(Ordering::Acquire));
+        assert!(new_active.load(Ordering::Acquire));
+        assert!(sharing.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn sharing_publication_rejects_failed_or_stopping_bridge() {
+        for failed in [false, true] {
+            let events = sharing_events("/media/project", 7);
+            let expected = events.lock().unwrap().project_scope().unwrap();
+            let sharing = Mutex::new(None::<TestListener>);
+            let stopping = AtomicBool::new(!failed);
+            if failed {
+                events.lock().unwrap().error = Some("snapshot synchronization failed".into());
+            }
+            assert!(
+                publish_sharing(
+                    &events,
+                    &sharing,
+                    &stopping,
+                    &expected,
+                    || panic!("failed or stopping bridges must not start serving"),
+                    |previous| previous.0.store(false, Ordering::Release),
+                )
+                .is_err()
+            );
+            assert!(sharing.lock().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn sharing_activation_failure_keeps_existing_invitation() {
+        let events = sharing_events("/media/project", 7);
+        let expected = events.lock().unwrap().project_scope().unwrap();
+        let old_active = Arc::new(AtomicBool::new(true));
+        let sharing = Mutex::new(Some(TestListener(Arc::clone(&old_active), None)));
+        assert!(
+            publish_sharing(
+                &events,
+                &sharing,
+                &AtomicBool::new(false),
+                &expected,
+                || { Err("thread creation failed".into()) },
+                |previous| previous.0.store(false, Ordering::Release),
+            )
+            .is_err()
+        );
+        assert!(old_active.load(Ordering::Acquire));
+        assert!(sharing.lock().unwrap().is_some());
+    }
 
     #[test]
     fn applied_command_keeps_its_revision_when_snapshot_synchronization_fails() {
