@@ -119,6 +119,10 @@ fn ipc_organization_requires_a_reviewed_plan_and_exposes_it_in_state() {
 fn ipc_organization_acknowledges_start_and_keeps_cancel_available() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
+    session.controller.model.preferences.playback_mode =
+        folder::preferences::PlaybackMode::SourceTape;
+    let tape_revision = session.controller.model.source_tape().revision;
+    let selected = session.controller.model.selected;
     let database = session.controller.model.tag_path.clone().unwrap();
     std::fs::create_dir_all(database.parent().unwrap()).unwrap();
     session
@@ -135,6 +139,9 @@ fn ipc_organization_acknowledges_start_and_keeps_cancel_available() {
     assert!(session.snapshot()["organizePlan"].is_null());
     assert_eq!(session.snapshot()["preview"]["canExport"], false);
     for command in [
+        json!({"type": "toggle_playback"}),
+        json!({"type": "step", "forward": true}),
+        json!({"type": "source_tape_seek", "seconds": 0.0, "revision": tape_revision}),
         json!({"type": "refresh"}),
         json!({"type": "select", "index": 0}),
         json!({"type": "generate_all_labels"}),
@@ -142,6 +149,9 @@ fn ipc_organization_acknowledges_start_and_keeps_cancel_available() {
     ] {
         assert!(execute(&mut session, command).unwrap_err().contains("整理"));
     }
+    assert_eq!(session.controller.model.selected, selected);
+    assert!(!session.controller.model.is_playing);
+    assert!(!session.controller.model.autoplay_pending);
     execute(&mut session, json!({"type": "snapshot"})).unwrap();
     execute(&mut session, json!({"type": "dialog", "open": false})).unwrap();
     execute(&mut session, json!({"type": "cancel_organization"})).unwrap();

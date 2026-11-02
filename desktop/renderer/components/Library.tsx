@@ -1,5 +1,5 @@
 import { useI18n } from "../i18n";
-import { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Empty, Segmented } from "antd";
 import {
   CaretDownOutlined,
@@ -22,6 +22,7 @@ interface RowProps {
   depth: number;
   select: () => void;
   requestThumbnail: (index: number) => void;
+  revealSelection?: boolean;
 }
 
 export function MediaRow({
@@ -31,6 +32,7 @@ export function MediaRow({
   depth,
   select,
   requestThumbnail,
+  revealSelection = true,
 }: RowProps) {
   const { t } = useI18n();
   const ref = useRef<HTMLButtonElement>(null);
@@ -50,8 +52,8 @@ export function MediaRow({
     return () => observer.disconnect();
   }, [item.index, thumbnail, requestThumbnail]);
   useEffect(() => {
-    if (selected) ref.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [selected]);
+    if (selected && revealSelection) ref.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [selected, revealSelection]);
   return (
     <button
       ref={ref}

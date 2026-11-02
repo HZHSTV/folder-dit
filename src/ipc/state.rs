@@ -8,7 +8,7 @@ impl Session {
     pub(super) fn snapshot(&self) -> Value {
         let model = &self.controller.model;
         let visible = model.visible_media_indices();
-        let source_tape = model.source_tape();
+        let source_tape = model.source_tape_for_visible(&visible);
         let mut filters = json!({ "advanced": model.advanced_filters, "query": model.query, "tagQuery": model.tag_query, "dateFrom": model.date_from_query, "dateTo": model.date_to_query });
         if let Some(expression) = &model.filter_expression {
             filters["expression"] = json!(expression);

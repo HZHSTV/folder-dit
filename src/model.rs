@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 pub(crate) struct AppModel {
+    source_tape_cache: std::cell::RefCell<Option<source_tape::CachedTape>>,
     pub(crate) media_tools_checking: bool,
     pub(crate) media_tools_error: Option<String>,
     pub(crate) appearance_mode: AppearanceMode,
@@ -67,6 +68,7 @@ pub(crate) struct AppModel {
 impl Default for AppModel {
     fn default() -> Self {
         Self {
+            source_tape_cache: std::cell::RefCell::new(None),
             media_tools_checking: false,
             media_tools_error: None,
             appearance_mode: AppearanceMode::default(),

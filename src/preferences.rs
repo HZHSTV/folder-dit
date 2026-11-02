@@ -44,7 +44,7 @@ pub enum PlaybackMode {
     SourceTape,
 }
 
-/// Validated review speeds, represented as percentages internally so project
+/// Validated playback speeds, represented as percentages internally so project
 /// settings retain exact equality and invalid/NaN values cannot reach timers.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(try_from = "f64", into = "f64")]

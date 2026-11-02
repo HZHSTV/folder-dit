@@ -119,8 +119,25 @@ def run(binary: Path):
             require(status == 400, "Stale selected item overwrote another item's data")
             verify = snapshot(origin, token)
             require(verify["state"]["items"][1]["manualDate"] is None, "Wrong source received metadata")
+            require(verify["session"]["commandRevision"] == newer["session"]["commandRevision"], "Rejected stale selection advanced the shared revision")
+            for _ in range(3):
+                # This passes HTTP permissions and guards but fails IPC decoding.
+                status, _ = command(origin, token, newer["state"], newer["session"], {"type": "manual_date", "value": 42})
+                require(status == 400, "Malformed metadata command was accepted")
+                require(snapshot(origin, token)["session"]["commandRevision"] == newer["session"]["commandRevision"], "Invalid command disrupted other clients' revision guards")
+            # An image has no valid export range, so this owner action rejects
+            # before opening a picker. Its failure must also retain the revision.
+            status, failure = request(host.origin, host.token, "/api/action", {
+                "name": "exportRange", "projectGeneration": newer["state"]["projectGeneration"],
+                "expectedSelection": newer["state"]["selected"], "commandRevision": newer["session"]["commandRevision"],
+            })
+            require(status == 400 and "I / O" in failure.get("error", ""), "Invalid native export did not reject before its picker")
+            require(snapshot(origin, token)["session"]["commandRevision"] == newer["session"]["commandRevision"], "Failed native action advanced the shared revision")
+            status, recovered = command(origin, token, newer["state"], newer["session"], {"type": "select", "index": 0})
+            require(status == 200 and recovered["state"]["selected"] == 0, "Rejected commands invalidated another client's valid edit")
+            require(recovered["session"]["commandRevision"] == newer["session"]["commandRevision"] + 1, "Successful command did not advance the shared revision exactly once")
             require(all((project / name).read_bytes() == image for name in ("one.png", "two.png")), "Collaboration changed source media")
-            print("PASS synchronized selection, persisted guest edits, conflict rejection, and unchanged source media", flush=True)
+            print("PASS synchronized selection, persisted guest edits, rejected-command revision isolation, and unchanged source media", flush=True)
 
             # Guest departure must not trigger the owner's eight-second shutdown.
             status, _ = request(origin, token, "/api/disconnect", {"token": token})
