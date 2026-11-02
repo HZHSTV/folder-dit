@@ -86,8 +86,9 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
 
   async function action(name: string, useProject = false): Promise<void> {
     const projectGeneration = state?.projectGeneration ?? 0;
+    const locale = typeof document === 'undefined' ? undefined : document.documentElement.lang;
     await queue;
-    await request('/api/action', { name, useProject, projectGeneration });
+    await request('/api/action', { name, useProject, projectGeneration, locale });
   }
 
   // Serialize commands so quick selection/mark/seek actions preserve user order.

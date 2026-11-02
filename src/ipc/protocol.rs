@@ -1,5 +1,5 @@
 //! Validated JSONL wire messages. Keep synchronized with desktop/shared/protocol.ts.
-use folder::appearance::AppearanceMode;
+use folder::appearance::{AppearanceMode, Language};
 use folder::preferences::{AccelerationMode, FileView};
 use folder::tagging::{TagRule, TagTree};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,9 @@ pub(super) struct Request {
 pub(super) enum Command {
     Appearance {
         mode: AppearanceMode,
+    },
+    Language {
+        language: Language,
     },
     CheckMediaTools,
     MediaToolsLocation {

@@ -41,9 +41,13 @@ test('queued actions keep the project generation in which the user invoked them'
 });
 
 test('native actions wait for earlier commands and retain their original project scope', async (t) => {
+  const priorDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const fakeDocument = { documentElement: { lang: 'en' } };
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: fakeDocument });
+  t.after(() => { if (priorDocument) Object.defineProperty(globalThis, 'document', priorDocument); else Reflect.deleteProperty(globalThis, 'document'); });
   let generation = 1;
   let release: (() => void) | undefined;
-  const requests: { url: string; projectGeneration: number }[] = [];
+  const requests: { url: string; projectGeneration: number; locale?: string }[] = [];
   const client = createBrowserClient({ token: 'test-session', pollInterval: 1, fetch: async (url, init) => {
     if (String(url).startsWith('/api/poll')) return response({ revision: generation, state: state(generation), images: [], error: null });
     requests.push({ url: String(url), ...JSON.parse(String(init?.body)) });
@@ -56,6 +60,7 @@ test('native actions wait for earlier commands and retain their original project
   await until(() => published === 1);
   const selecting = client.command({ type: 'select', index: 0 });
   const exporting = client.exportRange();
+  fakeDocument.documentElement.lang = 'zh-CN';
   await until(() => release !== undefined);
   generation = 2;
   await until(() => published === 2);
@@ -65,6 +70,7 @@ test('native actions wait for earlier commands and retain their original project
   assert.deepEqual(requests.map(({ url, projectGeneration }) => [url, projectGeneration]), [
     ['/api/command', 1], ['/api/action', 1],
   ]);
+  assert.equal(requests[1].locale, 'en');
 });
 
 test('retains a paused image that arrives before its new project state, and replays it to subscribers', async (t) => {

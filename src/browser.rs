@@ -22,6 +22,7 @@ pub(crate) struct NativeAction {
     pub(crate) name: String,
     pub(crate) use_project: bool,
     pub(crate) generation: Option<u64>,
+    pub(crate) language: folder::appearance::Language,
     pub(crate) reply: mpsc::SyncSender<Result<(), String>>,
 }
 
@@ -114,6 +115,13 @@ pub(crate) fn run(auto_open: bool, project: Option<std::path::PathBuf>) -> Resul
 }
 
 fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
+    let title = |chinese, english| {
+        if action.language == folder::appearance::Language::English {
+            english
+        } else {
+            chinese
+        }
+    };
     initialize_native_dialogs();
     let root = bridge
         .state()
@@ -130,12 +138,17 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
             "chooseMediaTools" => (
                 "media_tools_location",
                 dialog
-                    .set_title("选择 ffmpeg（同目录需有 ffprobe 与 ffplay）")
+                    .set_title(title(
+                        "选择 ffmpeg（同目录需有 ffprobe 与 ffplay）",
+                        "Choose ffmpeg (ffprobe and ffplay must be in the same folder)",
+                    ))
                     .pick_file(),
             ),
             "chooseProject" => (
                 "open_project",
-                dialog.set_title("选择项目文件夹").pick_folder(),
+                dialog
+                    .set_title(title("选择项目文件夹", "Choose project folder"))
+                    .pick_folder(),
             ),
             "chooseProxyLocation" => {
                 bridge.command(json!({"type":"open_proxy_dialog"}))?;
@@ -147,19 +160,23 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
                 } else {
                     (
                         "proxy_location",
-                        dialog.set_title("选择代理缓存位置").pick_folder(),
+                        dialog
+                            .set_title(title("选择代理缓存位置", "Choose proxy cache location"))
+                            .pick_folder(),
                     )
                 }
             }
             "importDatabase" => (
                 "import_database",
                 dialog
+                    .set_title(title("导入 SQLite", "Import SQLite"))
                     .add_filter("SQLite", &["sqlite3", "sqlite", "db"])
                     .pick_file(),
             ),
             "exportDatabase" => (
                 "export_database",
                 dialog
+                    .set_title(title("导出 SQLite", "Export SQLite"))
                     .add_filter("SQLite", &["sqlite3"])
                     .set_file_name("tags.sqlite3")
                     .save_file(),
@@ -174,6 +191,7 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
                 (
                     "export_range",
                     dialog
+                        .set_title(title("导出选中范围", "Export selected range"))
                         .add_filter("MP4", &["mp4"])
                         .set_file_name("clip.mp4")
                         .save_file(),

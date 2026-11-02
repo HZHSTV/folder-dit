@@ -58,7 +58,7 @@
 - 浏览器宿主仅绑定回环地址。保留每次启动的令牌认证、同源检查、有上限的请求体及受限命令 API，Rust IPC 适配层再次验证命令。文件系统目标通过原生对话框取得。不得向浏览器暴露任意 shell 命令或不受限的文件访问，也不得向外部服务发送媒体或元数据。前端资源本地打包，不从 CDN 加载界面代码或字体。
 - JSON Lines 协议输出与诊断分开：stdout 仅输出完整后端协议消息，stderr 输出诊断。保留请求 ID、过期项目/选中素材检查、错误传递及正常子进程退出流程。停止浏览器宿主时必须让 Rust 控制器取消并清理播放、代理及导出子进程。
 - 前端命令和事件类型应与 Rust 通信协议同步。修改 JavaScript 依赖时有意更新 `package-lock.json`，保留严格 TypeScript 检查。媒体及 SQLite 工作仍在本机 Rust 中进行，不添加云端回退或可从外部访问的后端。
-- 除非任务要求本地化变更，否则保留现有中文界面文字。README 中的使用说明和行为描述应与实际控件一致。
+- 保持浏览器简体中文和英文翻译同步。`auto` 从浏览器语言偏好解析，文件名、标签名、路径及未知外部诊断保持字面原值；不得通过全局字符串替换翻译用户数据。README 中的使用说明和行为描述应与实际控件一致。
 - 保持 `README.md` 与 `README.zh-CN.md`、`AGENTS.md` 与 `AGENTS.zh-CN.md` 内容等价，并提供双向语言链接。文档描述的行为或约定发生变化时，同步更新两种语言。
 - 扫描、元数据分析和解码必须在 GUI 更新路径之外进行。修改异步选择或预览行为时，保留现有工作线程结果有效性检查。
 - 停止播放、切换素材或销毁应用时，保留子进程清理逻辑。媒体路径应作为进程参数传入，不得拼接到 shell 命令中。
@@ -78,7 +78,7 @@
 - 对另行授权的实际文件移动或目录整理修改，应保留不覆盖目标、冲突处理、数据库/文件回滚以及准确错误报告。此类移动必须同步更新所有以路径为键的记录，包括显示名称。
 - 显示名称持久化测试和文件修改测试应使用临时数据。不要把用户真实素材上的名称生成、批量修改、回收站或数据库导入作为常规冒烟测试。
 - 正在使用的项目元数据保存在 `.dit-folder/project.sqlite3` 和 `.dit-folder/config.json`；最近项目索引仍位于 `~/.folder/projects.tsv`，全局外观偏好使用 `~/.folder/appearance.json`。项目配置格式为 `{"version":1,"autoplay":true,"file_view":"tree","copy_verify_hash":true,"video":{"decode":"software","encode":"hardware"},"proxy":{"directory":".dit-folder/proxies","idle_render":true,"hardware_decode":false}}`。可选的 `file_view` 接受 `"tree"` 或 `"list"`，默认采用目录树。`video.decode` / `video.encode` 分别接受 `software` 或 `hardware`；Windows 默认软件解码，macOS 默认硬件解码，编码默认硬件优先。仅当 `video` 缺失时读取旧版 `proxy.hardware_decode`。Windows 使用 D3D11VA 解码与 NVENC/QSV/AMF 编码；macOS 使用 VideoToolbox。切换方式时取消过时的预览与代理任务，保留播放位置和暂停状态；导出期间拒绝切换。缓存标识须包含两种方式。代理相对路径从项目根目录解析，不得从 `.dit-folder` 或工作目录解析；绝对自定义路径仍然有效。测试必须使用临时路径，不得占用真实设置或项目注册表。隔离测试会话应将 `FOLDER_PROJECT_REGISTRY` 和 `FOLDER_APPEARANCE_CONFIG` 分别设为两个临时文件的绝对路径，各自只覆盖对应的文件。不得覆盖 `HOME` 或修改正常使用的个人偏好。
-- 浏览器外观属于全局个人偏好，格式为 `{"version":1,"mode":"auto"}`，有效模式为 `"auto"`、`"light"` 和 `"dark"`。缺少设置时默认跟随系统；已有文件无效时应保留并显示错误，不得静默替换。自动模式实时响应 `prefers-color-scheme` 变化，明确选择的浅色或深色保持固定。选择通过 Rust 持久化，在项目间及重启后保留，不使用浏览器 `localStorage`，因为回环端口会变化。外观独立于项目配置和 SQLite 结构。
+- 浏览器外观和语言属于全局个人偏好，格式为 `{"version":1,"mode":"auto","language":"auto"}`；外观有效模式为 `"auto"`、`"light"` 和 `"dark"`，语言接受 `"auto"`、`"zh-CN"` 或 `"en"`。旧版 version-1 文件缺少语言时默认为 `auto`；按浏览器支持的语言偏好解析，无匹配时回退英语。保存外观与语言时须读取并保留另一项。`language` IPC 命令由控制器保存；原生对话框操作携带最终的 `zh-CN`/`en` locale，验证后再选择标题。缺少设置时默认跟随系统；已有文件无效时应保留并显示错误，不得静默替换。自动模式实时响应 `prefers-color-scheme` 变化，明确选择的浅色或深色保持固定。选择通过 Rust 持久化，在项目间及重启后保留，不使用浏览器 `localStorage`，因为回环端口会变化。外观独立于项目配置和 SQLite 结构。
 - 保持本地元数据的权威性：已有本地数据库或配置无效时应报错，不得用旧数据替换。使用 SQLite 在线备份 API 迁移旧数据库（包含已提交 WAL），在原子、不覆盖发布前完成校验和备份，并从最终路径重新加载，使素材 ID 保持正确的数据库来源。主目录中的旧数据库保持不变，仅供恢复，本地发布后不再使用。删除根目录中的旧 `dit-config.json` 前必须备份并验证，保留已有代理路径含义。只读扫描不得迁移设置。
 - 媒体扫描应排除 `.dit-folder`、旧版 `dit-config.json`、`.folder-dit-proxies`、`.folder-fastcopy-*` 临时复制目录、`.folder-dit-export-*.tmp.mp4` 和 `.folder-encoder-*` 临时文件以及配置中的缓存目录。不要在开发时向代码仓库添加示例项目元数据；它们应属于作为素材项目打开的文件夹。
 - 标签和显示名称关联到实际源文件的项目相对路径。生成新显示名称不得改变这些键。新名称的文件名主体取自未改变的源文件名；存在旧版 `original_names` 记录时复用它，生成显示名称时不得修改这些记录。

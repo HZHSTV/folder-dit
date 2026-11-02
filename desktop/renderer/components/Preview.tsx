@@ -1,3 +1,4 @@
+import { useI18n, translateBackend } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import { Button, Empty, InputNumber, Tooltip } from "antd";
 import {
@@ -20,6 +21,7 @@ interface Props {
 }
 
 function Timeline({ state, send }: Pick<Props, "state" | "send">) {
+  const { t, locale } = useI18n();
   const preview = state.preview;
   const length = preview.duration;
   const [scrub, setScrub] = useState<number | null>(null);
@@ -65,14 +67,14 @@ function Timeline({ state, send }: Pick<Props, "state" | "send">) {
           <span
             className="range-bracket in"
             style={{ left: percent(preview.splitIn) }}
-            title={`入点 ${duration(preview.splitIn, true)}`}
+            title={t("入点 {value0}", { value0: duration(preview.splitIn, true) })}
           />
         )}
         {preview.splitOut !== null && (
           <span
             className="range-bracket out"
             style={{ left: percent(preview.splitOut) }}
-            title={`出点 ${duration(preview.splitOut, true)}`}
+            title={t("出点 {value0}", { value0: duration(preview.splitOut, true) })}
           />
         )}
         <span className="playhead" style={{ left: percent(position) }} />
@@ -80,7 +82,7 @@ function Timeline({ state, send }: Pick<Props, "state" | "send">) {
           type="range"
           data-timeline="true"
           className="timeline-input"
-          aria-label="视频时间线"
+          aria-label={t("视频时间线")}
           aria-valuetext={duration(position, true)}
           min={0}
           max={total}
@@ -103,9 +105,8 @@ function Timeline({ state, send }: Pick<Props, "state" | "send">) {
         <span className="timecode">{duration(position, true)}</span>
         <span
           className="buffer-caption"
-          title="蓝色底线表示已完成且匹配当前源文件和预览尺寸的代理片段"
-        >
-          已代理 {duration(completed)} / {duration(length)} ·{" "}
+          title={t("蓝色底线表示已完成且匹配当前源文件和预览尺寸的代理片段")}
+        >{t("已代理")}{duration(completed)} / {duration(length)} ·{" "}
           {validLength
             ? Math.min(100, Math.round((completed / total) * 100))
             : 0}
@@ -114,9 +115,9 @@ function Timeline({ state, send }: Pick<Props, "state" | "send">) {
         <span className="timecode muted">{duration(length, true)}</span>
       </div>
       <div className="precise-time">
-        <span>预览时间</span>
+        <span>{t("预览时间")}</span>
         <InputNumber
-          aria-label="预览时间（秒）"
+          aria-label={t("预览时间（秒）")}
           min={0}
           max={validLength ? total : undefined}
           step={1 / 24}
@@ -127,14 +128,15 @@ function Timeline({ state, send }: Pick<Props, "state" | "send">) {
             if (value !== null) commit(value);
           }}
         />
-        <span>秒</span>
-        <span className="muted">24 fps · ← → 逐帧预览</span>
+        <span>{t("秒")}</span>
+        <span className="muted">{t("24 fps · ← → 逐帧预览")}</span>
       </div>
     </div>
   );
 }
 
 export function Preview({ state, item, image, send, run }: Props) {
+  const { t, locale } = useI18n();
   const stage = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!stage.current) return;
@@ -171,13 +173,13 @@ export function Preview({ state, item, image, send, run }: Props) {
   return (
     <section className="preview-panel panel">
       <div className="panel-heading preview-heading">
-        <h2>预览区</h2>
+        <h2>{t("预览区")}</h2>
         {item && (
           <span className="preview-filename" title={item.path}>
             {item.displayLabel || item.name}
           </span>
         )}
-        <span className="local-label">本地处理</span>
+        <span className="local-label">{t("本地处理")}</span>
       </div>
       <div
         className={`preview-stage ${video ? "video-stage" : ""}`}
@@ -185,7 +187,7 @@ export function Preview({ state, item, image, send, run }: Props) {
         tabIndex={video ? 0 : undefined}
         role={video ? "button" : undefined}
         aria-label={
-          video ? (preview.playing ? "暂停视频" : "播放视频") : "素材预览"
+          video ? (preview.playing ? t("暂停视频") : t("播放视频")) : t("素材预览")
         }
         onKeyDown={(event) => {
           if (video && event.key === "Enter" && !event.repeat) {
@@ -200,7 +202,7 @@ export function Preview({ state, item, image, send, run }: Props) {
         {visibleImage ? (
           <img
             src={visibleImage}
-            alt={item?.displayLabel || item?.name || "素材预览"}
+            alt={item?.displayLabel || item?.name || t("素材预览")}
             draggable={false}
           />
         ) : (
@@ -209,20 +211,20 @@ export function Preview({ state, item, image, send, run }: Props) {
               <>
                 <PlayCircleOutlined />
                 <p>
-                  {preview.error ||
+                  {translateBackend(preview.error, locale) ||
                     (video
                       ? state.proxyLocationNeeded
-                        ? "请先选择代理缓存位置"
+                        ? t("请先选择代理缓存位置")
                         : preview.playing
-                          ? "正在启动播放…"
-                          : "正在准备预览代理…"
-                      : "当前素材暂无可用预览")}
+                          ? t("正在启动播放…")
+                          : t("正在准备预览代理…")
+                      : t("当前素材暂无可用预览"))}
                 </p>
               </>
             ) : (
               <Empty
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description="在左侧选择素材以开始预览"
+                description={t("在左侧选择素材以开始预览")}
               />
             )}
           </div>
@@ -234,16 +236,16 @@ export function Preview({ state, item, image, send, run }: Props) {
         )}
       </div>
       {preview.error && visibleImage && (
-        <p className="inline-error padded-error">{preview.error}</p>
+        <p className="inline-error padded-error">{translateBackend(preview.error, locale)}</p>
       )}
       {video && (
         <div className="video-controls">
           <Timeline state={state} send={send} />
           <div className="playback-controls">
             <div className="button-row">
-              <Tooltip title="上一预览帧（←）">
+              <Tooltip title={t("上一预览帧（←）")}>
                 <Button
-                  aria-label="上一预览帧"
+                  aria-label={t("上一预览帧")}
                   icon={<StepBackwardOutlined />}
                   disabled={preview.playing}
                   onClick={() => {
@@ -260,12 +262,12 @@ export function Preview({ state, item, image, send, run }: Props) {
                   void send({ type: "toggle_playback" });
                 }}
               >
-                {preview.playing ? "暂停" : "播放"}{" "}
-                <span className="key-hint">空格</span>
+                {preview.playing ? t("暂停") : t("播放")}{" "}
+                <span className="key-hint">{t("空格")}</span>
               </Button>
-              <Tooltip title="下一预览帧（→）">
+              <Tooltip title={t("下一预览帧（→）")}>
                 <Button
-                  aria-label="下一预览帧"
+                  aria-label={t("下一预览帧")}
                   icon={<StepForwardOutlined />}
                   disabled={preview.playing}
                   onClick={() => {
@@ -274,7 +276,7 @@ export function Preview({ state, item, image, send, run }: Props) {
                 />
               </Tooltip>
             </div>
-            <span className="muted">分段代理预览</span>
+            <span className="muted">{t("分段代理预览")}</span>
           </div>
           <div className="range-controls">
             <div className="button-row">
@@ -283,24 +285,22 @@ export function Preview({ state, item, image, send, run }: Props) {
                 onClick={() => {
                   void send({ type: "mark", markIn: true });
                 }}
-              >
-                标记入点 <kbd>I</kbd>
+              >{t("标记入点")}<kbd>I</kbd>
               </Button>
               <Button
                 disabled={!canMark}
                 onClick={() => {
                   void send({ type: "mark", markIn: false });
                 }}
-              >
-                标记出点 <kbd>O</kbd>
+              >{t("标记出点")}<kbd>O</kbd>
               </Button>
               <span className="range-readout">
                 {preview.splitIn === null
-                  ? "未标记"
+                  ? t("未标记")
                   : duration(preview.splitIn, true)}{" "}
                 <span>→</span>{" "}
                 {preview.splitOut === null
-                  ? "未标记"
+                  ? t("未标记")
                   : duration(preview.splitOut, true)}
               </span>
             </div>
@@ -312,9 +312,7 @@ export function Preview({ state, item, image, send, run }: Props) {
                 onClick={() => {
                   void send({ type: "clear_mark", markIn: true });
                 }}
-              >
-                清除入点
-              </Button>
+              >{t("清除入点")}</Button>
               <Button
                 type="text"
                 size="small"
@@ -322,9 +320,7 @@ export function Preview({ state, item, image, send, run }: Props) {
                 onClick={() => {
                   void send({ type: "clear_mark", markIn: false });
                 }}
-              >
-                清除出点
-              </Button>
+              >{t("清除出点")}</Button>
               <Button
                 type="text"
                 size="small"
@@ -332,21 +328,17 @@ export function Preview({ state, item, image, send, run }: Props) {
                 onClick={() => {
                   void send({ type: "clear_range" });
                 }}
-              >
-                清除范围
-              </Button>
+              >{t("清除范围")}</Button>
               {preview.canExport &&
                 preview.splitIn !== null &&
                 preview.splitOut !== null && (
-                  <span className="muted">
-                    选中 {(preview.splitOut - preview.splitIn).toFixed(3)} 秒
-                  </span>
+                  <span className="muted">{t("选中")}{(preview.splitOut - preview.splitIn).toFixed(3)}{t("秒")}</span>
                 )}
             </div>
             {preview.splitIn !== null &&
               preview.splitOut !== null &&
               preview.splitIn >= preview.splitOut && (
-                <p className="inline-error">出点必须晚于入点</p>
+                <p className="inline-error">{t("出点必须晚于入点")}</p>
               )}
             <div className="button-row">
               <Button
@@ -356,20 +348,14 @@ export function Preview({ state, item, image, send, run }: Props) {
                 onClick={() => {
                   void run(() => window.folder.exportRange());
                 }}
-              >
-                导出选中范围…
-              </Button>
+              >{t("导出选中范围…")}</Button>
               <Button
                 disabled={!preview.canExport || state.exporting}
                 onClick={() => {
                   void run(() => window.folder.exportRange());
                 }}
-              >
-                分割视频
-              </Button>
-              <span className="muted export-caption">
-                导出新 MP4 · 保留原文件
-              </span>
+              >{t("分割视频")}</Button>
+              <span className="muted export-caption">{t("导出新 MP4 · 保留原文件")}</span>
             </div>
           </div>
         </div>

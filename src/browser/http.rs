@@ -268,15 +268,17 @@ fn handle(mut request: Request, bridge: &Bridge, actions: &mpsc::SyncSender<Nati
                     && kind != "preview_width"
                     && kind != "dialog"
                     && kind != "appearance"
+                    && kind != "language"
                     && value["projectGeneration"] != state["projectGeneration"]
                 {
                     return Err("素材列表已更新，请重试此操作".into());
                 }
-                let scope = if matches!(kind, "preview_width" | "dialog" | "appearance") {
-                    None
-                } else {
-                    value["projectGeneration"].as_u64()
-                };
+                let scope =
+                    if matches!(kind, "preview_width" | "dialog" | "appearance" | "language") {
+                        None
+                    } else {
+                        value["projectGeneration"].as_u64()
+                    };
                 bridge.command_scoped(command.clone(), scope)
             });
             respond_result(request, result);
@@ -310,6 +312,13 @@ fn handle(mut request: Request, bridge: &Bridge, actions: &mpsc::SyncSender<Nati
                 respond_result(request, Err("未知的本地操作".into()));
                 return;
             }
+            let language = match native_language(value.get("locale")) {
+                Ok(language) => language,
+                Err(error) => {
+                    respond_result(request, Err(error));
+                    return;
+                }
+            };
             let generation = if matches!(name, "chooseProject" | "chooseMediaTools") {
                 None
             } else {
@@ -335,6 +344,7 @@ fn handle(mut request: Request, bridge: &Bridge, actions: &mpsc::SyncSender<Nati
                 name: name.into(),
                 use_project: value["useProject"] == true,
                 generation,
+                language,
                 reply,
             }) {
                 Ok(()) => response.recv().unwrap_or_else(|_| Err("应用已关闭".into())),
@@ -357,6 +367,7 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "close_organization"
             | "copy_verification"
             | "appearance"
+            | "language"
             | "select"
             | "navigate"
             | "filters"
@@ -478,6 +489,44 @@ mod tests {
         }
         for command in ["select", "seek", "mark", "save_rule", "trash"] {
             assert!(renderer_command_allowed(command));
+        }
+    }
+}
+
+fn native_language(value: Option<&Value>) -> Result<folder::appearance::Language, String> {
+    use folder::appearance::Language;
+    match value {
+        // Legacy clients have no resolved browser locale to send.
+        None => Ok(Language::SimplifiedChinese),
+        Some(value) if value == "zh-CN" => Ok(Language::SimplifiedChinese),
+        Some(value) if value == "en" => Ok(Language::English),
+        _ => Err("原生对话框语言无效".into()),
+    }
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::*;
+    #[test]
+    fn native_dialog_language_accepts_only_resolved_supported_locales() {
+        use folder::appearance::Language;
+        assert_eq!(native_language(None).unwrap(), Language::SimplifiedChinese);
+        assert_eq!(
+            native_language(Some(&json!("en"))).unwrap(),
+            Language::English
+        );
+        assert_eq!(
+            native_language(Some(&json!("zh-CN"))).unwrap(),
+            Language::SimplifiedChinese
+        );
+        for value in [
+            json!("auto"),
+            json!("fr"),
+            json!("en-US"),
+            json!(null),
+            json!(2),
+        ] {
+            assert!(native_language(Some(&value)).is_err());
         }
     }
 }

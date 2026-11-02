@@ -1,6 +1,6 @@
 //! Application data, independent of egui, native dialogs, and worker lifetimes.
 use crate::services::media::DecodedImage;
-use folder::appearance::AppearanceMode;
+use folder::appearance::{AppearanceMode, Language};
 use folder::preferences::ProjectConfig;
 use folder::proxy::ProxySize;
 use folder::tagging::{TagRule, TagStore, TagTree};
@@ -11,6 +11,7 @@ pub(crate) struct AppModel {
     pub(crate) media_tools_checking: bool,
     pub(crate) media_tools_error: Option<String>,
     pub(crate) appearance_mode: AppearanceMode,
+    pub(crate) language: Language,
     pub(crate) appearance_path: Option<PathBuf>,
     pub(crate) appearance_error: Option<String>,
     pub(crate) project_input: String,
@@ -62,6 +63,7 @@ impl Default for AppModel {
             media_tools_checking: false,
             media_tools_error: None,
             appearance_mode: AppearanceMode::default(),
+            language: Language::default(),
             appearance_path: None,
             appearance_error: None,
             project_input: String::new(),

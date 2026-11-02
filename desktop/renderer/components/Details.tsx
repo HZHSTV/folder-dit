@@ -1,3 +1,4 @@
+import { useI18n, translateBackend } from "../i18n";
 import { useState } from "react";
 import { Button, Empty, Input, Tooltip } from "antd";
 import { DeleteOutlined, EditOutlined } from "@ant-design/icons";
@@ -12,25 +13,26 @@ interface Props {
 }
 
 export function Details({ state, item, send }: Props) {
+  const { t, locale } = useI18n();
   const [manualDate, setManualDate] = useState(item?.manualDate || "");
   const tagReady = Boolean(state.projectRoot && !state.tagError);
   if (!item)
     return (
       <aside className="details-panel panel">
         <div className="panel-heading">
-          <h2>分类与镜头</h2>
+          <h2>{t("分类与镜头")}</h2>
         </div>
         <Empty
           image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description="尚未选择素材"
+          description={t("尚未选择素材")}
         />
       </aside>
     );
   const types = {
-    video: "视频",
-    image: "图片",
-    audio: "音频",
-    unknown: "未知",
+    video: t("视频"),
+    image: t("图片"),
+    audio: t("音频"),
+    unknown: t("未知"),
   };
   function tagGroup(tree: TagTree, title: string) {
     if (!item) return null;
@@ -48,12 +50,10 @@ export function Details({ state, item, send }: Props) {
             onClick={() => {
               void send({ type: "clear_tag", tree });
             }}
-          >
-            清除
-          </Button>
+          >{t("清除")}</Button>
         </div>
         <p className="applied-tag">
-          {endpoint !== undefined ? tagPath(endpoint, state.rules) : "未标记"}
+          {endpoint !== undefined ? tagPath(endpoint, state.rules) : t("未标记")}
         </p>
         <div className="tag-choices">
           {rules.length ? (
@@ -84,7 +84,7 @@ export function Details({ state, item, send }: Props) {
               </Button>
             ))
           ) : (
-            <span className="muted">在“标签规则”中添加标签</span>
+            <span className="muted">{t("在“标签规则”中添加标签")}</span>
           )}
         </div>
       </section>
@@ -93,74 +93,74 @@ export function Details({ state, item, send }: Props) {
   return (
     <aside className="details-panel panel">
       <div className="panel-heading">
-        <h2>分类与镜头</h2>
+        <h2>{t("分类与镜头")}</h2>
       </div>
       <div className="details-scroll">
-        {tagGroup("category", "分类")}
-        {tagGroup("shot", "镜头类别")}
+        {tagGroup("category", t("分类"))}
+        {tagGroup("shot", t("镜头类别"))}
         <div className="section-label metadata-heading">
-          <h3>素材信息</h3>
+          <h3>{t("素材信息")}</h3>
           <span className="media-kind">{types[item.mediaType]}</span>
         </div>
         <dl className="metadata">
-          <dt>磁盘文件</dt>
+          <dt>{t("磁盘文件")}</dt>
           <dd className="source-path" title={item.path}>
             {item.path}
           </dd>
-          <dt>显示名称</dt>
-          <dd>{item.displayLabel || <span className="muted">未设置</span>}</dd>
-          <dt>大小</dt>
+          <dt>{t("显示名称")}</dt>
+          <dd>{item.displayLabel || <span className="muted">{t("未设置")}</span>}</dd>
+          <dt>{t("大小")}</dt>
           <dd>{size(item.bytes)}</dd>
           {item.mediaType === "video" && (
             <>
-              <dt>时长</dt>
+              <dt>{t("时长")}</dt>
               <dd>
                 {item.durationState === "loading"
-                  ? "正在读取…"
+                  ? t("正在读取…")
                   : duration(item.duration, true)}
               </dd>
             </>
           )}
-          <dt>状态</dt>
-          <dd>{item.status}</dd>
+          <dt>{t("状态")}</dt>
+          <dd>{translateBackend(item.status, locale)}</dd>
           {(item.mediaType === "video" || item.mediaType === "image") && (
             <>
-              <dt>分辨率</dt>
+              <dt>{t("分辨率")}</dt>
               <dd>
                 {item.width && item.height
                   ? `${item.width} × ${item.height}`
-                  : "未知"}
+                  : t("未知")}
               </dd>
             </>
           )}
           {item.mediaType === "video" && (
             <>
-              <dt>视频编码</dt>
-              <dd>{item.videoCodec || "未知"}</dd>
+              <dt>{t("视频编码")}</dt>
+              <dd>{item.videoCodec || t("未知")}</dd>
             </>
           )}
           {(item.mediaType === "video" || item.mediaType === "audio") && (
             <>
-              <dt>音频</dt>
+              <dt>{t("音频")}</dt>
               <dd>
                 {item.hasAudio === false
-                  ? "无音频"
-                  : item.audioCodec || (item.hasAudio ? "有音频" : "未知")}
+                  ? t("无音频")
+                  : item.audioCodec || (item.hasAudio ? t("有音频") : t("未知"))}
               </dd>
             </>
           )}
-          <dt>拍摄时间（本地）</dt>
-          <dd>{item.captureTime || <span className="muted">未读取到</span>}</dd>
-          <dt>名称日期</dt>
+          <dt>{t("拍摄时间（本地）")}</dt>
+          <dd>{item.captureTime?.replace(/（原始值，无有效时区）$/, locale === "en" ? " (original value; no valid timezone)" : "（原始值，无有效时区）") || <span className="muted">{t("未读取到")}</span>}</dd>
+          <dt>{t("名称日期")}</dt>
           <dd>
             {item.automaticDate || item.manualDate || (
-              <span className="muted">未设置</span>
+              <span className="muted">{t("未设置")}</span>
             )}
           </dd>
         </dl>
-        {item.error && <p className="inline-error">媒体分析：{item.error}</p>}
+        {item.error && <p className="inline-error">{t("媒体分析：")}{translateBackend(item.error, locale)}</p>}
         <div className="label-actions">
-          <Tooltip title="生成显示名称并保存到 SQLite，保留原文件名">
+          <Tooltip title={t("生成显示名称并保存到 SQLite，保留原文件名")}>
             <Button
               block
               icon={<EditOutlined />}
@@ -168,8 +168,7 @@ export function Details({ state, item, send }: Props) {
               onClick={() => {
                 void send({ type: "generate_label" });
               }}
-            >
-              生成名称 <kbd>R</kbd>
+            >{t("生成名称")}<kbd>R</kbd>
             </Button>
           </Tooltip>
           <Button
@@ -178,13 +177,11 @@ export function Details({ state, item, send }: Props) {
             onClick={() => {
               void send({ type: "clear_label" });
             }}
-          >
-            清除显示名称
-          </Button>
+          >{t("清除显示名称")}</Button>
         </div>
         {!item.automaticDate && (
           <div className="manual-date">
-            <label htmlFor="manual-date">手动日期</label>
+            <label htmlFor="manual-date">{t("手动日期")}</label>
             <div className="button-row">
               <Input
                 id="manual-date"
@@ -202,12 +199,10 @@ export function Details({ state, item, send }: Props) {
                 onClick={() => {
                   void send({ type: "manual_date", value: manualDate });
                 }}
-              >
-                保存
-              </Button>
+              >{t("保存")}</Button>
             </div>
             {manualDate && !validDate(manualDate) && (
-              <p className="inline-error">请输入有效的 YYYYMMDD 日期</p>
+              <p className="inline-error">{t("请输入有效的 YYYYMMDD 日期")}</p>
             )}
           </div>
         )}
@@ -219,8 +214,7 @@ export function Details({ state, item, send }: Props) {
             onClick={() => {
               void send({ type: "trash" });
             }}
-          >
-            移入回收站 <kbd>D</kbd>
+          >{t("移入回收站")}<kbd>D</kbd>
           </Button>
         </div>
       </div>

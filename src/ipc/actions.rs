@@ -51,9 +51,11 @@ impl Session {
         expected_generation: Option<u64>,
         repaint: &Repaint,
     ) -> Result<(), String> {
-        if !matches!(command, Command::Appearance { .. })
-            && expected_generation
-                .is_some_and(|expected| expected > MAX_SAFE_ID || expected != self.generation)
+        if !matches!(
+            command,
+            Command::Appearance { .. } | Command::Language { .. }
+        ) && expected_generation
+            .is_some_and(|expected| expected > MAX_SAFE_ID || expected != self.generation)
         {
             return Err("项目或素材列表已更新，请等待界面刷新后重试".into());
         }
@@ -67,6 +69,7 @@ impl Session {
                     | Command::Shutdown
                     | Command::CancelOrganization
                     | Command::Appearance { .. }
+                    | Command::Language { .. }
                     | Command::Dialog { .. }
                     | Command::CloseOrganization
                     | Command::Thumbnails { .. }
@@ -92,6 +95,7 @@ impl Session {
                     .check_media_tools(Some(PathBuf::from(path)), true, repaint)?
             }
             Command::Appearance { mode } => self.controller.set_appearance(mode)?,
+            Command::Language { language } => self.controller.set_language(language)?,
             Command::OpenProject { path } => {
                 let path = directory(&path)?;
                 self.controller.open_project(path, repaint);

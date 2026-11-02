@@ -3,6 +3,7 @@
  */
 export type TagTree = 'category' | 'shot';
 export type AppearanceMode = 'auto' | 'light' | 'dark';
+export type Language = 'auto' | 'zh-CN' | 'en';
 export type AccelerationMode = 'software' | 'hardware';
 export interface TagRule {
   id: number;
@@ -43,7 +44,7 @@ export interface OrganizeMove {
 }
 export interface AppState {
   mediaTools: { checking: boolean; error: string | null; platform: string };
-  appearance: { mode: AppearanceMode; error: string | null };
+  appearance: { mode: AppearanceMode; language: Language; error: string | null };
   projectRoot: string | null;
   projectGeneration: number;
   items: MediaItem[];
@@ -76,6 +77,7 @@ export interface AppState {
 export type Command =
   | { type: 'check_media_tools' }
   | { type: 'appearance'; mode: AppearanceMode }
+  | { type: 'language'; language: Language }
   | { type: 'refresh' }
   | { type: 'prepare_organization' }
   | { type: 'execute_organization' }

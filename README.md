@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Folder DIT is a desktop application for browsing, tagging, and assigning display names to local photo and video collections. Its React, TypeScript, and Ant Design interface opens in your default browser. A Rust host serves the interface on the local loopback address and connects to the existing Rust controller and media services through a child process. The original egui interface and a small command-line interface remain available. Application interfaces and command output are currently in Simplified Chinese.
+Folder DIT is a desktop application for browsing, tagging, and assigning display names to local photo and video collections. Its React, TypeScript, and Ant Design interface opens in your default browser. A Rust host serves the interface on the local loopback address and connects to the existing Rust controller and media services through a child process. The original egui interface and a small command-line interface remain available. The browser interface supports Simplified Chinese and English; the original egui interface and command output remain in Simplified Chinese.
 
 The Cargo package and executable are named `folder`.
 
@@ -75,6 +75,8 @@ An owner can sign, notarize, and package the macOS app by manually running **Des
 3. Open **标签规则** (Tag rules) to create a hierarchy of **分类** (Category) tags and a separate **镜头类别** (Shot type) hierarchy. Rules can have keyboard shortcuts.
 4. Apply tags to the selected file using its tag buttons or assigned shortcuts. Search by source filename/path or display name, applied tag, or an inclusive `YYYYMMDD` date range.
 5. Use **生成名称 (R)** (Generate name) for the selected categorized file, or **批量生成名称** (Generate names in bulk) for all categorized files in the project. Bulk generation skips uncategorized files and is not limited to the current search results. These actions save display names in SQLite without changing files on disk.
+
+Use **偏好设置 → 语言 / Language** (Preferences → Language) to choose **跟随浏览器** (Follow browser), **简体中文**, or **English**. Follow browser is the default: it uses the first supported Chinese/English language in the browser preferences and falls back to English. The choice is saved globally across projects and launches. Native dialog titles follow the resolved browser language; operating-system controls and external diagnostics retain their own language.
 
 Use **外观** (Appearance) in the browser interface to choose **跟随系统** (Auto), **浅色** (Light), or **深色** (Dark). Auto is the default and follows changes to the browser/system color scheme while the app is open. The choice is a personal preference shared across projects and remembered after restarting the app.
 
@@ -189,7 +191,7 @@ Each media project keeps its active database, settings, default proxies, and mig
 
 SQLite may also create WAL and shared-memory sidecar files. The recent-project index is stored at `~/.folder/projects.tsv` (`HOME`, falling back to `USERPROFILE`); it records project names and paths, not active tag metadata. Project IDs in that index are derived from the project path.
 
-The global appearance preference is stored separately at `~/.folder/appearance.json`, for example `{"version":1,"mode":"auto"}`. The supported modes are `"auto"`, `"light"`, and `"dark"`. A missing file defaults to Auto; an invalid existing file is preserved and reported as an error. Appearance does not change project configuration or the database schema; active media metadata remains inside each project.
+Global appearance and language preferences are stored separately at `~/.folder/appearance.json`, for example `{"version":1,"mode":"auto","language":"auto"}`. The supported appearance modes are `"auto"`, `"light"`, and `"dark"`; `language` accepts `"auto"`, `"zh-CN"`, and `"en"`. Older version-1 files without `language` follow the browser. Missing settings default to Auto for both fields; invalid existing data is preserved and reported as an error. Changing appearance preserves language, and changing language preserves appearance. Appearance does not change project configuration or the database schema; active media metadata remains inside each project.
 
 For isolated development or smoke-test sessions, set `FOLDER_PROJECT_REGISTRY` and `FOLDER_APPEARANCE_CONFIG` to separate absolute temporary file paths. The first changes only the recent-project index, and the second changes only the appearance preference file. Leave both unset for normal use.
 

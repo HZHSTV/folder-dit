@@ -586,7 +586,7 @@ fn ipc_first_snapshot_contains_persisted_appearance() {
     let first: Value = serde_json::from_slice(&output.recv().unwrap()).unwrap();
     assert_eq!(
         first["state"]["appearance"],
-        json!({"mode":"dark","error":null})
+        json!({"mode":"dark","language":"auto","error":null})
     );
     assert!(first["state"]["projectRoot"].is_null());
 }
@@ -617,7 +617,7 @@ fn ipc_appearance_is_global_and_survives_project_settings_and_restart() {
         session.controller.load_project_config();
         assert_eq!(
             session.snapshot()["appearance"],
-            json!({"mode":"dark","error":null})
+            json!({"mode":"dark","language":"auto","error":null})
         );
         assert!(!root.join("appearance.json").exists());
     }
@@ -625,7 +625,7 @@ fn ipc_appearance_is_global_and_survives_project_settings_and_restart() {
     reopened.controller.load_appearance(Ok(path));
     assert_eq!(
         reopened.snapshot()["appearance"],
-        json!({"mode":"dark","error":null})
+        json!({"mode":"dark","language":"auto","error":null})
     );
     assert!(reopened.controller.model.project_root.is_none());
 }
@@ -861,4 +861,70 @@ fn ipc_modifier_shortcuts_save_and_apply_without_changing_capitalization() {
         assert!(execute(&mut session, json!({"type": "shortcut", "key": invalid})).is_err());
     }
     assert_eq!(session.controller.model.tags.marks, before);
+}
+
+#[test]
+fn ipc_language_is_global_persisted_and_preserved_by_appearance_changes() {
+    use folder::appearance::{self, AppearanceMode, Language};
+    let fixture = Fixture::new();
+    let path = fixture.0.join("global/appearance.json");
+    let mut session = Session::default();
+    session.controller.load_appearance(Ok(path.clone()));
+    assert_eq!(session.snapshot()["appearance"]["language"], "auto");
+    session
+        .execute_scoped(
+            Command::Language {
+                language: Language::English,
+            },
+            Some(9999),
+            &Repaint::default(),
+        )
+        .unwrap();
+    execute(&mut session, json!({"type":"appearance","mode":"dark"})).unwrap();
+    assert_eq!(
+        session.snapshot()["appearance"],
+        json!({"mode":"dark","language":"en","error":null})
+    );
+    let saved = appearance::load_config(&path).unwrap();
+    assert_eq!(saved.mode, AppearanceMode::Dark);
+    assert_eq!(saved.language, Language::English);
+    for project in ["project-one", "project-two"] {
+        let root = fixture.0.join(project);
+        std::fs::create_dir_all(&root).unwrap();
+        session.controller.model.project_root = Some(root.clone());
+        session.controller.load_project_config();
+        assert_eq!(session.snapshot()["appearance"]["language"], "en");
+        assert!(!root.join("appearance.json").exists());
+    }
+    let mut reopened = Session::default();
+    reopened.controller.load_appearance(Ok(path.clone()));
+    assert_eq!(
+        reopened.snapshot()["appearance"],
+        json!({"mode":"dark","language":"en","error":null})
+    );
+    let invalid = r#"{"version":1,"mode":"dark","language":"invalid"}"#;
+    std::fs::write(&path, invalid).unwrap();
+    assert!(execute(&mut reopened, json!({"type":"language","language":"zh-CN"})).is_err());
+    assert_eq!(reopened.controller.model.language, Language::English);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+    assert!(reopened.controller.model.appearance_error.is_some());
+}
+
+#[test]
+fn ipc_language_rejects_unsupported_or_malformed_values() {
+    for language in [
+        json!("fr"),
+        json!("en-US"),
+        json!("zh"),
+        json!(""),
+        json!(null),
+        json!(1),
+    ] {
+        let request = json!({"id":1,"command":{"type":"language","language":language}});
+        assert!(parse_request(&serde_json::to_vec(&request).unwrap()).is_err());
+    }
+    for language in ["auto", "zh-CN", "en"] {
+        let request = json!({"id":1,"command":{"type":"language","language":language}});
+        assert!(parse_request(&serde_json::to_vec(&request).unwrap()).is_ok());
+    }
 }
