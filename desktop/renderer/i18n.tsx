@@ -24,7 +24,7 @@ export function resolveLocale(preference: LanguagePreference, languages: readonl
 /** Values are interpolated once and remain literal: filenames, tag names, and
  * other user data are never fed back through translation or placeholder parsing. */
 export function translate(key: string, locale: Locale, values: TranslationValues = {}): string {
-  const text = locale === "en" ? english[key] ?? key : key;
+  const text = locale === "en" && Object.hasOwn(english, key) ? english[key] : key;
   return text.replace(/\{([a-zA-Z0-9_]+)\}/g, (placeholder, name: string) =>
     Object.prototype.hasOwnProperty.call(values, name) ? String(values[name]) : placeholder,
   );
@@ -34,8 +34,7 @@ export function translate(key: string, locale: Locale, values: TranslationValues
  * captured paths/names are retained verbatim, never searched/replaced globally. */
 export function translateBackend(message: string | null | undefined, locale: Locale): string {
   if (!message || locale === "zh-CN") return message ?? "";
-  const exact = backendEnglish[message];
-  if (exact !== undefined) return exact;
+  if (Object.hasOwn(backendEnglish, message)) return backendEnglish[message];
   for (const [pattern, render] of backendPatterns) {
     const match = pattern.exec(message);
     if (match) return render(match, (nested) => translateBackend(nested, locale));
