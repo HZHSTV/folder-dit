@@ -1147,3 +1147,21 @@ summary > .muted { margin-left: 12px; }
 .transport-row .ant-btn:disabled { color: var(--text-subtle); opacity: 0.4; }
 .transport-row .transport-play { font-size: 23px; }
 .speed-readout.ant-btn { height: 22px; min-width: 48px; padding: 0 8px; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+.timeline-mode-switch { display: flex; gap: 2px; flex-shrink: 0; }
+.tape-heading { display: flex; align-items: center; gap: 8px; font-size: 11px; }
+.tape-heading > :nth-child(2) { margin-right: auto; }
+.source-tape-track.timeline { height: 46px; margin-top: 4px; }
+.tape-segments { position: absolute; inset: 6px 0 6px; overflow: hidden; }
+.tape-segment { position: absolute; height: 100%; background: var(--surface-hover); border: 1px solid var(--timeline-base); border-right: 2px solid var(--text-secondary); overflow: hidden; min-width: 1px; }
+.tape-segment:nth-child(even) { background: var(--surface-toolbar); }
+.tape-segment.active { background: var(--surface-selected); border-top-color: var(--focus); }
+.tape-segment > span { display: block; padding: 7px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); font-size: 10px; }
+.source-tape-track .playhead { height: 37px; }
+.source-tape-track .timeline-input { height: 46px; }
+.source-tape-track .buffer-track { top: 39px; }
+.source-tape-track .range-band { top: 29px; }
+.source-tape-track .range-bracket { height: 34px; }
+.tape-readouts { gap: 10px; }
+.tape-current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--text-secondary); }
+.tape-note { font-size: 10px; margin: 4px 0; }

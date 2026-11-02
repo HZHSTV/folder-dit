@@ -1,6 +1,6 @@
 //! Validated JSONL wire messages. Keep synchronized with desktop/shared/protocol.ts.
 use folder::appearance::{AppearanceMode, Language};
-use folder::preferences::{AccelerationMode, FileView};
+use folder::preferences::{AccelerationMode, FileView, PlaybackMode};
 use folder::tagging::{TagRule, TagTree};
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +57,13 @@ pub(super) enum Command {
         tag_query: String,
         date_from: String,
         date_to: String,
+    },
+    PlaybackMode {
+        mode: PlaybackMode,
+    },
+    SourceTapeSeek {
+        seconds: f64,
+        revision: String,
     },
     PlaybackSpeed {
         speed: f64,

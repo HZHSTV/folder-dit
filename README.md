@@ -102,6 +102,14 @@ The host centrally generates, caches, and decodes proxies; guest browsers receiv
 
 Sharing is off at startup and uses a separate invitation token over HTTP on the selected private interface. Use it only on a trusted local network: the connection is not encrypted and anyone with the link has guest editing access. **关闭共享并撤销邀请** (Stop sharing and revoke invitation) disables the current invitation; enabling sharing again creates a new one. Changing projects or shutting down the host also revokes it. The owner API remains on loopback, and this feature does not publish a site or expose a cloud backend.
 
+### Clip and Source Tape timelines
+
+The two icons in the preview heading switch between **单素材模式** (Clip mode) and **源磁带模式** (Source Tape mode). Clip mode is the default. The host saves the mode per project and shares it with collaborators; switching modes preserves the selected source and its playback position.
+
+Source Tape places the currently filtered videos in the media view’s tree or list order on one continuous timeline. Segment boundaries and names identify each source. Drag the playhead or use the previous/next segment buttons to move between sources. Only videos with a known, supported positive duration appear; the excluded count includes images and sources whose durations are still loading or unavailable. Filtering, changing view order, or newly available metadata can change the tape. A seek based on an outdated tape is rejected instead of targeting a different source.
+
+Playback advances to the next tape segment when the current video finishes and stops at the final segment. Seeking across segments preserves playing or paused state. Paused Left/Right frame steps can cross segment boundaries. The blue buffer indicator and I/O marks describe only the current source, offset to its position in the tape. Range export remains limited to that source; Source Tape does not join files or export a multi-source edit. Preparing an uncached next source may introduce a pause between clips.
+
 ### Playback speed
 
 The centered playback row has separate **Slower playback** and **Faster playback** icon buttons. They step through **0.25×, 0.5×, 0.75×, 1×, 1.25×, 1.5×, 2×, or 4×**. Click the displayed speed below the row to reset to 1×. The host saves this choice per project; missing settings default to 1×. Changing speed preserves the source position, pause state, and I/O marks, and adjusts host audio tempo with playback. Seeking, displayed timestamps, frame stepping, and exported ranges continue to use source time. Speed changes do not alter originals, exported playback speed, or the proxy cache's encoding parameters. Finish or cancel an export before changing speed.
@@ -124,7 +132,7 @@ Proxy generation and playback are local; the app does not upload proxies to a cl
 
 Select a video with a known duration, seek to its start point, and press **I** or **标记入点 (I)** (Mark in). Seek to its end point and press **O** or **标记出点 (O)** (Mark out). The timeline fills the available preview-panel width and resizes with it; compact current-time and duration readouts appear on a separate row. Compact white opposing brackets mark In and Out around a neutral range band, with a distinct red playhead showing the current position. Both points must be marked within the video duration. Reversed points swap automatically, whether you mark Out before an existing In or In after an existing Out; equal points remain invalid for export. Use **清除入点** (Clear in) or **清除出点** (Clear out) to remove one marker, or **清除范围** (Clear range) to remove both. Marking and clearing only change the range selection; they do not alter the media file.
 
-While paused, use **Left/Right** to refine the playhead by one 24 fps preview frame (`1/24` second) before marking a boundary. This advances preview time rather than indexing native source frames. Holding an arrow repeats the step, including with timeline focus; steps clamp at the video start and end. Arrows do not seek during playback, text editing, or open dialogs.
+While paused, use **Left/Right** to refine the playhead by one 24 fps preview frame (`1/24` second) before marking a boundary. This advances preview time rather than indexing native source frames. Holding an arrow repeats the step, including with timeline focus; Clip mode clamps steps at the video start and end; Source Tape steps can cross into the previous or next eligible video. Arrows do not seek during playback, text editing, or open dialogs.
 
 Click **导出选中范围…** (Export selected range) or **分割视频** (Split video) and choose a new MP4 destination in the Save As dialog. FFmpeg exports the range from the original source using H.264 with AAC audio when present. Software encoding uses CRF 18; hardware export uses encoder-specific quality targets (NVENC CQ 18, QSV global quality 18, AMF QP 18, VideoToolbox quality 70). Hardware quality and file size are not identical to CRF 18. The original video stays unchanged, and existing destination files are never overwritten. Export runs in the background and can be canceled from the status bar.
 
@@ -224,6 +232,7 @@ Playback, media view, and proxy settings use `.dit-folder/config.json`. For exam
   "version": 1,
   "autoplay": true,
   "playback_speed": 1.0,
+  "playback_mode": "clip",
   "file_view": "tree",
   "copy_verify_hash": true,
   "video": { "decode": "software", "encode": "hardware" },
@@ -235,7 +244,7 @@ Playback, media view, and proxy settings use `.dit-folder/config.json`. For exam
 }
 ```
 
-`autoplay` defaults to enabled. Optional `playback_speed` defaults to `1.0` and accepts only the presets listed above; invalid values are reported instead of silently replaced. `video.decode` and `video.encode` accept `"software"` or `"hardware"`; defaults are described above. The optional `file_view` accepts `"tree"` or `"list"` and defaults to `"tree"` when omitted. Relative proxy paths are resolved from the project root, not from `.dit-folder`; an absolute path can place proxies elsewhere. The location chooser uses `<project>/.dit-folder/proxies` for the in-project option or `<chosen-folder>/.folder-dit-proxies` for a custom folder. Changing autoplay, playback speed, media view, idle preparation, video processing modes, or proxy location saves it to this JSON file. The location prompt appears only when the project has no saved proxy location.
+`autoplay` defaults to enabled. Optional `playback_speed` defaults to `1.0` and accepts only the presets listed above; invalid values are reported instead of silently replaced. Optional `playback_mode` accepts `"clip"` (default) or `"source_tape"`. `video.decode` and `video.encode` accept `"software"` or `"hardware"`; defaults are described above. The optional `file_view` accepts `"tree"` or `"list"` and defaults to `"tree"` when omitted. Relative proxy paths are resolved from the project root, not from `.dit-folder`; an absolute path can place proxies elsewhere. The location chooser uses `<project>/.dit-folder/proxies` for the in-project option or `<chosen-folder>/.folder-dit-proxies` for a custom folder. Changing autoplay, playback speed, timeline mode, media view, idle preparation, video processing modes, or proxy location saves it to this JSON file. The location prompt appears only when the project has no saved proxy location.
 
 The scanner skips `.dit-folder`, legacy `dit-config.json`, `.folder-dit-proxies` directories, temporary `.folder-dit-export-*.tmp.mp4` and `.folder-encoder-*` files, and the configured cache location, so generated metadata, proxy chunks, and temporary media files do not appear as source media. Proxy data is disposable; the database, config, and backups are not. A config is created when project settings are saved or migrated, rather than during compilation.
 

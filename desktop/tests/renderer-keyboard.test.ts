@@ -65,6 +65,13 @@ test("paused arrows repeat exact backend steps; playing arrows cannot trigger na
   );
 });
 
+test("Source Tape can start from a non-video selection without sending invalid frame steps", () => {
+  const tape = { ...context, video: false, tapePlayable: true, timeline: true };
+  assert.deepEqual(keyboardAction(key(" "), tape), { command: { type: "toggle_playback" } });
+  assert.equal(keyboardAction(key("ArrowRight"), tape), null);
+  assert.equal(keyboardAction(key("ArrowLeft"), tape), null);
+});
+
 test("text fields, dialogs, IME composition, and already-handled events retain their input", () => {
   for (const value of [" ", "ArrowLeft", "r", "d", "i", "a", "Enter"]) {
     assert.equal(

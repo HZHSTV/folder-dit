@@ -177,6 +177,15 @@ impl Session {
                 self.controller.model.date_from_query = date_from;
                 self.controller.model.date_to_query = date_to;
             }
+            Command::PlaybackMode { mode } => {
+                self.require_settings()?;
+                self.controller.set_playback_mode(mode)?;
+            }
+            Command::SourceTapeSeek { seconds, revision } => {
+                self.require_project()?;
+                self.controller
+                    .seek_source_tape(seconds, &revision, repaint)?;
+            }
             Command::PlaybackSpeed { speed } => {
                 self.require_settings()?;
                 self.controller.set_playback_speed(speed)?;
@@ -216,9 +225,23 @@ impl Session {
                 self.controller.model.preview_available_width = width;
             }
             Command::TogglePlayback => {
-                self.selected_path()?;
-                if !self.controller.selected_media_is_video() {
-                    return Err("请选择视频".into());
+                if self.controller.model.preferences.playback_mode
+                    == folder::preferences::PlaybackMode::SourceTape
+                {
+                    self.require_project()?;
+                    if self.controller.model.scanning {
+                        return Err("正在扫描，请稍候".into());
+                    }
+                    if !self.controller.model.is_playing
+                        && self.controller.model.source_tape().segments.is_empty()
+                    {
+                        return Err("源磁带中没有可播放的视频".into());
+                    }
+                } else {
+                    self.selected_path()?;
+                    if !self.controller.selected_media_is_video() {
+                        return Err("请选择视频".into());
+                    }
                 }
                 self.controller.toggle_selected_playback(repaint);
             }

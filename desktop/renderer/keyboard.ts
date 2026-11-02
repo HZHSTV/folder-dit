@@ -17,6 +17,7 @@ export interface KeyboardContext {
   timeline: boolean;
   button: boolean;
   video: boolean;
+  tapePlayable?: boolean;
   playing: boolean;
   shortcuts: ReadonlySet<string>;
 }
@@ -60,7 +61,7 @@ export function keyboardAction(
     return null;
   const unmodified =
     !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
-  if (context.video && unmodified && event.code === "Space") {
+  if ((context.video || context.tapePlayable) && unmodified && event.code === "Space") {
     return { command: event.repeat ? null : { type: "toggle_playback" } };
   }
   if (

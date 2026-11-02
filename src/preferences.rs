@@ -14,6 +14,7 @@ pub struct ProjectConfig {
     pub version: u32,
     pub autoplay: bool,
     pub playback_speed: PlaybackSpeed,
+    pub playback_mode: PlaybackMode,
     pub file_view: FileView,
     pub copy_verify_hash: bool,
     pub video: VideoPreferences,
@@ -26,12 +27,21 @@ impl Default for ProjectConfig {
             version: 1,
             autoplay: true,
             playback_speed: PlaybackSpeed::default(),
+            playback_mode: PlaybackMode::default(),
             file_view: FileView::default(),
             copy_verify_hash: true,
             video: VideoPreferences::default(),
             proxy: ProxyPreferences::default(),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackMode {
+    #[default]
+    Clip,
+    SourceTape,
 }
 
 /// Validated review speeds, represented as percentages internally so project
@@ -435,6 +445,7 @@ mod tests {
         let fixture = Fixture::new();
         let config = ProjectConfig::load(&fixture.0).unwrap();
         assert!(config.autoplay);
+        assert_eq!(config.playback_mode, PlaybackMode::Clip);
         assert_eq!(config.playback_speed.multiplier(), 1.0);
         assert!(config.copy_verify_hash);
         assert!(config.proxy.idle_render);
@@ -732,5 +743,27 @@ mod tests {
             assert!(ProjectConfig::load(&fixture.0).is_err());
             assert_eq!(fs::read_to_string(fixture.path()).unwrap(), contents);
         }
+    }
+
+    #[test]
+    fn source_tape_mode_defaults_roundtrips_and_rejects_invalid_existing_config() {
+        let fixture = Fixture::new();
+        assert_eq!(
+            ProjectConfig::load(&fixture.0).unwrap().playback_mode,
+            PlaybackMode::Clip
+        );
+        let config = ProjectConfig {
+            playback_mode: PlaybackMode::SourceTape,
+            ..ProjectConfig::default()
+        };
+        config.save(&fixture.0).unwrap();
+        assert_eq!(
+            ProjectConfig::load(&fixture.0).unwrap().playback_mode,
+            PlaybackMode::SourceTape
+        );
+        let invalid = r#"{"playback_mode":"unsupported"}"#;
+        fs::write(fixture.path(), invalid).unwrap();
+        assert!(ProjectConfig::load(&fixture.0).is_err());
+        assert_eq!(fs::read_to_string(fixture.path()).unwrap(), invalid);
     }
 }

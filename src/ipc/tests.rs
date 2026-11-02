@@ -1062,3 +1062,77 @@ fn ipc_playback_speed_validates_persists_and_reports_project_preference() {
         .is_err()
     );
 }
+
+#[test]
+fn ipc_source_tape_seek_requires_current_revision_and_exposes_aggregate_state() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let initial = session.snapshot();
+    assert_eq!(initial["preferences"]["playbackMode"], "clip");
+    assert_eq!(initial["sourceTape"]["duration"], 10.0);
+    assert_eq!(initial["sourceTape"]["segments"][0]["index"], 0);
+    let revision = initial["sourceTape"]["revision"].as_str().unwrap();
+    assert!(
+        execute(
+            &mut session,
+            json!({"type":"source_tape_seek", "seconds": 2.0, "revision":revision})
+        )
+        .is_err()
+    );
+    execute(
+        &mut session,
+        json!({"type":"playback_mode", "mode":"source_tape"}),
+    )
+    .unwrap();
+    execute(
+        &mut session,
+        json!({"type":"source_tape_seek", "seconds": 2.5, "revision":revision}),
+    )
+    .unwrap();
+    assert_eq!(session.snapshot()["sourceTape"]["seconds"], 2.5);
+    assert!(!session.controller.model.is_playing);
+    session.controller.model.items[0]
+        .metadata
+        .as_mut()
+        .unwrap()
+        .duration_seconds = Some(8.0);
+    assert!(
+        execute(
+            &mut session,
+            json!({"type":"source_tape_seek", "seconds":1.0, "revision":revision})
+        )
+        .unwrap_err()
+        .contains("源磁带已更新")
+    );
+    assert_eq!(session.controller.model.preview_seconds, 2.5);
+    assert!(
+        parse_request(br#"{"id":1,"command":{"type":"source_tape_seek","seconds":2.0}}"#).is_err()
+    );
+    assert!(
+        parse_request(br#"{"id":1,"command":{"type":"playback_mode","mode":"unknown"}}"#).is_err()
+    );
+}
+
+#[test]
+fn ipc_source_tape_can_start_without_selection_and_pause_after_filters_remove_every_video() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    execute(
+        &mut session,
+        json!({"type":"playback_mode", "mode":"source_tape"}),
+    )
+    .unwrap();
+    session.controller.model.selected = None;
+    session.controller.model.preview_path = None;
+    execute(&mut session, json!({"type":"toggle_playback"})).unwrap();
+    assert_eq!(session.controller.model.selected, Some(0));
+    assert!(session.controller.model.autoplay_pending);
+    session.controller.model.autoplay_pending = false;
+    session.controller.model.is_playing = true;
+    session.controller.model.query = "exclude-all-videos".into();
+    assert_eq!(session.snapshot()["sourceTape"]["duration"], 0.0);
+    assert!(session.snapshot()["sourceTape"]["seconds"].is_null());
+    execute(&mut session, json!({"type":"toggle_playback"})).unwrap();
+    assert!(!session.controller.model.is_playing);
+    assert!(execute(&mut session, json!({"type":"toggle_playback"})).is_err());
+}

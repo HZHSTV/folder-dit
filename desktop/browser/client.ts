@@ -11,6 +11,11 @@ interface CommandResponse {
   state?: AppState;
   session?: BrowserSession;
 }
+interface PendingTapeSeek {
+  projectGeneration: number;
+  revision: string;
+  result: Promise<CommandResponse>;
+}
 interface ClientOptions {
   token: string;
   fetch: typeof fetch;
@@ -103,6 +108,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
 
   async function action(name: string, useProject = false): Promise<void> {
     if (session?.role === 'guest') throw new Error('此操作只能由主机执行');
+    pendingTapeSeek = null;
     const projectGeneration = state?.projectGeneration ?? 0;
     const expectedSelection = state?.selected ?? null;
     const commandRevision = session?.commandRevision ?? 0;
@@ -113,22 +119,57 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
 
   // Serialize commands so quick selection/mark/seek actions preserve user order.
   let queue: Promise<void> = Promise.resolve();
+  let pendingTapeSeek: PendingTapeSeek | null = null;
   const api: DesktopAPI & { dispose(): void } = {
     command(command: Command) {
+      if (command.type === 'playback_mode') {
+        if (session?.role === 'guest') return Promise.reject(new Error('此操作只能由主机执行'));
+        if (command.mode !== 'clip' && command.mode !== 'source_tape') return Promise.reject(new Error('播放模式无效'));
+      }
+      if (command.type === 'source_tape_seek' && (
+        !Number.isFinite(command.seconds) || command.seconds < 0 || typeof command.revision !== 'string' || !/^[0-9a-f]{64}$/.test(command.revision)
+      )) return Promise.reject(new Error('素材串定位参数无效，请等待界面刷新后重试'));
       // Guest dialogs and viewport size are browser-local. They must not pause
       // the host, clear its modal guard, or trigger a different proxy resolution.
       if (session?.role === 'guest' && (command.type === 'dialog' || command.type === 'preview_width')) return Promise.resolve();
       const projectGeneration = state?.projectGeneration ?? 0;
       const expectedSelection = state?.selected ?? null;
       const commandRevision = session?.commandRevision ?? 0;
+      // Home/End followed immediately by Space may be queued before the seek's
+      // new selection arrives. Only that playback toggle may use the exact
+      // successful predecessor response. Metadata edits retain their original
+      // scope, and newer polls must never supply this dependent command's scope.
+      const predecessor = command.type === 'toggle_playback'
+        && pendingTapeSeek?.projectGeneration === projectGeneration
+        && pendingTapeSeek.revision === state?.sourceTape?.revision
+        ? pendingTapeSeek : null;
+      pendingTapeSeek = null;
       const run = async (): Promise<CommandResponse> => {
-        const result = await request<CommandResponse>('/api/command', { command, projectGeneration, expectedSelection, commandRevision });
+        let selection = expectedSelection;
+        let revision = commandRevision;
+        if (predecessor) {
+          const previous = await predecessor.result;
+          if (!previous.state || !previous.session
+            || previous.state.projectGeneration !== projectGeneration
+            || previous.state.sourceTape?.revision !== predecessor.revision) {
+            throw new Error('源磁带已更新，请等待界面刷新后重试');
+          }
+          selection = previous.state.selected;
+          revision = previous.session.commandRevision;
+        }
+        const result = await request<CommandResponse>('/api/command', { command, projectGeneration, expectedSelection: selection, commandRevision: revision });
         const current = !result.session || !session || result.session.commandRevision >= session.commandRevision;
         if (current) acceptSession(result.session);
         if (result.state && current) acceptState(result.state);
         return result;
       };
       const response = queue.then(run);
+      if (command.type === 'source_tape_seek') {
+        const pending = { projectGeneration, revision: command.revision, result: response };
+        pendingTapeSeek = pending;
+        const clear = () => { if (pendingTapeSeek === pending) pendingTapeSeek = null; };
+        void response.then(clear, clear);
+      }
       const result = response.then(() => {});
       queue = result.catch(() => {});
       return result;
@@ -139,6 +180,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
       return session ?? next;
     },
     async setSharing(enabled, address) {
+      pendingTapeSeek = null;
       if (session?.role === 'guest') throw new Error('共享只能由主机控制');
       await queue;
       const next = await request<BrowserSession>('/api/sharing', { enabled, address });

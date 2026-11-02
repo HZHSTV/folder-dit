@@ -4,7 +4,21 @@
 export type TagTree = 'category' | 'shot';
 export type AppearanceMode = 'auto' | 'light' | 'dark';
 export type Language = 'auto' | 'zh-CN' | 'en';
+export type PlaybackMode = 'clip' | 'source_tape';
 export type AccelerationMode = 'software' | 'hardware';
+export interface SourceTapeSegment {
+  index: number;
+  start: number;
+  duration: number;
+}
+export interface SourceTapeState {
+  segments: SourceTapeSegment[];
+  duration: number;
+  seconds: number | null;
+  excludedCount: number;
+  /** Identifies this exact ordered set of sources and durations. */
+  revision: string;
+}
 export interface TagRule {
   id: number;
   tree: TagTree;
@@ -60,7 +74,7 @@ export interface AppState {
   configError: string | null;
   proxyLocationNeeded: boolean;
   proxyStatus: string | null;
-  preferences: { autoplay: boolean; playbackSpeed: number; fileView: 'tree' | 'list'; copyVerifyHash: boolean; idleRender: boolean; hardwareDecode: boolean; hardwareDecodeAvailable: boolean; video: { decode: AccelerationMode; encode: AccelerationMode } };
+  preferences: { autoplay: boolean; playbackSpeed: number; playbackMode: PlaybackMode; fileView: 'tree' | 'list'; copyVerifyHash: boolean; idleRender: boolean; hardwareDecode: boolean; hardwareDecodeAvailable: boolean; video: { decode: AccelerationMode; encode: AccelerationMode } };
   filters: { query: string; tagQuery: string; dateFrom: string; dateTo: string };
   preview: {
     seconds: number;
@@ -72,6 +86,7 @@ export interface AppState {
     canExport: boolean;
     bufferedRanges: [number, number][];
   };
+  sourceTape: SourceTapeState;
   rules: TagRule[];
 }
 export type Command =
@@ -87,6 +102,8 @@ export type Command =
   | { type: 'select'; index: number }
   | { type: 'navigate'; forward: boolean }
   | { type: 'filters'; query: string; tagQuery: string; dateFrom: string; dateTo: string }
+  | { type: 'playback_mode'; mode: PlaybackMode }
+  | { type: 'source_tape_seek'; seconds: number; revision: string }
   | { type: 'playback_speed'; speed: number }
   | { type: 'autoplay'; enabled: boolean }
   | { type: 'file_view'; value: 'tree' | 'list' }

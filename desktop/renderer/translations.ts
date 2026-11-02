@@ -1,5 +1,17 @@
 /** Source-language keys keep existing Simplified Chinese copy authoritative. */
 export const componentEnglish: Record<string, string> = {
+  "1 个视频": "1 video",
+  "时间线模式": "Timeline mode",
+  "入点、出点与导出仅作用于当前素材": "In/Out marks and export apply only to the current source",
+  "单素材模式": "Single Clip mode",
+  "源磁带模式": "Source Tape mode",
+  "源磁带": "Source Tape",
+  "{count} 个视频": "{count} videos",
+  "上一片段": "Previous clip",
+  "下一片段": "Next clip",
+  "源磁带时间线": "Source Tape timeline",
+  "选择磁带中的视频": "Choose a video from the tape",
+  "{count} 个非视频或时长不可用的素材未加入磁带": "{count} non-video items or videos with unavailable duration are excluded",
   "播放控件": "Playback controls",
   "减慢播放速度": "Slower playback",
   "加快播放速度": "Faster playback",

@@ -21,6 +21,8 @@ pub(crate) struct PlaybackState {
 #[derive(Default)]
 pub(crate) struct PlaybackControl {
     pub(crate) stop: AtomicBool,
+    /// Published only after normal decoder EOF, never on errors or cancellation.
+    pub(crate) completed: AtomicBool,
     pub(crate) paused: Mutex<bool>,
     pub(crate) wake: Condvar,
     decode_clock: Mutex<DecodeClock>,
@@ -361,7 +363,7 @@ pub(crate) fn run_proxy_decoder(
         cache,
     } = input;
     let mut prefetch: Option<thread::JoinHandle<Result<Option<ProxyChunk>, String>>> = None;
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> Result<bool, String> {
         let (mut index, mut skip) = seek_frame(offset_seconds)?;
         let frame_interval =
             Duration::from_secs_f64(1.0 / (PROXY_FPS * playback_speed.multiplier()));
@@ -369,7 +371,7 @@ pub(crate) fn run_proxy_decoder(
         let mut deadline = Instant::now();
         loop {
             if !control.wait_until_playing() {
-                return Ok(());
+                return Ok(false);
             }
             let chunk = if let Some(worker) = prefetch.take() {
                 if !worker.is_finished() {
@@ -380,10 +382,10 @@ pub(crate) fn run_proxy_decoder(
                 cache.ensure_chunk(&path, index, proxy_size, &control.stop, &control.encoder)?
             };
             let Some(chunk) = chunk else {
-                return Ok(());
+                return Ok(true);
             };
             if !control.wait_until_playing() {
-                return Ok(());
+                return Ok(false);
             }
             // The next chunk is the only speculative work, even for very long clips.
             let full_chunk = chunk.frame_count == CHUNK_FRAMES;
@@ -412,7 +414,7 @@ pub(crate) fn run_proxy_decoder(
             )?;
             for frame_index in 0..chunk.frame_count {
                 if control.stop.load(Ordering::Relaxed) {
-                    return Ok(());
+                    return Ok(false);
                 }
                 let mut rgba = vec![0; proxy_size.width * proxy_size.height * 4];
                 decoder.read_frame(&mut rgba)?;
@@ -425,7 +427,7 @@ pub(crate) fn run_proxy_decoder(
                     deadline = Instant::now();
                 }
                 if !control.wait_for_frame_with_poll(&mut deadline, || decoder.poll())? {
-                    return Ok(());
+                    return Ok(false);
                 }
                 let seconds = chunk.start_seconds + frame_index as f64 / PROXY_FPS;
                 match sender.try_send(PlaybackEvent::Frame(PlaybackFrame {
@@ -443,20 +445,23 @@ pub(crate) fn run_proxy_decoder(
                         repaint();
                     }
                     Err(mpsc::TrySendError::Full(_)) => {}
-                    Err(mpsc::TrySendError::Disconnected(_)) => return Ok(()),
+                    Err(mpsc::TrySendError::Disconnected(_)) => return Ok(false),
                 }
                 deadline += frame_interval;
             }
             decoder.finish()?;
             drop(decoder);
             if !full_chunk {
-                return Ok(());
+                return Ok(true);
             }
             index += 1;
             skip = 0;
         }
     })();
     let cancelled = control.stop.load(Ordering::Relaxed);
+    if matches!(result, Ok(true)) && !cancelled {
+        control.completed.store(true, Ordering::Release);
+    }
     control.stop();
     let _ = finish_process(&control.process, true);
     if let Some(worker) = prefetch {

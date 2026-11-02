@@ -1,4 +1,5 @@
 //! Application data, independent of egui, native dialogs, and worker lifetimes.
+mod source_tape;
 use crate::services::media::DecodedImage;
 use folder::appearance::{AppearanceMode, Language};
 use folder::preferences::ProjectConfig;

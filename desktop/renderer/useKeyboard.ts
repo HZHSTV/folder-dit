@@ -29,6 +29,7 @@ export function useKeyboard(
           Boolean(target?.closest('button, [role="button"]')) &&
           !Boolean(target?.closest(".media-row")),
         video,
+        tapePlayable: state.preferences.playbackMode === "source_tape" && state.sourceTape.segments.length > 0,
         playing: state.preview.playing,
         shortcuts: new Set(
           state.rules.flatMap((rule) => (rule.shortcut ? [rule.shortcut] : [])),

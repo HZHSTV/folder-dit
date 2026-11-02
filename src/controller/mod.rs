@@ -7,6 +7,7 @@ mod organization;
 mod preview;
 mod project;
 mod proxy;
+mod source_tape;
 mod tagging;
 mod thumbnails;
 
@@ -18,7 +19,6 @@ use folder::idle_proxy::{IdleProxyStatus, IdleProxyWorker};
 use folder::media_identity::{
     ScannedMediaIdentity, reconcile_media_identities, scan_media_identities,
 };
-use folder::media_tree::MediaTree;
 use folder::preferences::{FileView, ProjectConfig};
 use folder::proxy::{ProxyCache, ProxySize};
 use folder::tagging::{TagStore, TagTree};

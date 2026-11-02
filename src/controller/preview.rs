@@ -107,6 +107,10 @@ impl Controller {
         if self.model.is_playing {
             return;
         }
+        if self.model.preferences.playback_mode == folder::preferences::PlaybackMode::SourceTape {
+            self.step_source_tape(forward, context);
+            return;
+        }
         let Some(duration) = self.selected_video_duration() else {
             return;
         };
@@ -125,24 +129,9 @@ impl Controller {
         self.model.playback_image = None;
         context.request_repaint();
     }
-    pub(crate) fn update_preview(&mut self, context: &Repaint) {
-        if self.organization_running() {
-            return;
-        }
-        let Some(item) = self
-            .model
-            .selected
-            .and_then(|index| self.model.items.get(index))
-            .cloned()
-        else {
-            self.stop_playback();
-            self.model.preview_path = None;
-            self.model.preview_image = None;
-            self.model.preview_proxy_size = None;
-            return;
-        };
-        let path = item.absolute_path.clone();
-        if self.model.preview_path.as_ref() != Some(&path) {
+    pub(crate) fn prepare_preview_source(&mut self, item: &folder::MediaItem) {
+        let path = &item.absolute_path;
+        if self.model.preview_path.as_ref() != Some(path) {
             self.stop_playback();
             self.model.preview_path = Some(path.clone());
             self.model.manual_date_input = self
@@ -167,6 +156,25 @@ impl Controller {
             self.model.autoplay_pending =
                 item.media_type == folder::MediaType::Video && self.model.preferences.autoplay;
         }
+    }
+    pub(crate) fn update_preview(&mut self, context: &Repaint) {
+        if self.organization_running() {
+            return;
+        }
+        let Some(item) = self
+            .model
+            .selected
+            .and_then(|index| self.model.items.get(index))
+            .cloned()
+        else {
+            self.stop_playback();
+            self.model.preview_path = None;
+            self.model.preview_image = None;
+            self.model.preview_proxy_size = None;
+            return;
+        };
+        let path = item.absolute_path.clone();
+        self.prepare_preview_source(&item);
         if item.media_type == folder::MediaType::Video
             && (self.proxy_cache.is_none()
                 || self.model.show_proxy_location
@@ -348,17 +356,20 @@ impl Controller {
         }
         self.model.is_playing = false;
     }
-    pub(crate) fn poll_playback(&mut self, _context: &Repaint) {
+    pub(crate) fn poll_playback(&mut self, context: &Repaint) {
         let Some(playback) = &self.playback else {
             return;
         };
+        let was_playing = self.model.is_playing;
         let mut latest = None;
+        let mut failed = false;
         let mut disconnected = false;
         loop {
             match playback.receiver.try_recv() {
                 Ok(PlaybackEvent::Frame(frame)) if self.model.is_playing => latest = Some(frame),
                 Ok(PlaybackEvent::Frame(_)) => {}
                 Ok(PlaybackEvent::Error(error)) => {
+                    failed = true;
                     self.model.preview_error = Some(error);
                     self.model.preview_image = None;
                     self.model.playback_image = None;
@@ -381,10 +392,14 @@ impl Controller {
             self.model.preview_seconds = frame.seconds;
         }
         if disconnected {
+            let completed = playback.control.completed.load(Ordering::Acquire);
             self.playback = None;
             self.model.is_playing = false;
             self.model.loaded_preview_seconds =
                 Some((self.model.preview_seconds * 1000.0) as u64 as f64 / 1000.0);
+            if completed && was_playing && !failed {
+                self.advance_source_tape(context);
+            }
         }
     }
 }
