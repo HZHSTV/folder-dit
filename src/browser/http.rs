@@ -325,19 +325,8 @@ fn handle(
                     if bridge.dialog_open.load(Ordering::Acquire) {
                         return Err("请先完成本地文件选择".into());
                     }
-                    if bridge
-                        .state()
-                        .is_none_or(|state| state["projectRoot"].is_null())
-                    {
-                        return Err("请先打开要共享的项目".into());
-                    }
                     let address = value["address"].as_str().ok_or("请选择本机局域网地址")?;
-                    let sharing = super::sharing::Sharing::start(
-                        address,
-                        Arc::clone(bridge),
-                        actions.clone(),
-                    )?;
-                    *bridge.sharing.lock().unwrap() = Some(sharing);
+                    bridge.start_sharing(address, actions.clone())?;
                 } else {
                     bridge.sharing.lock().unwrap().take();
                 }
