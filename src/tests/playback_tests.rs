@@ -172,6 +172,19 @@ impl Fixture {
     }
 
     fn playback(&self, seconds: f64) -> PlaybackRun {
+        self.playback_at_speed(seconds, PlaybackSpeed::default())
+    }
+
+    fn playback_at_speed(&self, seconds: f64, playback_speed: PlaybackSpeed) -> PlaybackRun {
+        self.playback_observed(seconds, playback_speed, || {})
+    }
+
+    fn playback_observed(
+        &self,
+        seconds: f64,
+        playback_speed: PlaybackSpeed,
+        published: impl Fn() + Send + 'static,
+    ) -> PlaybackRun {
         let control = Arc::new(PlaybackControl::default());
         let (sender, receiver) = mpsc::sync_channel(64);
         let worker_control = Arc::clone(&control);
@@ -183,12 +196,13 @@ impl Fixture {
                     path: source,
                     offset_seconds: seconds,
                     has_audio: false,
+                    playback_speed,
                     proxy_size: TEST_SIZE,
                     cache,
                 },
                 worker_control,
                 sender,
-                || {},
+                published,
             )
         });
         PlaybackRun {
@@ -352,9 +366,18 @@ fn hardware_decode_playback_preserves_seek_and_cleans_up() {
 
 #[test]
 fn foreground_selection_prepares_current_chunk_immediately_and_resizing_refreshes_it() {
-    let Some(fixture) = Fixture::new() else {
+    let Some(mut fixture) = Fixture::new() else {
         return;
     };
+    // Test foreground scheduling, resolution changes, and cache reuse without
+    // including the separate hardware admission and fallback timeout budgets.
+    fixture.cache = Arc::new(ProxyCache::with_video_preferences(
+        fixture.directory.join("cache"),
+        folder::preferences::VideoPreferences {
+            decode: AccelerationMode::Software,
+            encode: AccelerationMode::Software,
+        },
+    ));
     let context = egui::Context::default();
     let mut app = fixture.paused_app();
     // A previous selection's seek debounce must not delay this selection.
@@ -711,7 +734,10 @@ fn pause_resume_keeps_decoder_and_paces_frames() {
     let Some(fixture) = Fixture::new() else {
         return;
     };
-    let mut playback = fixture.playback(0.5);
+    let (published, timestamps) = mpsc::channel();
+    let mut playback = fixture.playback_observed(0.5, PlaybackSpeed::default(), move || {
+        let _ = published.send(Instant::now());
+    });
     let first = playback.frame();
     let process_id = playback
         .control
@@ -742,16 +768,23 @@ fn pause_resume_keeps_decoder_and_paces_frames() {
             Err(mpsc::RecvTimeoutError::Timeout)
         ));
     }
+    // Observe delivery on the producer: a busy test consumer may receive several
+    // correctly paced frames from its queue at once after being descheduled.
+    while timestamps.try_recv().is_ok() {}
     playback.control.resume();
     let resumed = playback.frame();
     assert!(resumed.seconds > first.seconds);
-    let start = Instant::now();
+    let start = timestamps.recv_timeout(Duration::from_secs(5)).unwrap();
+    // Deliberately delay the consumer to cover the hosted-runner scheduling case.
+    thread::sleep(Duration::from_millis(200));
+    let mut last_published = start;
     for offset in 1..=3 {
         let next = playback.frame();
+        last_published = timestamps.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!((next.seconds - resumed.seconds - offset as f64 / 24.0).abs() < 1e-8);
     }
     assert!(
-        start.elapsed() >= Duration::from_millis(80),
+        last_published.duration_since(start) >= Duration::from_millis(80),
         "frames burst after resume instead of following the playback clock"
     );
     let resumed_process = playback
@@ -796,11 +829,21 @@ fn still_preview_reuses_chunk_and_cleans_decoder() {
     let Some(fixture) = Fixture::new() else {
         return;
     };
+    // This checks cache reuse, not equality between native and software decoders.
+    // Hardware contention can select a different decoder for the second read,
+    // and their RGBA conversion need not be bit-identical for the same frame.
+    let cache = ProxyCache::with_video_preferences(
+        fixture.directory.join("cache"),
+        folder::preferences::VideoPreferences {
+            decode: AccelerationMode::Software,
+            ..fixture.cache.video_preferences()
+        },
+    );
     let control = PlaybackControl::default();
-    let first =
-        extract_video_frame(&fixture.source, 5.14, &control, &fixture.cache, TEST_SIZE).unwrap();
-    let second =
-        extract_video_frame(&fixture.source, 5.14, &control, &fixture.cache, TEST_SIZE).unwrap();
+    let first = extract_video_frame(&fixture.source, 5.14, &control, &cache, TEST_SIZE).unwrap();
+    assert_eq!(cache.revision(), 1, "the first read publishes one chunk");
+    let second = extract_video_frame(&fixture.source, 5.14, &control, &cache, TEST_SIZE).unwrap();
+    assert_eq!(cache.revision(), 1, "the second read reuses that chunk");
     assert_eq!(first.0.size, [160, 90]);
     assert_eq!(first.0.rgba, second.0.rgba);
     assert!((first.1.unwrap() - 124.0 / PROXY_FPS).abs() < 1e-8);
@@ -840,6 +883,7 @@ fn eof_still_uses_actual_proxy_timestamp_for_marking_and_backward_step() {
         modified: None,
         metadata: Some(folder::MediaMetadata {
             duration_seconds: Some(8.96),
+            frame_rate: None,
             width: Some(160),
             height: Some(90),
             video_codec: Some("mpeg4".into()),
@@ -959,4 +1003,51 @@ fn proxy_size_tracks_preview_width_thresholds() {
             height: 720
         }
     );
+}
+
+#[test]
+fn playback_speed_changes_wall_clock_pacing_without_changing_source_timestamps() {
+    let Some(fixture) = Fixture::with_source_filter("testsrc2=duration=1:size=160x90:rate=24")
+    else {
+        return;
+    };
+    fixture
+        .cache
+        .ensure_chunk(
+            &fixture.source,
+            0,
+            TEST_SIZE,
+            &std::sync::atomic::AtomicBool::new(false),
+            &std::sync::Mutex::new(None),
+        )
+        .unwrap()
+        .unwrap();
+    for rate in [0.5, 2.0] {
+        let (published, timestamps) = mpsc::channel();
+        let mut run =
+            fixture.playback_observed(0.0, PlaybackSpeed::try_from(rate).unwrap(), move || {
+                let _ = published.send(Instant::now());
+            });
+        let first = run.frame();
+        assert_eq!(first.seconds, 0.0);
+        let started = timestamps.recv_timeout(Duration::from_secs(5)).unwrap();
+        if rate == 2.0 {
+            // The bounded queue can hold the whole clip. A delayed consumer
+            // must not turn correctly paced playback into a speed-test failure.
+            thread::sleep(Duration::from_millis(2100));
+        }
+        let mut last = first;
+        let mut last_published = started;
+        for _ in 1..24 {
+            last = run.frame();
+            last_published = timestamps.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        assert!((last.seconds - 23.0 / 24.0).abs() < 1e-6);
+        // Decoder/OS delays can extend delivery, but never justify early frames.
+        // The exact speed-scaled schedule (including fast rates) is checked
+        // separately without imposing a host-performance ceiling.
+        let expected = 23.0 / (24.0 * rate);
+        assert!(last_published.duration_since(started).as_secs_f64() >= expected * 0.85);
+        run.stop_and_check();
+    }
 }

@@ -1,3 +1,4 @@
+import { useI18n, translateBackend } from "../i18n";
 import { useState } from "react";
 import { Alert, Button, Input, InputNumber, Modal, Select } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
@@ -38,6 +39,7 @@ export function RulesDialog({
   send: Send;
   close: () => void;
 }) {
+  const { t, locale } = useI18n();
   const [draft, setDraft] = useState<TagRule>(blank());
   const reserved = ["R", "D", "I", "O"].includes(draft.shortcut?.trim() || "");
   const shortcutValid =
@@ -55,9 +57,7 @@ export function RulesDialog({
             size="small"
             icon={<PlusOutlined />}
             onClick={() => setDraft(blank(tree))}
-          >
-            根标签
-          </Button>
+          >{t("根标签")}</Button>
         </div>
         {sortedRules(state.rules, tree).map((rule) => (
           <div
@@ -83,7 +83,7 @@ export function RulesDialog({
             <Button
               size="small"
               type="text"
-              aria-label={`在 ${rule.name} 下添加子标签`}
+              aria-label={t("在 {value0} 下添加子标签", { value0: rule.name })}
               icon={<PlusOutlined />}
               onClick={() => setDraft(blank(rule.tree, rule.id))}
             />
@@ -94,48 +94,40 @@ export function RulesDialog({
   }
   return (
     <Modal
-      title="标签规则与快捷键"
+      title={t("标签规则与快捷键")}
       open
       width={900}
       onCancel={close}
-      footer={<Button onClick={close}>完成</Button>}
+      footer={<Button onClick={close}>{t("完成")}</Button>}
       styles={{ body: { maxHeight: "72vh", overflow: "auto" } }}
     >
-      <p className="dialog-help">
-        分类和镜头类别使用独立标签树。选择标签进行编辑，或新增根标签和子标签。
-      </p>
+      <p className="dialog-help">{t("分类和镜头类别使用独立标签树。选择标签进行编辑，或新增根标签和子标签。")}</p>
       <div className="rules-layout">
         <div className="rules-list">
-          {group("category", "分类")}
-          {group("shot", "镜头类别")}
+          {group("category", t("分类"))}
+          {group("shot", t("镜头类别"))}
         </div>
         <div className="rule-editor">
-          <h3>{draft.id ? "编辑标签" : "新建标签"}</h3>
-          <label>
-            所属树
-            <Select
+          <h3>{draft.id ? t("编辑标签") : t("新建标签")}</h3>
+          <label>{t("所属树")}<Select
               value={draft.tree}
               disabled={draft.id !== 0}
               options={[
-                { value: "category", label: "分类" },
-                { value: "shot", label: "镜头类别" },
+                { value: "category", label: t("分类") },
+                { value: "shot", label: t("镜头类别") },
               ]}
               onChange={(tree: TagTree) => update({ tree, parent: null })}
             />
           </label>
-          <label>
-            名称
-            <Input
+          <label>{t("名称")}<Input
               value={draft.name}
               onChange={(event) => update({ name: event.target.value })}
             />
           </label>
-          <label>
-            上级标签
-            <Select
+          <label>{t("上级标签")}<Select
               value={draft.parent ?? 0}
               options={[
-                { value: 0, label: "根标签" },
+                { value: 0, label: t("根标签") },
                 ...sortedRules(state.rules, draft.tree)
                   .filter(
                     (rule) =>
@@ -150,34 +142,27 @@ export function RulesDialog({
               onChange={(parent: number) => update({ parent: parent || null })}
             />
           </label>
-          <label>
-            快捷键
-            <Input
-              placeholder="例如 A、Ctrl+1、Shift+Cmd+A"
+          <label>{t("快捷键")}<Input
+              placeholder={t("例如 A、Ctrl+1、Shift+Cmd+A")}
               value={draft.shortcut || ""}
               onChange={(event) =>
                 update({ shortcut: event.target.value || null })
               }
             />
           </label>
-          <p className="muted">
-            支持 A–Z、0–9 及 Ctrl / Alt / Shift / Cmd
-            组合，按此顺序填写。R、D、I、O 为保留快捷键。
-          </p>
+          <p className="muted">{t("支持 A–Z、0–9 及 Ctrl / Alt / Shift / Cmd 组合，按此顺序填写。R、D、I、O 为保留快捷键。")}</p>
           {(reserved || !shortcutValid) && (
             <Alert
               type="error"
               title={
                 reserved
-                  ? "R / D / I / O 为应用保留快捷键"
-                  : "请使用有效的快捷键格式"
+                  ? t("R / D / I / O 为应用保留快捷键")
+                  : t("请使用有效的快捷键格式")
               }
               showIcon
             />
           )}
-          <label>
-            排序顺序
-            <InputNumber
+          <label>{t("排序顺序")}<InputNumber
               value={draft.order}
               precision={0}
               onChange={(value) => update({ order: value ?? 0 })}
@@ -202,9 +187,7 @@ export function RulesDialog({
                   },
                 });
               }}
-            >
-              保存标签
-            </Button>
+            >{t("保存标签")}</Button>
             {draft.id !== 0 && (
               <Button
                 danger
@@ -212,18 +195,16 @@ export function RulesDialog({
                   void send({ type: "delete_rule", id: draft.id });
                   setDraft(blank(draft.tree));
                 }}
-              >
-                删除此标签及子级
-              </Button>
+              >{t("删除此标签及子级")}</Button>
             )}
           </div>
           {draft.id !== 0 && (
-            <p className="muted">删除会同时移除子标签及素材上的对应标记。</p>
+            <p className="muted">{t("删除会同时移除子标签及素材上的对应标记。")}</p>
           )}
         </div>
       </div>
       <p className="rules-status" role="status">
-        {state.message}
+        {translateBackend(state.message, locale)}
       </p>
     </Modal>
   );

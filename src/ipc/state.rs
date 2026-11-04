@@ -2,26 +2,17 @@ use super::protocol::WireRule;
 use super::*;
 use base64::Engine;
 use folder::idle_proxy::IdleProxyStatus;
-use folder::media_tree::MediaTree;
-use folder::preferences::FileView;
 use serde_json::{Value, json};
 
 impl Session {
     pub(super) fn snapshot(&self) -> Value {
         let model = &self.controller.model;
-        let matching = model
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| model.item_matches_search(item));
-        let visible: Vec<usize> = if model.preferences.file_view == FileView::Tree {
-            MediaTree::from_paths(
-                matching.map(|(index, item)| (index, item.relative_path.as_path())),
-            )
-            .file_indices()
-        } else {
-            matching.map(|(index, _)| index).collect()
-        };
+        let visible = model.visible_media_indices();
+        let source_tape = model.source_tape_for_visible(&visible);
+        let mut filters = json!({ "advanced": model.advanced_filters, "query": model.query, "tagQuery": model.tag_query, "dateFrom": model.date_from_query, "dateTo": model.date_to_query });
+        if let Some(expression) = &model.filter_expression {
+            filters["expression"] = json!(expression);
+        }
         let items: Vec<Value> = model.items.iter().enumerate().map(|(index, item)| {
             let duration = item.metadata.as_ref().and_then(|metadata| metadata.duration_seconds).filter(|seconds| seconds.is_finite() && *seconds >= 0.0 && *seconds < u64::MAX as f64);
             let duration_state = if duration.is_some() { "ready" } else if self.controller.pending_probes.contains(&item.absolute_path) { "loading" } else { "unavailable" };
@@ -40,6 +31,7 @@ impl Session {
                 "width": item.metadata.as_ref().and_then(|metadata| metadata.width),
                 "height": item.metadata.as_ref().and_then(|metadata| metadata.height),
                 "videoCodec": item.metadata.as_ref().and_then(|metadata| metadata.video_codec.as_deref()),
+                "frameRate": item.metadata.as_ref().and_then(|metadata| metadata.frame_rate).filter(|value| value.is_finite() && *value > 0.0),
                 "audioCodec": item.metadata.as_ref().and_then(|metadata| metadata.audio_codec.as_deref()),
                 "hasAudio": item.metadata.as_ref().map(|metadata| metadata.has_audio),
                 "status": item.status.label(),
@@ -80,7 +72,7 @@ impl Session {
                 })
         };
         json!({
-            "appearance": { "mode": model.appearance_mode, "error": model.appearance_error },
+            "appearance": { "mode": model.appearance_mode, "language": model.language, "error": model.appearance_error },
             "projectRoot": model.project_root.as_ref().map(|root| root.to_string_lossy()),
             "projectGeneration": self.generation,
             "items": items,
@@ -102,8 +94,10 @@ impl Session {
             "proxyLocationNeeded": model.show_proxy_location,
             "proxyStatus": proxy_status,
             "mediaTools": { "checking": model.media_tools_checking, "error": model.media_tools_error, "platform": std::env::consts::OS },
-            "preferences": { "autoplay": model.preferences.autoplay, "fileView": model.preferences.file_view, "copyVerifyHash": model.preferences.copy_verify_hash, "idleRender": model.preferences.proxy.idle_render, "hardwareDecode": model.preferences.video.decode == folder::preferences::AccelerationMode::Hardware, "hardwareDecodeAvailable": cfg!(any(target_os = "macos", target_os = "windows")), "video": model.preferences.video },
-            "filters": { "query": model.query, "tagQuery": model.tag_query, "dateFrom": model.date_from_query, "dateTo": model.date_to_query },
+            "sourceTape": source_tape,
+            "preferences": { "autoplay": model.preferences.autoplay, "playbackSpeed": model.preferences.playback_speed, "playbackMode": model.preferences.playback_mode, "fileView": model.preferences.file_view, "copyVerifyHash": model.preferences.copy_verify_hash, "idleRender": model.preferences.proxy.idle_render, "idleSeconds": model.preferences.proxy.idle_seconds, "hardwareDecode": model.preferences.video.decode == folder::preferences::AccelerationMode::Hardware, "hardwareDecodeAvailable": cfg!(any(target_os = "macos", target_os = "windows")), "video": model.preferences.video },
+            "filterRevision": model.filter_revision(),
+            "filters": filters,
             "preview": {
                 "seconds": model.preview_seconds,
                 "duration": model.selected_video_duration(),

@@ -192,6 +192,7 @@ impl MediaStatus {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MediaMetadata {
     pub duration_seconds: Option<f64>,
+    pub frame_rate: Option<f64>,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub video_codec: Option<String>,
@@ -224,7 +225,7 @@ pub fn probe_media(path: &Path) -> Result<MediaMetadata, ProbeError> {
             "-v",
             "error",
             "-show_entries",
-            "format=duration:format_tags=creation_time:stream=codec_type,codec_name,width,height",
+            "format=duration:format_tags=creation_time:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate",
             "-of",
             "default=noprint_wrappers=1:nokey=0",
         ])
@@ -249,6 +250,7 @@ pub fn probe_media(path: &Path) -> Result<MediaMetadata, ProbeError> {
 fn parse_probe_output(output: &str) -> Result<MediaMetadata, ProbeError> {
     let mut metadata = MediaMetadata {
         duration_seconds: None,
+        frame_rate: None,
         width: None,
         height: None,
         video_codec: None,
@@ -258,6 +260,8 @@ fn parse_probe_output(output: &str) -> Result<MediaMetadata, ProbeError> {
     };
     let mut current_stream: Option<String> = None;
     let mut current_codec: Option<String> = None;
+    let mut average_frame_rate = None;
+    let mut nominal_frame_rate = None;
 
     for line in output
         .lines()
@@ -274,6 +278,12 @@ fn parse_probe_output(output: &str) -> Result<MediaMetadata, ProbeError> {
             "codec_type" => {
                 if current_stream.is_some() && current_codec.is_some() {
                     assign_stream_codec(&mut metadata, &current_stream, &current_codec);
+                    assign_stream_frame_rate(
+                        &mut metadata,
+                        &current_stream,
+                        average_frame_rate.take(),
+                        nominal_frame_rate.take(),
+                    );
                     current_codec = None;
                 }
                 current_stream = Some(value.to_string());
@@ -284,17 +294,31 @@ fn parse_probe_output(output: &str) -> Result<MediaMetadata, ProbeError> {
             "codec_name" => {
                 if current_stream.is_some() && current_codec.is_some() {
                     assign_stream_codec(&mut metadata, &current_stream, &current_codec);
+                    assign_stream_frame_rate(
+                        &mut metadata,
+                        &current_stream,
+                        average_frame_rate.take(),
+                        nominal_frame_rate.take(),
+                    );
                     current_stream = None;
                 }
                 current_codec = Some(value.to_string());
             }
             "width" => metadata.width = value.parse::<u32>().ok(),
             "height" => metadata.height = value.parse::<u32>().ok(),
+            "avg_frame_rate" => average_frame_rate = parse_frame_rate(value),
+            "r_frame_rate" => nominal_frame_rate = parse_frame_rate(value),
             _ => {}
         }
     }
 
     assign_stream_codec(&mut metadata, &current_stream, &current_codec);
+    assign_stream_frame_rate(
+        &mut metadata,
+        &current_stream,
+        average_frame_rate,
+        nominal_frame_rate,
+    );
 
     if metadata.video_codec.is_none() && metadata.width.is_none() && metadata.height.is_none() {
         return Err(ProbeError::InvalidOutput(
@@ -302,6 +326,29 @@ fn parse_probe_output(output: &str) -> Result<MediaMetadata, ProbeError> {
         ));
     }
     Ok(metadata)
+}
+
+fn parse_frame_rate(value: &str) -> Option<f64> {
+    let (numerator, denominator) = value.split_once('/')?;
+    let numerator = numerator.trim().parse::<f64>().ok()?;
+    let denominator = denominator.trim().parse::<f64>().ok()?;
+    if !numerator.is_finite() || !denominator.is_finite() || numerator <= 0.0 || denominator <= 0.0
+    {
+        return None;
+    }
+    let rate = numerator / denominator;
+    (rate.is_finite() && rate > 0.0).then_some(rate)
+}
+
+fn assign_stream_frame_rate(
+    metadata: &mut MediaMetadata,
+    stream_type: &Option<String>,
+    average: Option<f64>,
+    nominal: Option<f64>,
+) {
+    if stream_type.as_deref() == Some("video") {
+        metadata.frame_rate = average.or(nominal);
+    }
 }
 
 fn assign_stream_codec(
@@ -691,9 +738,133 @@ mod tests {
         assert_eq!(metadata.video_codec.as_deref(), Some("h264"));
         assert_eq!(metadata.audio_codec.as_deref(), Some("aac"));
         assert!(metadata.has_audio);
+        assert_eq!(metadata.frame_rate, None);
         assert_eq!(
             metadata.capture_time.as_deref(),
             Some("2026-10-13T12:34:56Z")
         );
+    }
+
+    #[test]
+    fn frame_rate_requires_a_positive_finite_rational() {
+        for (value, expected) in [
+            ("24/1", 24.0),
+            ("30000/1001", 30000.0 / 1001.0),
+            (" 24000 / 1001 ", 24000.0 / 1001.0),
+        ] {
+            assert_eq!(parse_frame_rate(value), Some(expected), "{value}");
+        }
+        for value in [
+            "",
+            "N/A",
+            "24",
+            "0/0",
+            "0/1",
+            "1/0",
+            "-24/1",
+            "24/-1",
+            "-24/-1",
+            "NaN/1",
+            "inf/1",
+            "24/inf",
+            "24/NaN",
+            "1e308/1e-308",
+            "1e-308/1e308",
+            "24/1/2",
+            "24/",
+            "/1",
+        ] {
+            assert_eq!(parse_frame_rate(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn frame_rate_prefers_average_and_ignores_audio_stream_values() {
+        for fields in [
+            "r_frame_rate=30/1\navg_frame_rate=30000/1001",
+            "avg_frame_rate=30000/1001\nr_frame_rate=30/1",
+        ] {
+            // ffprobe emits codec_name before codec_type, unlike some saved fixtures.
+            let output = format!(
+                "codec_name=h264\ncodec_type=video\nwidth=1920\nheight=1080\n{fields}\n\
+                 codec_name=aac\ncodec_type=audio\nr_frame_rate=0/0\navg_frame_rate=0/0\n"
+            );
+            let metadata = parse_probe_output(&output).unwrap();
+            assert_eq!(metadata.frame_rate, Some(30000.0 / 1001.0));
+            assert!(metadata.has_audio);
+        }
+    }
+
+    #[test]
+    fn frame_rate_falls_back_to_nominal_without_inventing_unknown_values() {
+        for average in ["", "avg_frame_rate=0/0\n", "avg_frame_rate=NaN/1\n"] {
+            let output =
+                format!("codec_type=video\ncodec_name=h264\n{average}r_frame_rate=24000/1001\n");
+            assert_eq!(
+                parse_probe_output(&output).unwrap().frame_rate,
+                Some(24000.0 / 1001.0)
+            );
+        }
+        for rates in [
+            "",
+            "avg_frame_rate=0/0\nr_frame_rate=0/0",
+            "avg_frame_rate=0/1",
+        ] {
+            let output = format!("codec_type=video\ncodec_name=h264\n{rates}\n");
+            assert_eq!(parse_probe_output(&output).unwrap().frame_rate, None);
+        }
+        // A later video stream must not inherit an unrelated stream's rate.
+        let output = "codec_name=h264\ncodec_type=video\navg_frame_rate=24/1\n\
+                      codec_name=mjpeg\ncodec_type=video\navg_frame_rate=0/0\nr_frame_rate=0/0\n";
+        assert_eq!(parse_probe_output(output).unwrap().frame_rate, None);
+    }
+
+    #[test]
+    fn frame_rate_is_probed_from_the_source_video() {
+        for name in ["ffmpeg", "ffprobe"] {
+            if !Command::new(crate::media_tools::executable(name))
+                .arg("-version")
+                .output()
+                .is_ok_and(|output| output.status.success())
+            {
+                eprintln!("skipping source frame-rate probe: {name} is unavailable");
+                return;
+            }
+        }
+        let root = temporary_directory();
+        let source = root.join("fractional-rate.mp4");
+        let output = Command::new(crate::media_tools::executable("ffmpeg"))
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=s=16x16:r=30000/1001",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=8000:cl=mono",
+                "-t",
+                "0.25",
+                "-c:v",
+                "mpeg4",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "fixture creation failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let metadata = probe_media(&source).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(metadata.width, Some(16));
+        assert_eq!(metadata.height, Some(16));
+        assert!(metadata.has_audio);
+        assert!((metadata.frame_rate.unwrap() - 30000.0 / 1001.0).abs() < 1e-8);
     }
 }
