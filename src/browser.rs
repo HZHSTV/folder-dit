@@ -1,8 +1,11 @@
-//! Loopback-only browser host. Native dialogs stay here; application actions
-//! travel over a private child-process JSONL pipe to the existing controller.
+//! Loopback owner browser host with an explicit, restricted private-LAN guest
+//! listener. Native dialogs stay here; application actions travel over a private
+//! child-process JSONL pipe to the existing controller.
 mod bridge;
+mod guest;
 mod http;
 mod process;
+mod sharing;
 
 use bridge::Bridge;
 use serde_json::json;
@@ -20,8 +23,10 @@ mod assets {
 
 pub(crate) struct NativeAction {
     pub(crate) name: String,
+    pub(crate) language: folder::appearance::Language,
     pub(crate) use_project: bool,
     pub(crate) generation: Option<u64>,
+    pub(crate) selection: Option<serde_json::Value>,
     pub(crate) reply: mpsc::SyncSender<Result<(), String>>,
 }
 
@@ -35,9 +40,7 @@ pub(crate) fn run(auto_open: bool, project: Option<std::path::PathBuf>) -> Resul
         .map_err(|error| error.to_string())?;
     let address = server.local_addr().map_err(|error| error.to_string())?;
     let origin = format!("http://{address}");
-    let mut random = [0u8; 32];
-    getrandom::fill(&mut random).map_err(|error| format!("无法生成本地会话令牌：{error}"))?;
-    let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+    let token = session_token()?;
     let bridge = Bridge::start(origin.clone(), token.clone())?;
     if let Some(path) = project
         && let Err(error) = bridge.command(json!({"type":"open_project", "path":path}))
@@ -113,8 +116,21 @@ pub(crate) fn run(auto_open: bool, project: Option<std::path::PathBuf>) -> Resul
     Ok(())
 }
 
+pub(super) fn session_token() -> Result<String, String> {
+    let mut random = [0u8; 32];
+    getrandom::fill(&mut random).map_err(|error| format!("无法生成会话令牌：{error}"))?;
+    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
     initialize_native_dialogs();
+    let title = |chinese, english| {
+        if action.language == folder::appearance::Language::English {
+            english
+        } else {
+            chinese
+        }
+    };
     let root = bridge
         .state()
         .and_then(|state| state["projectRoot"].as_str().map(String::from));
@@ -130,12 +146,17 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
             "chooseMediaTools" => (
                 "media_tools_location",
                 dialog
-                    .set_title("选择 ffmpeg（同目录需有 ffprobe 与 ffplay）")
+                    .set_title(title(
+                        "选择 ffmpeg（同目录需有 ffprobe 与 ffplay）",
+                        "Choose ffmpeg (ffprobe and ffplay must be in the same folder)",
+                    ))
                     .pick_file(),
             ),
             "chooseProject" => (
                 "open_project",
-                dialog.set_title("选择项目文件夹").pick_folder(),
+                dialog
+                    .set_title(title("选择项目文件夹", "Choose project folder"))
+                    .pick_folder(),
             ),
             "chooseProxyLocation" => {
                 bridge.command(json!({"type":"open_proxy_dialog"}))?;
@@ -147,19 +168,23 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
                 } else {
                     (
                         "proxy_location",
-                        dialog.set_title("选择代理缓存位置").pick_folder(),
+                        dialog
+                            .set_title(title("选择代理缓存位置", "Choose proxy cache location"))
+                            .pick_folder(),
                     )
                 }
             }
             "importDatabase" => (
                 "import_database",
                 dialog
+                    .set_title(title("导入 SQLite", "Import SQLite"))
                     .add_filter("SQLite", &["sqlite3", "sqlite", "db"])
                     .pick_file(),
             ),
             "exportDatabase" => (
                 "export_database",
                 dialog
+                    .set_title(title("导出 SQLite", "Export SQLite"))
                     .add_filter("SQLite", &["sqlite3"])
                     .set_file_name("tags.sqlite3")
                     .save_file(),
@@ -174,6 +199,7 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
                 (
                     "export_range",
                     dialog
+                        .set_title(title("导出选中范围", "Export selected range"))
                         .add_filter("MP4", &["mp4"])
                         .set_file_name("clip.mp4")
                         .save_file(),
@@ -182,6 +208,10 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
             _ => return Err("未知的本地操作".into()),
         };
         if let Some(path) = path {
+            // The dialog guard already excludes collaborator edits. Serialize
+            // final dispatch with snapshots so its acknowledgement/revision and
+            // synchronized state are published together, just like HTTP edits.
+            let _serial = bridge.command_gate.lock().unwrap();
             // A save result must never be redirected to a different project.
             let current = bridge
                 .state()
@@ -189,7 +219,11 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
             if kind != "open_project" && current != root {
                 return Err("项目已改变，请重新选择".into());
             }
-            bridge.command_scoped(json!({"type":kind,"path":path}), action.generation)?;
+            bridge.command_guarded(
+                json!({"type":kind,"path":path}),
+                action.generation,
+                action.selection.clone(),
+            )?;
         }
         Ok(())
     })();

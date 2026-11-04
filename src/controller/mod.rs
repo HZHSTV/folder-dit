@@ -1,12 +1,14 @@
 //! Application orchestration. No egui widgets, textures, or native file dialogs.
 mod actions;
 mod appearance;
+mod filters;
 mod media_tools;
 mod navigation;
 mod organization;
 mod preview;
 mod project;
 mod proxy;
+mod source_tape;
 mod tagging;
 mod thumbnails;
 
@@ -18,7 +20,6 @@ use folder::idle_proxy::{IdleProxyStatus, IdleProxyWorker};
 use folder::media_identity::{
     ScannedMediaIdentity, reconcile_media_identities, scan_media_identities,
 };
-use folder::media_tree::MediaTree;
 use folder::preferences::{FileView, ProjectConfig};
 use folder::proxy::{ProxyCache, ProxySize};
 use folder::tagging::{TagStore, TagTree};
@@ -32,6 +33,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub(crate) struct Controller {
+    source_tape_supported: bool,
     pub(crate) model: AppModel,
     pub(crate) export_job: Option<VideoExportJob>,
     pub(crate) tools_job: Option<VideoExportJob>,
@@ -62,6 +64,7 @@ impl Default for Controller {
     fn default() -> Self {
         let (worker_sender, worker_receiver) = mpsc::channel();
         Self {
+            source_tape_supported: true,
             model: AppModel::default(),
             export_job: None,
             tools_job: None,
@@ -91,6 +94,17 @@ impl Default for Controller {
     }
 }
 
+impl Controller {
+    /// The legacy native timeline only represents the current source. Keep its
+    /// runtime behavior local without changing the project's saved browser mode.
+    #[cfg(any(feature = "native-gui", test))]
+    pub(crate) fn clip_only() -> Self {
+        let mut controller = Self::default();
+        controller.source_tape_supported = false;
+        controller
+    }
+}
+
 pub(crate) struct IdleProxyScope {
     pub(crate) root: PathBuf,
     pub(crate) scan_generation: u64,
@@ -115,8 +129,12 @@ pub(crate) enum WorkerResult {
         PathBuf,
         Result<(folder::ScanReport, Vec<ScannedMediaIdentity>), String>,
     ),
-    Probe(PathBuf, Result<folder::MediaMetadata, folder::ProbeError>),
-    ImageValidation(PathBuf, Result<(), String>),
+    Probe(
+        u64,
+        PathBuf,
+        Result<folder::MediaMetadata, folder::ProbeError>,
+    ),
+    ImageValidation(u64, PathBuf, Result<(u32, u32), String>),
     Preview(
         u64,
         PathBuf,

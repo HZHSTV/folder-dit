@@ -1,6 +1,11 @@
 //! Application data, independent of egui, native dialogs, and worker lifetimes.
+mod filter_expression;
+mod filters;
+mod source_tape;
 use crate::services::media::DecodedImage;
-use folder::appearance::AppearanceMode;
+pub(crate) use filter_expression::FilterExpression;
+pub(crate) use filters::{AdvancedFilters, FilterCriteria};
+use folder::appearance::{AppearanceMode, Language};
 use folder::preferences::ProjectConfig;
 use folder::proxy::ProxySize;
 use folder::tagging::{TagRule, TagStore, TagTree};
@@ -8,9 +13,11 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 pub(crate) struct AppModel {
+    source_tape_cache: std::cell::RefCell<Option<source_tape::CachedTape>>,
     pub(crate) media_tools_checking: bool,
     pub(crate) media_tools_error: Option<String>,
     pub(crate) appearance_mode: AppearanceMode,
+    pub(crate) language: Language,
     pub(crate) appearance_path: Option<PathBuf>,
     pub(crate) appearance_error: Option<String>,
     pub(crate) project_input: String,
@@ -20,8 +27,10 @@ pub(crate) struct AppModel {
     pub(crate) message: String,
     pub(crate) query: String,
     pub(crate) tag_query: String,
+    pub(crate) filter_expression: Option<FilterExpression>,
     pub(crate) date_from_query: String,
     pub(crate) date_to_query: String,
+    pub(crate) advanced_filters: AdvancedFilters,
     pub(crate) preview_path: Option<PathBuf>,
     pub(crate) preview_image: Option<DecodedImage>,
     pub(crate) preview_error: Option<String>,
@@ -59,9 +68,11 @@ pub(crate) struct AppModel {
 impl Default for AppModel {
     fn default() -> Self {
         Self {
+            source_tape_cache: std::cell::RefCell::new(None),
             media_tools_checking: false,
             media_tools_error: None,
             appearance_mode: AppearanceMode::default(),
+            language: Language::default(),
             appearance_path: None,
             appearance_error: None,
             project_input: String::new(),
@@ -71,8 +82,10 @@ impl Default for AppModel {
             message: "请选择一个项目文件夹开始".to_string(),
             query: String::new(),
             tag_query: String::new(),
+            filter_expression: None,
             date_from_query: String::new(),
             date_to_query: String::new(),
+            advanced_filters: AdvancedFilters::default(),
             preview_path: None,
             preview_image: None,
             preview_error: None,
@@ -153,66 +166,23 @@ pub(crate) fn empty_rule(tree: TagTree, parent: Option<u64>) -> TagRule {
 
 impl AppModel {
     pub(crate) fn item_matches_search(&self, item: &folder::MediaItem) -> bool {
-        if item.media_type == folder::MediaType::Unknown {
-            return false;
-        }
-        let file_query = self.query.trim().to_lowercase();
-        let tag_query = self.tag_query.trim().to_lowercase();
-        let file_match = item
-            .relative_path
-            .to_string_lossy()
-            .to_lowercase()
-            .contains(&file_query)
-            || self
-                .tags
-                .display_label(&item.relative_path)
-                .is_some_and(|label| label.to_lowercase().contains(&file_query));
-        let tag_match = self
-            .tags
-            .marks
-            .get(&item.relative_path)
-            .is_some_and(|mark| {
-                self.tags
-                    .path_names(&mark.category)
-                    .into_iter()
-                    .chain(self.tags.path_names(&mark.shot))
-                    .any(|name| name.to_lowercase().contains(&tag_query))
-            });
-        let text_match = if file_query.is_empty() && tag_query.is_empty() {
-            true
-        } else {
-            (!file_query.is_empty() && file_match) || (!tag_query.is_empty() && tag_match)
-        };
-        if !text_match {
-            return false;
-        }
-
-        let date_from = self.date_from_query.trim();
-        let date_to = self.date_to_query.trim();
-        if (!date_from.is_empty() && !folder::file_ops::is_valid_manual_date(date_from))
-            || (!date_to.is_empty() && !folder::file_ops::is_valid_manual_date(date_to))
-            || (!date_from.is_empty() && !date_to.is_empty() && date_from > date_to)
-        {
-            return false;
-        }
-        if date_from.is_empty() && date_to.is_empty() {
-            return true;
-        }
-        let Some(date) = item
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.capture_time.as_deref())
-            .and_then(folder::file_ops::media_date_from_capture_time)
-            .or_else(|| {
-                item.modified
-                    .and_then(folder::file_ops::media_date_from_modified)
-            })
-            .or_else(|| self.tags.manual_dates.get(&item.relative_path).cloned())
-        else {
-            return false;
-        };
-        (date_from.is_empty() || date.as_str() >= date_from)
-            && (date_to.is_empty() || date.as_str() <= date_to)
+        self.filter_expression.as_ref().map_or_else(
+            || {
+                if item.media_type == folder::MediaType::Unknown {
+                    return false;
+                }
+                filters::matches_criteria(
+                    item,
+                    &self.tags,
+                    &self.query,
+                    &self.tag_query,
+                    &self.date_from_query,
+                    &self.date_to_query,
+                    &self.advanced_filters,
+                )
+            },
+            |expression| expression.matches(item, &self.tags),
+        )
     }
     pub(crate) fn generated_display_label(
         &self,

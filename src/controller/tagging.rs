@@ -62,6 +62,7 @@ impl Controller {
             }
         }
     }
+    #[cfg(any(feature = "native-gui", test))]
     pub(crate) fn item_matches_search(&self, item: &folder::MediaItem) -> bool {
         self.model.item_matches_search(item)
     }

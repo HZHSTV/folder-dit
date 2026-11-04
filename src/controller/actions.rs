@@ -2,6 +2,39 @@ use super::*;
 use std::path::Path;
 
 impl Controller {
+    pub(crate) fn set_playback_speed(&mut self, speed: f64) -> Result<(), String> {
+        self.organization_guard()?;
+        let speed = folder::preferences::PlaybackSpeed::try_from(speed)?;
+        let root = self
+            .model
+            .project_root
+            .as_ref()
+            .ok_or("请先选择项目文件夹")?;
+        if self.model.config_error.is_some() {
+            return Err("项目配置不可用，请先修复配置".into());
+        }
+        if self.export_job.is_some() {
+            return Err("请等待导出完成或取消导出后再更改播放速度".into());
+        }
+        if speed == self.model.preferences.playback_speed {
+            return Ok(());
+        }
+        let mut config = self.model.preferences.clone();
+        config.playback_speed = speed;
+        config.save(root)?;
+        self.model.preferences = config;
+        if self.playback.is_some() {
+            // Restart video and original-source audio together at the displayed
+            // source time. Cached chunks and selected-video buffering are reusable.
+            let resume = self.model.is_playing;
+            self.stop_foreground_playback();
+            self.model.autoplay_pending = resume;
+            self.model.loaded_preview_seconds = None;
+        }
+        self.model.message = format!("项目播放速度已设为 {} 倍", speed.multiplier());
+        Ok(())
+    }
+
     pub(crate) fn set_copy_verification(&mut self, enabled: bool) -> Result<(), String> {
         self.organization_guard()?;
         let root = self
