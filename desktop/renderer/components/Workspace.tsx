@@ -69,8 +69,8 @@ export function Workspace({ layout, setLayout, panels }: Props) {
     return () => observer.disconnect();
   }, [compact, visible.length > 0]);
 
-  // Ant Design 6.6.7 supplies mouse/touch dragging and separator ARIA values,
-  // but no focus or keyboard resize. Enhance only this workspace's handles.
+  // Add focus and keyboard resizing to this workspace's rendered divider
+  // handles while preserving the library's dragging and separator ARIA values.
   useLayoutEffect(() => {
     if (compact || !root.current) return;
     for (const handle of root.current.querySelectorAll<HTMLElement>('[role="separator"]')) {

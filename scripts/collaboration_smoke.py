@@ -138,9 +138,12 @@ def run(binary: Path):
             for target_origin, target_token in ((host.origin, host.token), (origin, token)):
                 for guard in ({}, {"expectedRevision": None}, {"expectedRevision": previous_filter_revision}):
                     current = snapshot(target_origin, target_token)
-                    status, _ = command(target_origin, target_token, current["state"], current["session"],
+                    status, failure = command(target_origin, target_token, current["state"], current["session"],
                                         {**filter_command, "query": "two", **guard})
                     require(status == 400, "Missing, null, or stale filter baseline was accepted")
+                    if guard.get("expectedRevision") == previous_filter_revision:
+                        require(failure.get("error") == "筛选条件已在其他窗口更新，请重新加载后再应用",
+                                "Stale filter draft lost its actionable error")
                     unchanged = snapshot(target_origin, target_token)
                     for key in ("filters", "filterRevision", "selected", "sourceTape"):
                         require(unchanged["state"][key] == current["state"][key], f"Rejected filter baseline changed {key}")
@@ -151,6 +154,20 @@ def run(binary: Path):
                                     {**filter_command, "query": "", "expectedRevision": current["state"]["filterRevision"]})
             require(status == 200 and len(guest["state"]["visibleIndices"]) == 2, "Guarded guest clear did not restore media")
             print("PASS required filter baselines, independent stale-draft guards, and valid guest clear", flush=True)
+
+            # An obsolete timeline has a fixed, path-free retry message too.
+            status, tape = command(host.origin, host.token, guest["state"], guest["session"],
+                                   {"type": "playback_mode", "mode": "source_tape"})
+            require(status == 200, "Unable to select Source Tape mode")
+            status, failure = command(origin, token, tape["state"], tape["session"],
+                                      {"type": "source_tape_seek", "seconds": 0, "revision": "0" * 64})
+            require(status == 400 and failure.get("error") == "源磁带已更新，请等待界面刷新后重试",
+                    "Guest lost the actionable stale-tape error")
+            status, _ = command(host.origin, host.token, tape["state"], tape["session"],
+                                {"type": "playback_mode", "mode": "clip"})
+            require(status == 200, "Unable to restore clip mode")
+            guest = snapshot(origin, token)
+            print("PASS guest stale-filter and stale-tape messages with current transport guards", flush=True)
 
             status, selected = command(origin, token, guest["state"], guest["session"], {"type": "select", "index": 0})
             require(status == 200 and selected["state"]["selected"] == 0, "Guest selection was not synchronized")

@@ -72,8 +72,14 @@ export function MediaFilters({ state }: { state: AppState }) {
     setSelectionVersion((version) => version + 1);
   }
 
+  function cancelPendingSelection() {
+    pendingCompletion.current = null;
+    // Ant's pending automatic close is separate: typing may still need the
+    // updated value menu, so let that close consume its existing one-shot guard.
+  }
   function change(value: string) {
     if (busy) return;
+    cancelPendingSelection();
     setDirty(true);
     setError(null);
     setDraft(value);
@@ -134,19 +140,22 @@ export function MediaFilters({ state }: { state: AppState }) {
         onSelect={(value, option) => {
           const suggestion = option.completion as SearchSuggestion | undefined;
           if (!suggestion) return;
+          change(value);
           continueAfterSelection.current = suggestion.continueCompletion;
           pendingCompletion.current = suggestion;
-          change(value);
           setCaret(suggestion.caret);
           setSuggestOpen(suggestion.continueCompletion);
         }}>
         <Input ref={input} prefix={<SearchOutlined />} placeholder={t("搜索素材… type:video duration:>=10")}
           aria-label={t("搜索素材或输入筛选语法")} aria-invalid={Boolean(parsed.error)} readOnly={busy} maxLength={8192}
           onSelect={(event) => setCaret(event.currentTarget.selectionStart ?? draft.length)}
+          onPointerDown={cancelPendingSelection}
           onKeyDown={(event) => {
+            // User input supersedes a deferred autocomplete selection. Do not
+            // cancel on select events: setSelectionRange also dispatches them.
+            cancelPendingSelection();
             if (event.key === "Escape") {
               continueAfterSelection.current = false;
-              pendingCompletion.current = null;
               setSuggestOpen(false);
               if (!showSuggestions) input.current?.blur();
             }

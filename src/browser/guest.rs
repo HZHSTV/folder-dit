@@ -13,6 +13,8 @@ pub(super) fn command_error(error: &str) -> String {
         | "素材列表已更新，请重试此操作"
         | "项目或素材列表已更新，请等待界面刷新后重试"
         | "其他协作者已更新工作区，请等待界面刷新后重试"
+        | "筛选条件已在其他窗口更新，请重新加载后再应用"
+        | "源磁带已更新，请等待界面刷新后重试"
         | "所选素材已改变，请等待界面刷新后重试"
         | "缺少所选素材状态，请刷新界面"
         | "所选素材状态无效" => error.to_owned(),
@@ -121,6 +123,22 @@ mod tests {
             format!("/Users/private/project.sqlite3：{error}"),
         ] {
             assert_eq!(command_error(&diagnostic), HOST_DETAILS);
+        }
+    }
+
+    #[test]
+    fn stale_filter_and_tape_guards_are_visible_only_as_exact_messages() {
+        for error in [
+            "筛选条件已在其他窗口更新，请重新加载后再应用",
+            "源磁带已更新，请等待界面刷新后重试",
+        ] {
+            assert_eq!(command_error(error), error);
+            for diagnostic in [
+                format!("{error}：/Users/private/project.sqlite3"),
+                format!("C:\\Users\\private\\project.sqlite3：{error}"),
+            ] {
+                assert_eq!(command_error(&diagnostic), HOST_DETAILS);
+            }
         }
     }
 
