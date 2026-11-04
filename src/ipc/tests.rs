@@ -534,10 +534,10 @@ fn ipc_snapshot_preserves_tree_order_and_invalid_duration_state() {
         .as_mut()
         .unwrap()
         .duration_seconds = Some(f64::NAN);
-    session
-        .controller
-        .pending_probes
-        .insert(fixture.0.join("source.mp4"));
+    session.controller.pending_probes.insert(
+        fixture.0.join("source.mp4"),
+        session.controller.model.scan_generation,
+    );
     let state = session.snapshot();
     assert!(state["items"][0]["duration"].is_null());
     assert_eq!(state["items"][0]["durationState"], "loading");

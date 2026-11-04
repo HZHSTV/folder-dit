@@ -184,7 +184,9 @@ impl ActiveSession {
         app.view.thumbnails.insert(source.clone(), texture);
         app.controller.pending_thumbnails.insert(source.clone());
         app.controller.failed_thumbnails.insert(source.clone());
-        app.controller.pending_probes.insert(source.clone());
+        app.controller
+            .pending_probes
+            .insert(source.clone(), app.controller.model.scan_generation);
         Self {
             playback,
             preview,
@@ -251,7 +253,10 @@ impl ActiveSession {
         );
         assert_eq!(
             app.controller.pending_probes,
-            HashSet::from([self.source.clone()])
+            std::collections::HashMap::from([(
+                self.source.clone(),
+                app.controller.model.scan_generation
+            )])
         );
     }
 }

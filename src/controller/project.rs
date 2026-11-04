@@ -194,7 +194,6 @@ impl Controller {
                                 (!identity_saved).then(|| self.model.message.clone());
                             self.stop_playback();
                             self.model.items = report.items;
-                            self.pending_probes.clear();
                             self.model.thumbnails.clear();
                             self.pending_thumbnails.clear();
                             self.failed_thumbnails.clear();
@@ -212,34 +211,7 @@ impl Controller {
                                 .filter(|item| item.media_type == folder::MediaType::Image)
                                 .map(|item| item.absolute_path.clone())
                                 .collect();
-                            self.pending_probes.extend(probe_paths.iter().cloned());
-                            let sender = self.worker_sender.clone();
-                            let context = context.clone();
-                            thread::spawn(move || {
-                                for path in probe_paths {
-                                    let result = folder::probe_media(&path);
-                                    if sender
-                                        .send(WorkerResult::Probe(generation, path, result))
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                    context.request_repaint();
-                                }
-                                for path in image_paths {
-                                    let result = image::image_dimensions(&path)
-                                        .map_err(|error| error.to_string());
-                                    if sender
-                                        .send(WorkerResult::ImageValidation(
-                                            generation, path, result,
-                                        ))
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                    context.request_repaint();
-                                }
-                            });
+                            self.start_media_probes(probe_paths, image_paths, context);
                             self.model.selected = self.model.items.first().map(|_| 0);
                             self.model.preview_path = None;
                             self.preview_request = None;
@@ -275,9 +247,14 @@ impl Controller {
                             }
                         }
                         Err(error) => {
-                            // Probes from the previous scan can no longer update
-                            // this generation. Let retained items be retried.
-                            self.pending_probes.clear();
+                            // Retain unfinished workers' ownership. Retry only
+                            // missing paths with no outstanding probe, including
+                            // old completions consumed while this scan was active.
+                            self.start_media_probes(
+                                self.missing_video_probe_paths(),
+                                Vec::new(),
+                                context,
+                            );
                             self.model.message = format!("扫描失败：{error}");
                         }
                     }
@@ -293,20 +270,9 @@ impl Controller {
                         Err(error) => format!("视频导出：{error}"),
                     };
                 }
-                WorkerResult::Probe(generation, path, result)
-                    if generation == self.model.scan_generation =>
-                {
-                    self.pending_probes.remove(&path);
-                    if let Some(item) = self
-                        .model
-                        .items
-                        .iter_mut()
-                        .find(|item| item.absolute_path == path)
-                    {
-                        match result {
-                            Ok(metadata) => item.metadata = Some(metadata),
-                            Err(error) => item.probe_error = Some(error.to_string()),
-                        }
+                WorkerResult::Probe(generation, path, result) => {
+                    if self.finish_video_probe(generation, &path, result) {
+                        self.start_media_probes(vec![path], Vec::new(), context);
                     }
                 }
                 WorkerResult::ImageValidation(generation, path, result)

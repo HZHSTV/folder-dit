@@ -15,7 +15,7 @@ impl Session {
         }
         let items: Vec<Value> = model.items.iter().enumerate().map(|(index, item)| {
             let duration = item.metadata.as_ref().and_then(|metadata| metadata.duration_seconds).filter(|seconds| seconds.is_finite() && *seconds >= 0.0 && *seconds < u64::MAX as f64);
-            let duration_state = if duration.is_some() { "ready" } else if self.controller.pending_probes.contains(&item.absolute_path) { "loading" } else { "unavailable" };
+            let duration_state = if duration.is_some() { "ready" } else if self.controller.pending_probes.contains_key(&item.absolute_path) { "loading" } else { "unavailable" };
             let timestamp = item.metadata.as_ref().and_then(|metadata| metadata.capture_time.as_deref());
             let capture_time = timestamp.map(|timestamp| folder::file_ops::display_capture_time(timestamp).unwrap_or_else(|| format!("{timestamp}（原始值，无有效时区）")));
             let automatic_date = timestamp.and_then(folder::file_ops::media_date_from_capture_time).or_else(|| item.modified.and_then(folder::file_ops::media_date_from_modified));

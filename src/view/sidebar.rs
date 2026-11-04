@@ -40,7 +40,10 @@ impl FolderApp {
                     let probe_in_progress = self.controller.model.items.iter().any(|item| {
                         item.media_type == folder::MediaType::Video
                             && item.metadata.is_none()
-                            && self.controller.pending_probes.contains(&item.absolute_path)
+                            && self
+                                .controller
+                                .pending_probes
+                                .contains_key(&item.absolute_path)
                             && self
                                 .controller
                                 .model

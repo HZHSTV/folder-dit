@@ -222,17 +222,8 @@ impl Controller {
             && self
                 .selected_at
                 .is_some_and(|at| at.elapsed() >= Duration::from_millis(200))
-            && self.pending_probes.insert(path.clone())
         {
-            let sender = self.worker_sender.clone();
-            let context = context.clone();
-            let probe_path = path.clone();
-            let generation = self.model.scan_generation;
-            thread::spawn(move || {
-                let result = folder::probe_media(&probe_path);
-                let _ = sender.send(WorkerResult::Probe(generation, probe_path, result));
-                context.request_repaint();
-            });
+            self.start_media_probes(vec![path.clone()], Vec::new(), context);
         }
         if item.media_type == folder::MediaType::Video
             && item.metadata.is_none()

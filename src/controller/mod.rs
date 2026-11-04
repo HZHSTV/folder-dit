@@ -6,6 +6,7 @@ mod media_tools;
 mod navigation;
 mod organization;
 mod preview;
+mod probes;
 mod project;
 mod proxy;
 mod source_tape;
@@ -24,7 +25,7 @@ use folder::preferences::{FileView, ProjectConfig};
 use folder::proxy::{ProxyCache, ProxySize};
 use folder::tagging::{TagStore, TagTree};
 use folder::{AppConfig, MediaScanner, ProjectRegistry, ScanOptions};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,7 +52,7 @@ pub(crate) struct Controller {
     pub(crate) buffered_request: Option<(u64, u64)>,
     pub(crate) worker_sender: Sender<WorkerResult>,
     pub(crate) worker_receiver: Receiver<WorkerResult>,
-    pub(crate) pending_probes: HashSet<PathBuf>,
+    pub(crate) pending_probes: HashMap<PathBuf, u64>,
     pub(crate) pending_thumbnails: HashSet<PathBuf>,
     pub(crate) failed_thumbnails: HashSet<PathBuf>,
     thumbnail_work: thumbnails::ThumbnailWork,
@@ -82,7 +83,7 @@ impl Default for Controller {
             buffered_request: None,
             worker_sender,
             worker_receiver,
-            pending_probes: HashSet::new(),
+            pending_probes: HashMap::new(),
             pending_thumbnails: HashSet::new(),
             failed_thumbnails: HashSet::new(),
             thumbnail_work: thumbnails::ThumbnailWork::default(),

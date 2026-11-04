@@ -115,7 +115,7 @@ fn stale_video_probes_cannot_replace_rescanned_metadata_or_clear_pending_work() 
     let mut metadata = controller.model.items[0].metadata.clone().unwrap();
     metadata.frame_rate = Some(24.0);
     controller.model.items[0].metadata = Some(metadata.clone());
-    controller.pending_probes.insert(path.clone());
+    controller.pending_probes.insert(path.clone(), 2);
     controller.model.filter_expression = Some(
         serde_json::from_value(serde_json::json!({
             "op":"filter", "filters":{"advanced":{"frameRateMin":50.0}}
@@ -146,7 +146,7 @@ fn stale_video_probes_cannot_replace_rescanned_metadata_or_clear_pending_work() 
             Some(24.0)
         );
         assert!(controller.model.items[0].probe_error.is_none());
-        assert!(controller.pending_probes.contains(&path));
+        assert!(controller.pending_probes.contains_key(&path));
         assert!(controller.model.visible_media_indices().is_empty());
     }
 
@@ -157,9 +157,9 @@ fn stale_video_probes_cannot_replace_rescanned_metadata_or_clear_pending_work() 
         .unwrap();
     controller.poll_workers(&Repaint::default());
     assert_eq!(controller.model.visible_media_indices(), vec![0]);
-    assert!(!controller.pending_probes.contains(&path));
+    assert!(!controller.pending_probes.contains_key(&path));
 
-    controller.pending_probes.insert(path.clone());
+    controller.pending_probes.insert(path.clone(), 2);
     controller
         .worker_sender
         .send(WorkerResult::Probe(
@@ -175,59 +175,154 @@ fn stale_video_probes_cannot_replace_rescanned_metadata_or_clear_pending_work() 
         controller.model.items[0].probe_error.as_deref(),
         Some("current probe failure")
     );
-    assert!(!controller.pending_probes.contains(&path));
+    assert!(!controller.pending_probes.contains_key(&path));
 }
 
 #[test]
-fn failed_rescan_releases_obsolete_video_probes_without_accepting_their_results() {
+fn failed_rescans_retain_probe_ownership_until_the_old_worker_completes() {
     let mut app = video_app();
     let controller = &mut app.controller;
     let root = PathBuf::from("/tmp/probe-generation-fixture");
     controller.model.project_root = Some(root.clone());
-    controller.model.scan_generation = 2;
-    controller.model.scanning = true;
+    controller.model.scan_generation = 1;
     let path = controller.model.items[0].absolute_path.clone();
     let metadata = controller.model.items[0].metadata.take().unwrap();
-    controller.pending_probes.insert(path.clone());
+    assert_eq!(
+        controller.reserve_video_probes(vec![path.clone()]),
+        vec![path.clone()]
+    );
+    for generation in 2..=4 {
+        controller.model.scan_generation = generation;
+        controller.model.scanning = true;
+        controller
+            .worker_sender
+            .send(WorkerResult::Scan(
+                generation,
+                root.clone(),
+                Err("injected scan failure".into()),
+            ))
+            .unwrap();
+        controller.poll_workers(&Repaint::default());
+        assert!(!controller.model.scanning);
+        assert_eq!(controller.pending_probes.get(&path), Some(&1));
+        // Both preview and scan batches use this admission check. An old
+        // queued/running worker still owns the path after every failed rescan.
+        assert!(
+            controller
+                .reserve_video_probes(vec![path.clone()])
+                .is_empty()
+        );
+        assert!(controller.model.items[0].metadata.is_none());
+        assert!(controller.model.items[0].probe_error.is_none());
+    }
+    // Exercise completion/admission without spawning FFmpeg or timing workers.
+    assert!(controller.finish_video_probe(1, &path, Ok(metadata.clone())));
+    assert!(controller.pending_probes.is_empty());
+    assert!(controller.model.items[0].metadata.is_none());
+    assert_eq!(
+        controller.reserve_video_probes(vec![path.clone(), path.clone()]),
+        vec![path.clone()]
+    );
+    assert_eq!(controller.pending_probes.get(&path), Some(&4));
+    assert!(!controller.finish_video_probe(
+        1,
+        &path,
+        Err(folder::ProbeError::InvalidOutput("late old error".into()),)
+    ));
+    assert_eq!(controller.pending_probes.get(&path), Some(&4));
+    assert!(controller.model.items[0].probe_error.is_none());
+    assert!(!controller.finish_video_probe(4, &path, Ok(metadata)));
+    assert!(controller.pending_probes.is_empty());
+    assert!(controller.model.items[0].metadata.is_some());
+}
+
+#[test]
+fn successful_rescan_waits_for_owned_paths_and_retries_nonselected_sources() {
+    let mut app = video_app();
+    let controller = &mut app.controller;
+    let root = PathBuf::from("/tmp/probe-generation-fixture");
+    controller.model.project_root = Some(root.clone());
+    controller.model.scan_generation = 1;
+    let metadata = controller.model.items[0].metadata.take().unwrap();
+    let mut other = controller.model.items[0].clone();
+    other.absolute_path = root.join("other.mov");
+    other.relative_path = PathBuf::from("other.mov");
+    controller.model.items.push(other);
+    let paths = controller.missing_video_probe_paths();
+    assert_eq!(controller.reserve_video_probes(paths.clone()), paths);
+    controller.model.scan_generation = 2;
+    controller.model.scanning = true;
     controller
         .worker_sender
         .send(WorkerResult::Scan(
             2,
             root,
-            Err("injected scan failure".into()),
+            Ok((
+                folder::ScanReport {
+                    items: controller.model.items.clone(),
+                    warnings: vec![],
+                },
+                vec![],
+            )),
         ))
         .unwrap();
-    controller
-        .worker_sender
-        .send(WorkerResult::Probe(1, path.clone(), Ok(metadata.clone())))
-        .unwrap();
     controller.poll_workers(&Repaint::default());
-    assert!(!controller.model.scanning);
-    assert!(!controller.pending_probes.contains(&path));
-    assert!(controller.model.items[0].metadata.is_none());
-    assert!(controller.model.items[0].probe_error.is_none());
+    assert_eq!(controller.model.selected, Some(0));
+    assert_eq!(controller.pending_probes.len(), 2);
+    assert!(
+        paths
+            .iter()
+            .all(|path| controller.pending_probes.get(path) == Some(&1))
+    );
+    let unselected = &paths[1];
+    assert!(controller.finish_video_probe(1, unselected, Ok(metadata.clone())));
+    assert!(controller.model.items[1].metadata.is_none());
+    assert_eq!(
+        controller.reserve_video_probes(vec![unselected.clone()]),
+        vec![unselected.clone()]
+    );
+    assert!(!controller.finish_video_probe(2, unselected, Ok(metadata)));
+    assert!(controller.model.items[1].metadata.is_some());
+    assert_eq!(controller.pending_probes.get(&paths[0]), Some(&1));
+}
 
-    // A new probe can own the path after the failure; an old error must not
-    // consume its marker or prevent the current generation from completing.
-    assert!(controller.pending_probes.insert(path.clone()));
-    controller
-        .worker_sender
-        .send(WorkerResult::Probe(
-            1,
-            path.clone(),
-            Err(folder::ProbeError::InvalidOutput("late old error".into())),
-        ))
-        .unwrap();
-    controller.poll_workers(&Repaint::default());
-    assert!(controller.pending_probes.contains(&path));
-    assert!(controller.model.items[0].probe_error.is_none());
-    controller
-        .worker_sender
-        .send(WorkerResult::Probe(2, path.clone(), Ok(metadata)))
-        .unwrap();
-    controller.poll_workers(&Repaint::default());
+#[test]
+fn stale_probe_finishing_during_scan_remains_retryable_after_scan_failure() {
+    let mut app = video_app();
+    let controller = &mut app.controller;
+    controller.model.selected = None;
+    controller.model.scan_generation = 1;
+    let path = controller.model.items[0].absolute_path.clone();
+    let metadata = controller.model.items[0].metadata.take().unwrap();
+    controller.reserve_video_probes(vec![path.clone()]);
+    controller.model.scan_generation = 2;
+    controller.model.scanning = true;
+    assert!(!controller.finish_video_probe(1, &path, Ok(metadata.clone())));
+    assert!(controller.pending_probes.is_empty());
+    assert!(controller.model.items[0].metadata.is_none());
+    // ScanErr uses the retained inventory, not just the selected source, when
+    // admitting fresh work after clearing the scanning flag.
+    controller.model.scanning = false;
+    let missing = controller.missing_video_probe_paths();
+    assert_eq!(missing, vec![path.clone()]);
+    assert_eq!(controller.reserve_video_probes(missing), vec![path.clone()]);
+    assert_eq!(controller.pending_probes.get(&path), Some(&2));
+    assert!(!controller.finish_video_probe(2, &path, Ok(metadata)));
     assert!(controller.model.items[0].metadata.is_some());
-    assert!(!controller.pending_probes.contains(&path));
+}
+
+#[test]
+fn stale_probe_for_a_removed_path_retires_without_retrying() {
+    let mut controller = Controller::default();
+    let path = PathBuf::from("/tmp/no-longer-imported.mov");
+    controller.reserve_video_probes(vec![path.clone()]);
+    controller.model.scan_generation = 1;
+    assert!(!controller.finish_video_probe(
+        0,
+        &path,
+        Err(folder::ProbeError::InvalidOutput("old failure".into()),)
+    ));
+    assert!(controller.pending_probes.is_empty());
 }
 
 #[test]
