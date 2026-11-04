@@ -17,11 +17,34 @@ pub enum AppearanceMode {
     Dark,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub enum Language {
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "zh-CN")]
+    SimplifiedChinese,
+    #[serde(rename = "en")]
+    English,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct AppearanceConfig {
+pub struct AppearanceConfig {
     version: u32,
-    mode: AppearanceMode,
+    pub mode: AppearanceMode,
+    #[serde(default)]
+    pub language: Language,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            mode: AppearanceMode::default(),
+            language: Language::default(),
+        }
+    }
 }
 
 pub fn default_path() -> Result<PathBuf, String> {
@@ -44,6 +67,11 @@ fn override_path(value: &OsStr) -> Result<PathBuf, String> {
 
 /// Missing settings use Auto without creating a file or directory.
 pub fn load(path: &Path) -> Result<AppearanceMode, String> {
+    load_config(path).map(|config| config.mode)
+}
+
+/// Read both global browser preferences; old version-1 files follow the browser.
+pub fn load_config(path: &Path) -> Result<AppearanceConfig, String> {
     let contents = match fs::read_to_string(path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -52,7 +80,7 @@ pub fn load(path: &Path) -> Result<AppearanceMode, String> {
             if path.symlink_metadata().is_ok() {
                 return Err("外观配置文件无法读取，原文件已保留".into());
             }
-            return Ok(AppearanceMode::Auto);
+            return Ok(AppearanceConfig::default());
         }
         Err(error) => return Err(format!("无法读取外观配置：{error}")),
     };
@@ -64,13 +92,25 @@ pub fn load(path: &Path) -> Result<AppearanceMode, String> {
             config.version
         ));
     }
-    Ok(config.mode)
+    Ok(config)
 }
 
 /// Publish a complete replacement only after validating the existing file.
 /// Errors leave the requested mode unapplied and preserve existing settings.
 pub fn save(path: &Path, mode: AppearanceMode) -> Result<(), String> {
-    load(path)?;
+    let mut config = load_config(path)?;
+    config.mode = mode;
+    save_config(path, &config)
+}
+
+/// Change language without discarding the saved appearance mode.
+pub fn save_language(path: &Path, language: Language) -> Result<(), String> {
+    let mut config = load_config(path)?;
+    config.language = language;
+    save_config(path, &config)
+}
+
+fn save_config(path: &Path, config: &AppearanceConfig) -> Result<(), String> {
     let filename = path.file_name().ok_or("外观配置路径缺少文件名")?;
     let parent = path.parent().ok_or("外观配置路径缺少目录")?;
     fs::create_dir_all(parent).map_err(|error| format!("无法创建外观配置目录：{error}"))?;
@@ -87,7 +127,7 @@ pub fn save(path: &Path, mode: AppearanceMode) -> Result<(), String> {
         .open(&temporary)
         .map_err(|error| format!("无法创建临时外观配置：{error}"))?;
     let result = (|| {
-        serde_json::to_writer_pretty(&mut file, &AppearanceConfig { version: 1, mode })
+        serde_json::to_writer_pretty(&mut file, config)
             .map_err(|error| format!("无法写入外观配置：{error}"))?;
         file.write_all(b"\n")
             .and_then(|()| file.sync_all())
@@ -142,6 +182,10 @@ mod tests {
     fn missing_appearance_defaults_to_auto_without_writes() {
         let fixture = Fixture::new();
         assert_eq!(load(&fixture.path()).unwrap(), AppearanceMode::Auto);
+        assert_eq!(
+            load_config(&fixture.path()).unwrap().language,
+            Language::Auto
+        );
         assert!(!fixture.0.exists());
     }
 
@@ -157,7 +201,10 @@ mod tests {
             assert_eq!(load(&fixture.path()).unwrap(), mode);
             let json: serde_json::Value =
                 serde_json::from_slice(&fs::read(fixture.path()).unwrap()).unwrap();
-            assert_eq!(json, serde_json::json!({"version":1,"mode":wire}));
+            assert_eq!(
+                json,
+                serde_json::json!({"version":1,"mode":wire,"language":"auto"})
+            );
             assert_eq!(
                 fs::read_dir(fixture.path().parent().unwrap())
                     .unwrap()
@@ -178,10 +225,13 @@ mod tests {
             r#"{"version":1,"mode":"unknown"}"#,
             r#"{"mode":"dark"}"#,
             r#"{"version":1,"mode":"auto","extra":true}"#,
+            r#"{"version":1,"mode":"auto","language":"fr"}"#,
+            r#"{"version":1,"mode":"auto","language":null}"#,
         ] {
             fs::write(fixture.path(), original).unwrap();
             assert!(load(&fixture.path()).is_err());
             assert!(save(&fixture.path(), AppearanceMode::Light).is_err());
+            assert!(save_language(&fixture.path(), Language::English).is_err());
             assert_eq!(fs::read_to_string(fixture.path()).unwrap(), original);
             assert_eq!(
                 fs::read_dir(fixture.path().parent().unwrap())
@@ -189,6 +239,38 @@ mod tests {
                     .count(),
                 1
             );
+        }
+    }
+
+    #[test]
+    fn language_is_backward_compatible_and_mode_changes_preserve_it() {
+        let fixture = Fixture::new();
+        fs::create_dir_all(fixture.path().parent().unwrap()).unwrap();
+        let legacy = r#"{"version":1,"mode":"dark"}"#;
+        fs::write(fixture.path(), legacy).unwrap();
+        let loaded = load_config(&fixture.path()).unwrap();
+        assert_eq!(loaded.mode, AppearanceMode::Dark);
+        assert_eq!(loaded.language, Language::Auto);
+        assert_eq!(fs::read_to_string(fixture.path()).unwrap(), legacy);
+        for (language, wire) in [
+            (Language::English, "en"),
+            (Language::SimplifiedChinese, "zh-CN"),
+            (Language::Auto, "auto"),
+        ] {
+            save_language(&fixture.path(), language).unwrap();
+            assert_eq!(
+                load_config(&fixture.path()).unwrap().mode,
+                AppearanceMode::Dark
+            );
+            save(&fixture.path(), AppearanceMode::Light).unwrap();
+            let loaded = load_config(&fixture.path()).unwrap();
+            assert_eq!(loaded.mode, AppearanceMode::Light);
+            assert_eq!(loaded.language, language);
+            let json: serde_json::Value =
+                serde_json::from_slice(&fs::read(fixture.path()).unwrap()).unwrap();
+            assert_eq!(json["version"], 1);
+            assert_eq!(json["language"], wire);
+            save(&fixture.path(), AppearanceMode::Dark).unwrap();
         }
     }
 

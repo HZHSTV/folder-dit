@@ -5,16 +5,19 @@ use folder::preferences::{FileView, ProjectConfig};
 use folder::tagging::{TagStore, TagTree};
 use std::{fs, path::PathBuf, time::SystemTime};
 
+static FIXTURE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!(
-            "folder-mvc-actions-{}-{}",
+            "folder-mvc-actions-{}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos(),
+            FIXTURE_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         ));
         fs::create_dir_all(&root).unwrap();
         Self(root)
@@ -230,5 +233,90 @@ fn organization_moves_categorized_files_without_overwriting_or_losing_metadata()
         !saved
             .marks
             .contains_key(std::path::Path::new("imports/clip.jpg"))
+    );
+}
+
+#[test]
+fn playback_speed_change_preserves_source_position_range_and_pause_state() {
+    use crate::services::playback::{PlaybackControl, PlaybackState};
+    use std::sync::{Arc, atomic::Ordering, mpsc};
+
+    let fixture = Fixture::new();
+    for playing in [false, true] {
+        let mut controller = Controller::default();
+        controller.model.project_root = Some(fixture.0.clone());
+        controller.model.preview_seconds = 3.25;
+        controller.model.split_in = Some(2.0);
+        controller.model.split_out = Some(8.0);
+        controller.model.is_playing = playing;
+        let control = Arc::new(PlaybackControl::default());
+        if !playing {
+            control.pause();
+        }
+        let (_sender, receiver) = mpsc::sync_channel(2);
+        controller.playback = Some(PlaybackState {
+            control: Arc::clone(&control),
+            receiver,
+        });
+        controller.set_playback_speed(2.0).unwrap();
+        assert!(control.stop.load(Ordering::Relaxed));
+        assert!(controller.playback.is_none());
+        assert_eq!(controller.model.preview_seconds, 3.25);
+        assert_eq!(controller.model.split_in, Some(2.0));
+        assert_eq!(controller.model.split_out, Some(8.0));
+        assert_eq!(controller.model.autoplay_pending, playing);
+        assert_eq!(
+            ProjectConfig::load(&fixture.0)
+                .unwrap()
+                .playback_speed
+                .multiplier(),
+            2.0
+        );
+    }
+}
+
+#[test]
+fn playback_speed_change_does_not_replace_invalid_config_or_mutate_on_save_failure() {
+    let fixture = Fixture::new();
+    let mut controller = Controller::default();
+    controller.model.project_root = Some(fixture.0.clone());
+    let config_path = ProjectConfig::path(&fixture.0);
+    fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    fs::write(&config_path, b"invalid existing configuration").unwrap();
+    controller.model.preview_seconds = 5.0;
+    assert!(controller.set_playback_speed(2.0).is_err());
+    assert_eq!(
+        controller.model.preferences.playback_speed.multiplier(),
+        1.0
+    );
+    assert_eq!(controller.model.preview_seconds, 5.0);
+    assert_eq!(
+        fs::read(&config_path).unwrap(),
+        b"invalid existing configuration"
+    );
+}
+
+#[test]
+fn idle_delay_saves_before_updating_state_and_preserves_invalid_config() {
+    let fixture = Fixture::new();
+    let mut controller = Controller::default();
+    controller.model.project_root = Some(fixture.0.clone());
+    controller.model.preview_seconds = 5.0;
+    controller.model.is_playing = true;
+    controller.set_idle_proxy_delay(60).unwrap();
+    assert_eq!(controller.model.preferences.proxy.idle_seconds, 60);
+    assert_eq!(
+        ProjectConfig::load(&fixture.0).unwrap().proxy.idle_seconds,
+        60
+    );
+    assert_eq!(controller.model.preview_seconds, 5.0);
+    assert!(controller.model.is_playing);
+    let config_path = ProjectConfig::path(&fixture.0);
+    fs::write(&config_path, b"invalid existing configuration").unwrap();
+    assert!(controller.set_idle_proxy_delay(30).is_err());
+    assert_eq!(controller.model.preferences.proxy.idle_seconds, 60);
+    assert_eq!(
+        fs::read(&config_path).unwrap(),
+        b"invalid existing configuration"
     );
 }

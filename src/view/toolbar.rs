@@ -82,11 +82,27 @@ impl FolderApp {
                         self.controller.model.project_root.is_some() && self.controller.model.config_error.is_none(),
                         egui::Checkbox::new(&mut idle_render, "闲时准备代理"),
                     )
-                    .on_hover_text("系统闲置 60 秒后逐个准备项目视频；操作电脑或预览播放时暂停。设置保存在此项目。")
+                    .on_hover_text(format!("系统闲置 {} 秒后逐个准备项目视频；操作电脑或预览播放时暂停。设置保存在此项目。", self.controller.model.preferences.proxy.idle_seconds))
                     .changed()
                 {
                     self.controller.set_idle_proxy_enabled(idle_render);
                 }
+                let mut idle_seconds = self.controller.model.preferences.proxy.idle_seconds;
+                let delay = ui.add_enabled(
+                    self.controller.model.project_root.is_some()
+                        && self.controller.model.config_error.is_none(),
+                    egui::DragValue::new(&mut idle_seconds)
+                        .range(5..=3600)
+                        .speed(1)
+                        .suffix(" 秒")
+                        .prefix("后台准备延迟：")
+                        .update_while_editing(false),
+                ).on_hover_text("输入完成后按 Enter 或离开输入框保存。关闭闲时准备时也可预先设置延迟。");
+                self.view.text_input_focused = delay.has_focus();
+                if idle_seconds != self.controller.model.preferences.proxy.idle_seconds
+                    && let Err(error) = self.controller.set_idle_proxy_delay(idle_seconds) {
+                        self.controller.model.message = error;
+                    }
                 ui.separator();
                 let mut video = self.controller.model.preferences.video;
                 ui.add_enabled_ui(
@@ -117,7 +133,7 @@ impl FolderApp {
                         self.controller.model.message = error;
                     }
                 ui.label("项目：");
-                self.view.text_input_focused = ui
+                self.view.text_input_focused |= ui
                     .add_sized(
                         [360.0, 24.0],
                         egui::TextEdit::singleline(&mut self.controller.model.project_input)

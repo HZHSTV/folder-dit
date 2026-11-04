@@ -3,7 +3,51 @@
  */
 export type TagTree = 'category' | 'shot';
 export type AppearanceMode = 'auto' | 'light' | 'dark';
+export type Language = 'auto' | 'zh-CN' | 'en';
 export type AccelerationMode = 'software' | 'hardware';
+export type PlaybackMode = 'clip' | 'source_tape';
+export type FilterExpression =
+  | { op: 'filter'; filters: FilterCriteria }
+  | { op: 'not'; expr: FilterExpression }
+  | { op: 'and' | 'or'; children: FilterExpression[] };
+export interface AdvancedFilters {
+  mediaType: 'all' | 'video' | 'image';
+  durationMin: number | null;
+  durationMax: number | null;
+  durationMinExclusive: boolean;
+  durationMaxExclusive: boolean;
+  resolution: 'all' | 'sd' | 'hd' | 'full_hd' | 'uhd';
+  frameRateMin: number | null;
+  frameRateMax: number | null;
+  frameRateMinExclusive: boolean;
+  frameRateMaxExclusive: boolean;
+  videoCodec: string;
+  audio: 'all' | 'with' | 'without';
+  classification: 'all' | 'marked' | 'unmarked';
+}
+export interface FilterCriteria {
+  query: string;
+  tagQuery: string;
+  dateFrom: string;
+  dateTo: string;
+  advanced: AdvancedFilters;
+}
+export interface MediaFilters extends FilterCriteria {
+  expression?: FilterExpression;
+}
+export interface SourceTapeSegment {
+  index: number;
+  start: number;
+  duration: number;
+}
+export interface SourceTapeState {
+  segments: SourceTapeSegment[];
+  duration: number;
+  seconds: number | null;
+  excludedCount: number;
+  /** Identifies this exact ordered set of sources and durations. */
+  revision: string;
+}
 export interface TagRule {
   id: number;
   tree: TagTree;
@@ -23,6 +67,7 @@ export interface MediaItem {
   bytes: number;
   width: number | null;
   height: number | null;
+  frameRate: number | null;
   videoCodec: string | null;
   audioCodec: string | null;
   hasAudio: boolean | null;
@@ -43,7 +88,8 @@ export interface OrganizeMove {
 }
 export interface AppState {
   mediaTools: { checking: boolean; error: string | null; platform: string };
-  appearance: { mode: AppearanceMode; error: string | null };
+  appearance: { mode: AppearanceMode; language: Language; error: string | null };
+  /** Host: absolute project root. Guest: display name only, never a filesystem destination. */
   projectRoot: string | null;
   projectGeneration: number;
   items: MediaItem[];
@@ -59,8 +105,9 @@ export interface AppState {
   configError: string | null;
   proxyLocationNeeded: boolean;
   proxyStatus: string | null;
-  preferences: { autoplay: boolean; fileView: 'tree' | 'list'; copyVerifyHash: boolean; idleRender: boolean; hardwareDecode: boolean; hardwareDecodeAvailable: boolean; video: { decode: AccelerationMode; encode: AccelerationMode } };
-  filters: { query: string; tagQuery: string; dateFrom: string; dateTo: string };
+  preferences: { autoplay: boolean; playbackSpeed: number; playbackMode: PlaybackMode; fileView: 'tree' | 'list'; copyVerifyHash: boolean; idleRender: boolean; idleSeconds: number; hardwareDecode: boolean; hardwareDecodeAvailable: boolean; video: { decode: AccelerationMode; encode: AccelerationMode } };
+  filters: MediaFilters;
+  filterRevision: string;
   preview: {
     seconds: number;
     duration: number | null;
@@ -71,11 +118,13 @@ export interface AppState {
     canExport: boolean;
     bufferedRanges: [number, number][];
   };
+  sourceTape: SourceTapeState;
   rules: TagRule[];
 }
 export type Command =
   | { type: 'check_media_tools' }
   | { type: 'appearance'; mode: AppearanceMode }
+  | { type: 'language'; language: Language }
   | { type: 'refresh' }
   | { type: 'prepare_organization' }
   | { type: 'execute_organization' }
@@ -84,15 +133,19 @@ export type Command =
   | { type: 'copy_verification'; enabled: boolean }
   | { type: 'select'; index: number }
   | { type: 'navigate'; forward: boolean }
-  | { type: 'filters'; query: string; tagQuery: string; dateFrom: string; dateTo: string }
+  | { type: 'filters'; query: string; tagQuery: string; expression?: FilterExpression; dateFrom: string; dateTo: string; advanced?: AdvancedFilters; expectedRevision?: string }
   | { type: 'autoplay'; enabled: boolean }
+  | { type: 'playback_speed'; speed: number }
+  | { type: 'playback_mode'; mode: PlaybackMode }
   | { type: 'file_view'; value: 'tree' | 'list' }
   | { type: 'idle_render'; enabled: boolean }
+  | { type: 'idle_delay'; seconds: number }
   | { type: 'hardware_decode'; enabled: boolean }
   | { type: 'video_acceleration'; decode: AccelerationMode; encode: AccelerationMode }
   | { type: 'preview_width'; width: number }
   | { type: 'toggle_playback' }
   | { type: 'seek'; seconds: number }
+  | { type: 'source_tape_seek'; seconds: number; revision: string }
   | { type: 'step'; forward: boolean }
   | { type: 'mark'; markIn: boolean }
   | { type: 'clear_mark'; markIn: boolean }
@@ -132,7 +185,17 @@ export type BackendEvent =
   | { event: 'state'; state: AppState }
   | ImageEvent
   | { id: number; ok: boolean; error?: string };
+export interface BrowserSession {
+  role: 'host' | 'guest';
+  sharing: boolean;
+  addresses: string[];
+  inviteUrl: string | null;
+  commandRevision: number;
+}
 export interface DesktopAPI {
+  getSession(): Promise<BrowserSession>;
+  setSharing(enabled: boolean, address?: string): Promise<BrowserSession>;
+  onSession(callback: (session: BrowserSession) => void): () => void;
   chooseMediaTools(): Promise<void>;
   command(command: Command): Promise<void>;
   chooseProject(): Promise<void>;

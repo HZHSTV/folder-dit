@@ -34,3 +34,5 @@ mod playback_tests;
 
 mod controller_actions_tests;
 mod presentation_tests;
+
+mod source_tape_tests;
