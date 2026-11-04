@@ -465,7 +465,7 @@ test('Source Tape seeks retain their rendered tape revision across queued filter
   let current = '';
   client.onState((next) => { current = next.sourceTape.revision; });
   await until(() => current === firstTape);
-  const filtering = client.command({ type: 'filters', query: 'second', tagQuery: '', dateFrom: '', dateTo: '' });
+  const filtering = client.command({ type: 'filters', query: 'second', tagQuery: '', dateFrom: '', dateTo: '', expectedRevision: 'filters-before-edit' });
   const seeking = client.command({ type: 'source_tape_seek', seconds: 3, revision: current });
   await until(() => release !== undefined);
   tapeRevision = nextTape; commandRevision = 5;

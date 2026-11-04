@@ -543,7 +543,7 @@ fn ipc_snapshot_preserves_tree_order_and_invalid_duration_state() {
     assert_eq!(state["items"][0]["durationState"], "loading");
     assert_eq!(state["visibleIndices"], json!([0]));
     assert_eq!(state["preferences"]["fileView"], "tree");
-    execute(&mut session, json!({"type": "filters", "query": "no match", "tagQuery": "", "dateFrom": "", "dateTo": ""})).unwrap();
+    execute(&mut session, json!({"type": "filters", "query": "no match", "tagQuery": "", "dateFrom": "", "dateTo": "", "expectedRevision":state["filterRevision"]})).unwrap();
     assert_eq!(session.snapshot()["visibleIndices"], json!([]));
 }
 #[test]
@@ -1194,6 +1194,50 @@ fn ipc_source_tape_can_start_without_selection_and_pause_after_filters_remove_ev
 }
 
 #[test]
+fn ipc_filters_require_a_baseline_and_reject_stale_updates_atomically() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let stale_revision = session.controller.model.filter_revision();
+    execute(
+        &mut session,
+        json!({"type":"filters", "query":"source", "tagQuery":"", "dateFrom":"", "dateTo":"", "expectedRevision":stale_revision}),
+    )
+    .unwrap();
+    let baseline = session.snapshot();
+    let proposal = json!({"type":"filters", "query":"replacement", "tagQuery":"Nature", "dateFrom":"20260101", "dateTo":"20261231", "advanced":{"durationMin":1}});
+    for guard in [
+        None,
+        Some(Value::Null),
+        Some(json!(1)),
+        Some(json!("")),
+        Some(json!(stale_revision)),
+    ] {
+        let mut command = proposal.clone();
+        if let Some(guard) = guard {
+            command["expectedRevision"] = guard;
+        }
+        let request = json!({"id":1,"command":command});
+        let result = parse_request(&serde_json::to_vec(&request).unwrap())
+            .map_err(|(_, error)| error)
+            .and_then(|request| session.execute(request.command, &Repaint::default()));
+        assert!(
+            result.is_err(),
+            "accepted an unguarded or stale filter: {request}"
+        );
+        assert_eq!(session.snapshot(), baseline);
+    }
+    let mut current = proposal;
+    current["expectedRevision"] = baseline["filterRevision"].clone();
+    execute(&mut session, current).unwrap();
+    let applied = session.snapshot();
+    assert_eq!(applied["filters"]["query"], "replacement");
+    assert_eq!(applied["filters"]["tagQuery"], "Nature");
+    assert_eq!(applied["filters"]["advanced"]["durationMin"], 1.0);
+    assert_ne!(applied["filterRevision"], baseline["filterRevision"]);
+    assert_eq!(applied["selected"], baseline["selected"]);
+}
+
+#[test]
 fn ipc_advanced_filters_defaults_and_atomic_validation_preserve_sources_and_selection() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
@@ -1210,10 +1254,10 @@ fn ipc_advanced_filters_defaults_and_atomic_validation_preserve_sources_and_sele
     );
     let revision = original["filterRevision"].as_str().unwrap();
     assert_eq!(revision.len(), 64);
-    // Older clients can omit advanced filters and the optional revision guard.
+    // Advanced filters may be omitted, but every wire edit needs its baseline.
     execute(
         &mut session,
-        json!({"type":"filters", "query":"source", "tagQuery":"", "dateFrom":"", "dateTo":""}),
+        json!({"type":"filters", "query":"source", "tagQuery":"", "dateFrom":"", "dateTo":"", "expectedRevision":revision}),
     )
     .unwrap();
     let baseline = session.snapshot();
@@ -1226,7 +1270,7 @@ fn ipc_advanced_filters_defaults_and_atomic_validation_preserve_sources_and_sele
         json!({"frameRateMin":24,"frameRateMax":24,"frameRateMinExclusive":true}),
         json!({"videoCodec":"x".repeat(129)}),
     ] {
-        assert!(execute(&mut session, json!({"type":"filters", "query":"replaced", "tagQuery":"new", "dateFrom":"20260101", "dateTo":"20261231", "advanced":advanced})).is_err());
+        assert!(execute(&mut session, json!({"type":"filters", "query":"replaced", "tagQuery":"new", "dateFrom":"20260101", "dateTo":"20261231", "advanced":advanced, "expectedRevision":baseline["filterRevision"]})).is_err());
         let after = session.snapshot();
         assert_eq!(after["filters"], baseline["filters"]);
         assert_eq!(after["filterRevision"], baseline["filterRevision"]);
@@ -1254,6 +1298,7 @@ fn ipc_advanced_filters_defaults_and_atomic_validation_preserve_sources_and_sele
 
 #[test]
 fn ipc_advanced_filters_reject_unknown_enums_fields_and_wrong_numeric_types() {
+    let revision = crate::model::AppModel::default().filter_revision();
     for advanced in [
         json!({"mediaType":"audio"}),
         json!({"resolution":"4k"}),
@@ -1263,7 +1308,7 @@ fn ipc_advanced_filters_reject_unknown_enums_fields_and_wrong_numeric_types() {
         json!({"frameRateMax":"NaN"}),
         json!({"unsupported":true}),
     ] {
-        let request = json!({"id":1, "command":{"type":"filters", "query":"", "tagQuery":"", "dateFrom":"", "dateTo":"", "advanced":advanced}});
+        let request = json!({"id":1, "command":{"type":"filters", "query":"", "tagQuery":"", "dateFrom":"", "dateTo":"", "advanced":advanced, "expectedRevision":revision}});
         assert!(
             parse_request(&serde_json::to_vec(&request).unwrap()).is_err(),
             "accepted {request}"
@@ -1276,11 +1321,12 @@ fn ipc_filter_expression_validates_atomically_and_omits_absent_expression() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
     assert!(session.snapshot()["filters"].get("expression").is_none());
+    let revision = session.controller.model.filter_revision();
     let expression = json!({"op":"or", "children":[
         {"op":"filter","filters":{"query":"source"}},
         {"op":"filter","filters":{"advanced":{"mediaType":"image"}}}
     ]});
-    execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":expression})).unwrap();
+    execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":expression,"expectedRevision":revision})).unwrap();
     let baseline = session.snapshot();
     assert_eq!(
         baseline["filters"]["expression"],
@@ -1296,7 +1342,7 @@ fn ipc_filter_expression_validates_atomically_and_omits_absent_expression() {
         json!({"op":"filter","filters":{"dateFrom":"20260102","dateTo":"20260101"}}),
         json!({"op":"filter","filters":{"dateTo":"20260230"}}),
     ] {
-        assert!(execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":invalid})).is_err());
+        assert!(execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":invalid,"expectedRevision":baseline["filterRevision"]})).is_err());
         assert_eq!(session.snapshot()["filters"], baseline["filters"]);
         assert_eq!(
             session.snapshot()["filterRevision"],
@@ -1309,7 +1355,7 @@ fn ipc_filter_expression_validates_atomically_and_omits_absent_expression() {
         json!({"dateFrom":"20260101"}),
         json!({"advanced":{"durationMin":0}}),
     ] {
-        let mut command = json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":expression});
+        let mut command = json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":expression,"expectedRevision":baseline["filterRevision"]});
         command
             .as_object_mut()
             .unwrap()
@@ -1332,6 +1378,7 @@ fn ipc_filter_expression_validates_atomically_and_omits_absent_expression() {
 
 #[test]
 fn ipc_filter_expression_rejects_untyped_leaves_and_nested_criteria_expressions() {
+    let revision = crate::model::AppModel::default().filter_revision();
     for expression in [
         json!({"op":"tag","value":"Nature"}),
         json!({"op":"filter","filters":{"expression":{"op":"filter","filters":{}}}}),
@@ -1339,7 +1386,7 @@ fn ipc_filter_expression_rejects_untyped_leaves_and_nested_criteria_expressions(
         json!({"op":"not","children":[]}),
         json!({"op":"or","children":[],"extra":true}),
     ] {
-        let request = json!({"id":1,"command":{"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":expression}});
+        let request = json!({"id":1,"command":{"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":expression,"expectedRevision":revision}});
         assert!(
             parse_request(&serde_json::to_vec(&request).unwrap()).is_err(),
             "accepted {request}"
@@ -1358,14 +1405,15 @@ fn ipc_filter_expression_ingress_enforces_depth_and_node_boundaries_atomically()
     }
     let at_node_limit = json!({"op":"or","children":vec![leaf.clone(); 63]});
     for valid in [at_depth_limit.clone(), at_node_limit] {
-        execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":valid})).unwrap();
+        let revision = session.controller.model.filter_revision();
+        execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":valid,"expectedRevision":revision})).unwrap();
     }
     let baseline = session.snapshot();
     for invalid in [
         json!({"op":"not","expr":at_depth_limit}),
         json!({"op":"or","children":vec![leaf; 64]}),
     ] {
-        let error = execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":invalid})).unwrap_err();
+        let error = execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":invalid,"expectedRevision":baseline["filterRevision"]})).unwrap_err();
         assert!(error.contains("64") && error.contains("8"), "{error}");
         let after = session.snapshot();
         assert_eq!(after["filters"], baseline["filters"]);
@@ -1375,6 +1423,7 @@ fn ipc_filter_expression_ingress_enforces_depth_and_node_boundaries_atomically()
 
 #[test]
 fn ipc_json_preparse_rejects_deep_expressions_before_typed_deserialization() {
+    let revision = crate::model::AppModel::default().filter_revision();
     // Construct raw JSON, so the test itself never recursively builds or drops a
     // 2,000-node Value/FilterExpression before exercising the actual IPC parser.
     let expression = format!(
@@ -1384,7 +1433,7 @@ fn ipc_json_preparse_rejects_deep_expressions_before_typed_deserialization() {
         "}".repeat(2_000)
     );
     let request = format!(
-        r#"{{"id":1,"command":{{"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":{expression}}}}}"#
+        r#"{{"id":1,"command":{{"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expectedRevision":"{revision}","expression":{expression}}}}}"#
     );
     let (id, error) = parse_request(request.as_bytes()).unwrap_err();
     assert_eq!(id, 0);

@@ -128,6 +128,30 @@ def run(binary: Path):
                 require(status == 404, "Guest accessed an owner endpoint")
             print("PASS default-off sharing, private binding, separate tokens, origin checks, and guest permissions", flush=True)
 
+            # A fresh transport revision must not replace a draft's filter baseline.
+            current = snapshot(host.origin, host.token)
+            previous_filter_revision = current["state"]["filterRevision"]
+            filter_command = {"type": "filters", "query": "one", "tagQuery": "", "dateFrom": "", "dateTo": ""}
+            status, filtered = command(host.origin, host.token, current["state"], current["session"],
+                                       {**filter_command, "expectedRevision": previous_filter_revision})
+            require(status == 200 and filtered["state"]["filters"]["query"] == "one", "Guarded owner filter failed")
+            for target_origin, target_token in ((host.origin, host.token), (origin, token)):
+                for guard in ({}, {"expectedRevision": None}, {"expectedRevision": previous_filter_revision}):
+                    current = snapshot(target_origin, target_token)
+                    status, _ = command(target_origin, target_token, current["state"], current["session"],
+                                        {**filter_command, "query": "two", **guard})
+                    require(status == 400, "Missing, null, or stale filter baseline was accepted")
+                    unchanged = snapshot(target_origin, target_token)
+                    for key in ("filters", "filterRevision", "selected", "sourceTape"):
+                        require(unchanged["state"][key] == current["state"][key], f"Rejected filter baseline changed {key}")
+                    require(unchanged["session"]["commandRevision"] == current["session"]["commandRevision"],
+                            "Rejected filter baseline changed the transport revision")
+            current = snapshot(origin, token)
+            status, guest = command(origin, token, current["state"], current["session"],
+                                    {**filter_command, "query": "", "expectedRevision": current["state"]["filterRevision"]})
+            require(status == 200 and len(guest["state"]["visibleIndices"]) == 2, "Guarded guest clear did not restore media")
+            print("PASS required filter baselines, independent stale-draft guards, and valid guest clear", flush=True)
+
             status, selected = command(origin, token, guest["state"], guest["session"], {"type": "select", "index": 0})
             require(status == 200 and selected["state"]["selected"] == 0, "Guest selection was not synchronized")
             check_guest_paths(selected)

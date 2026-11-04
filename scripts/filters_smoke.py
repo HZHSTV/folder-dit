@@ -97,7 +97,7 @@ def create_video(path: Path, *, size: str, rate: int, seconds: int, audio: bool)
     subprocess.run([*args, str(path)], check=True, capture_output=True, timeout=30)
 
 
-def check_expression_ingress(binary: Path, root: Path) -> None:
+def check_expression_ingress(binary: Path, root: Path, revision: str) -> None:
     """Malformed expressions must not terminate the actual JSONL command loop."""
     environment = os.environ.copy()
     for key, name in [("FOLDER_PROJECT_REGISTRY", "ingress-registry.tsv"),
@@ -110,7 +110,8 @@ def check_expression_ingress(binary: Path, root: Path) -> None:
         # serialize the malicious depth. The last proposal is only ~40 KiB.
         expression = '{"op":"not","expr":' * depth + '{"op":"filter","filters":{}}' + '}' * depth
         requests.append('{"id":' + str(index * 2 + 1) + ',"command":{"type":"filters",'
-                        '"query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":'
+                        '"query":"","tagQuery":"","dateFrom":"","dateTo":"",'
+                        '"expectedRevision":' + json.dumps(revision) + ',"expression":'
                         + expression + '}}')
         requests.append(json.dumps({"id": index * 2 + 2, "command": {"type": "snapshot"}}))
     process = subprocess.run([str(binary), "ipc"], input="\n".join(requests) + "\n",
@@ -133,7 +134,6 @@ def check_expression_ingress(binary: Path, root: Path) -> None:
 def run(binary: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="folder-filters-smoke-") as directory:
         root = Path(directory)
-        check_expression_ingress(binary, root)
         project = root / "media"
         project.mkdir()
         create_video(project / "alpha-one.mp4", size="640x360", rate=24, seconds=1, audio=True)
@@ -150,6 +150,7 @@ def run(binary: Path) -> None:
             host.start()
             initial = wait_for_media(host)
             require(initial["state"]["filters"] == empty_filters(), "Default filters were not empty")
+            check_expression_ingress(binary, root, initial["state"]["filterRevision"])
             indices = {item["name"]: item["index"] for item in initial["state"]["items"]}
             alpha, beta = indices["alpha-one.mp4"], indices["beta-two.mp4"]
             require(len(visible(initial)) == 4, "Unfiltered media was excluded")
@@ -259,6 +260,13 @@ def run(binary: Path) -> None:
             apply(host, empty_filters(), revision=baseline, expected=400)
             after = snapshot(host)
             require(after["state"]["filters"] == applied["state"]["filters"], "Stale draft overwrote a newer filter")
+            for guard in ({}, {"expectedRevision": None}, {"expectedRevision": ""}):
+                command(host, {"type": "filters", **empty_filters(), **guard}, after, expected=400)
+                unchanged = snapshot(host)
+                for key in ("filters", "filterRevision", "selected", "sourceTape"):
+                    require(unchanged["state"][key] == after["state"][key], f"Rejected baseline changed {key}")
+                require(unchanged["session"]["commandRevision"] == after["session"]["commandRevision"],
+                        "Rejected baseline changed the command revision")
             # Legacy omitted advanced fields reset to defaults, and a guarded clear restores all sources.
             command(host, {"type": "filters", "query": "", "tagQuery": "", "dateFrom": "", "dateTo": "",
                           "expectedRevision": after["state"]["filterRevision"]})

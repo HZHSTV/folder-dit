@@ -133,7 +133,7 @@ export type Command =
   | { type: 'copy_verification'; enabled: boolean }
   | { type: 'select'; index: number }
   | { type: 'navigate'; forward: boolean }
-  | { type: 'filters'; query: string; tagQuery: string; expression?: FilterExpression; dateFrom: string; dateTo: string; advanced?: AdvancedFilters; expectedRevision?: string }
+  | { type: 'filters'; query: string; tagQuery: string; expression?: FilterExpression; dateFrom: string; dateTo: string; advanced?: AdvancedFilters; expectedRevision: string }
   | { type: 'autoplay'; enabled: boolean }
   | { type: 'playback_speed'; speed: number }
   | { type: 'playback_mode'; mode: PlaybackMode }

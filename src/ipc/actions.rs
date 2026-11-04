@@ -177,7 +177,7 @@ impl Session {
                         advanced,
                     },
                     expression.map(|expression| *expression),
-                    expected_revision.as_deref(),
+                    Some(&expected_revision),
                 )?;
             }
             Command::Autoplay { enabled } => {

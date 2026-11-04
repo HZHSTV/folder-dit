@@ -132,7 +132,8 @@ def run(binary: Path) -> None:
             print("PASS guest cross-segment/boundary seeks, original source indices, paused/playing intent, and host-generated proxies", flush=True)
 
             old_revision = owner["state"]["sourceTape"]["revision"]
-            filtered = send(host.origin, host.token, {"type": "filters", "query": "02-second", "tagQuery": "", "dateFrom": "", "dateTo": ""})
+            filtered = send(host.origin, host.token, {"type": "filters", "query": "02-second", "tagQuery": "", "dateFrom": "", "dateTo": "",
+                                                   "expectedRevision": owner["state"]["filterRevision"]})
             filtered_tape = filtered["state"]["sourceTape"]
             require(len(filtered_tape["segments"]) == 1 and filtered_tape["segments"][0]["index"] == second_index, "Tape did not follow filtered media order")
             require(filtered_tape["revision"] != old_revision, "Filtering did not invalidate the tape revision")

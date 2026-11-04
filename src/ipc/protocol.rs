@@ -62,8 +62,7 @@ pub(super) enum Command {
         date_to: String,
         #[serde(default)]
         advanced: AdvancedFilters,
-        #[serde(default)]
-        expected_revision: Option<String>,
+        expected_revision: String,
     },
     Autoplay {
         enabled: bool,
