@@ -1,6 +1,7 @@
 //! Validated JSONL wire messages. Keep synchronized with desktop/shared/protocol.ts.
-use folder::appearance::AppearanceMode;
-use folder::preferences::{AccelerationMode, FileView};
+use crate::model::{AdvancedFilters, FilterExpression};
+use folder::appearance::{AppearanceMode, Language};
+use folder::preferences::{AccelerationMode, FileView, PlaybackMode};
 use folder::tagging::{TagRule, TagTree};
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +11,14 @@ pub(super) struct Request {
     pub id: u64,
     pub command: Command,
     pub expected_generation: Option<u64>,
+    pub expected_selection: Option<SelectionGuard>,
+}
+
+/// A wrapper distinguishes an omitted guard from an explicitly empty selection.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SelectionGuard {
+    pub index: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -22,6 +31,9 @@ pub(super) struct Request {
 pub(super) enum Command {
     Appearance {
         mode: AppearanceMode,
+    },
+    Language {
+        language: Language,
     },
     CheckMediaTools,
     MediaToolsLocation {
@@ -44,17 +56,36 @@ pub(super) enum Command {
     Filters {
         query: String,
         tag_query: String,
+        #[serde(default)]
+        expression: Option<Box<FilterExpression>>,
         date_from: String,
         date_to: String,
+        #[serde(default)]
+        advanced: AdvancedFilters,
+        #[serde(default)]
+        expected_revision: Option<String>,
     },
     Autoplay {
         enabled: bool,
+    },
+    PlaybackSpeed {
+        speed: f64,
+    },
+    PlaybackMode {
+        mode: PlaybackMode,
+    },
+    SourceTapeSeek {
+        seconds: f64,
+        revision: String,
     },
     FileView {
         value: FileView,
     },
     IdleRender {
         enabled: bool,
+    },
+    IdleDelay {
+        seconds: u64,
     },
     HardwareDecode {
         enabled: bool,

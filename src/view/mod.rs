@@ -23,10 +23,17 @@ use formatting::*;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-#[derive(Default)]
 pub(crate) struct FolderApp {
     pub(crate) controller: Controller,
     pub(crate) view: ViewState,
+}
+impl Default for FolderApp {
+    fn default() -> Self {
+        Self {
+            controller: Controller::clip_only(),
+            view: ViewState::default(),
+        }
+    }
 }
 #[derive(Default)]
 pub(crate) struct ViewState {

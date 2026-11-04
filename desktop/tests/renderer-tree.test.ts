@@ -23,6 +23,7 @@ function item(
     bytes: 0,
     width: null,
     height: null,
+    frameRate: null,
     videoCodec: null,
     audioCodec: null,
     hasAudio: null,
