@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Folder DIT is a desktop application for browsing, tagging, and assigning display names to local photo and video collections. Its React, TypeScript, and Ant Design interface opens in your default browser. A Rust host serves the interface on the local loopback address and connects to the existing Rust controller and media services through a child process. The original egui interface and a small command-line interface remain available. Application interfaces and command output are currently in Simplified Chinese.
+Folder DIT is a desktop application for browsing, tagging, and assigning display names to local photo and video collections. Its React, TypeScript, and Ant Design interface opens in your default browser. A Rust host serves the owner interface on the local loopback address and connects to the existing Rust controller and media services through a child process. Optional local-network sharing lets colleagues join the same workspace in their browsers. The original egui interface and a small command-line interface remain available. The browser interface supports Simplified Chinese and English. The original egui interface and command-line diagnostics remain primarily in Simplified Chinese.
 
 The Cargo package and executable are named `folder`.
 
@@ -25,7 +25,7 @@ npm install
 npm run dev
 ```
 
-`npm run dev` builds the TypeScript/React interface and Rust executable, then automatically opens the interface in your default browser. The Rust host serves compiled local files; this command does not provide hot reload, so rerun it after source changes. The initial screen waits for a project folder and does not automatically scan a directory. The first build downloads dependencies and compiles bundled SQLite. Use the top-right power button (**关闭应用**, Close app) to stop the local host and its media workers. For terminal launches, keep the command running while using the browser tab; Ctrl+C in that terminal also stops the app.
+`npm run dev` builds the TypeScript/React interface and Rust executable, then automatically opens the interface in your default browser. The Rust host serves compiled local files; this command does not provide hot reload, so rerun it after source changes. The initial screen waits for a project folder and does not automatically scan a directory. The first build downloads dependencies and compiles bundled SQLite. Use **文件 → 关闭应用** (File → Close app) to stop the local host and its media workers. For terminal launches, keep the command running while using the browser tab; Ctrl+C in that terminal also stops the app.
 
 To build without launching, then open the built browser interface:
 
@@ -70,13 +70,19 @@ An owner can sign, notarize, and package the macOS app by manually running **Des
 
 ## Use the desktop app
 
-1. Click **选择项目文件夹** (Choose project folder). The app registers the folder and recursively lists recognized images and videos. If the project has no saved proxy location, choose whether to store proxies inside the project or in another folder. Click **代理位置** (Proxy location) in the toolbar to change this choice later.
-2. Select a file to view its preview and available metadata. Videos play automatically by default. Turn off **自动播放视频** (Autoplay videos) to show a still preview on selection; the setting is saved for this project across launches. Click the preview or **播放** (Play) to start playback, and use the time slider to seek. Metadata and previews load in background workers.
-3. Open **标签规则** (Tag rules) to create a hierarchy of **分类** (Category) tags and a separate **镜头类别** (Shot type) hierarchy. Rules can have keyboard shortcuts.
+1. Click **选择项目文件夹** (Choose project folder). The app registers the folder and recursively lists recognized images and videos. If the project has no saved proxy location, choose whether to store proxies inside the project or in another folder. Use **设置 → 代理位置** (Settings → Proxy location) to change this choice later.
+2. Select a file to view its preview and available metadata. Videos play automatically by default. Turn off **设置 → 偏好设置 → 自动播放视频** (Settings → Preferences → Autoplay videos) to show a still preview on selection; the setting is saved for this project across launches. Click the preview or **播放** (Play) to start playback, and use the time slider to seek. Metadata and previews load in background workers.
+3. Open **项目 → 标签规则** (Project → Tag rules) to create a hierarchy of **分类** (Category) tags and a separate **镜头类别** (Shot type) hierarchy. Rules can have keyboard shortcuts.
 4. Apply tags to the selected file using its tag buttons or assigned shortcuts. Search by source filename/path or display name, applied tag, or an inclusive `YYYYMMDD` date range.
 5. Use **生成名称 (R)** (Generate name) for the selected categorized file, or **批量生成名称** (Generate names in bulk) for all categorized files in the project. Bulk generation skips uncategorized files and is not limited to the current search results. These actions save display names in SQLite without changing files on disk.
 
-Use **外观** (Appearance) in the browser interface to choose **跟随系统** (Auto), **浅色** (Light), or **深色** (Dark). Auto is the default and follows changes to the browser/system color scheme while the app is open. The choice is a personal preference shared across projects and remembered after restarting the app.
+The browser workspace places a compact preview at upper left and media management at upper right, with a full-width media strip beneath them. Classification controls sit below the preview; additional metadata is collapsed by default on the right. Source paths and display labels remain separate. The top **文件** (File), **项目** (Project), **工作区** (Workspace), and **设置** (Settings) menus hold project operations, layout controls, and infrequently changed settings.
+
+Drag the dividers to resize the upper and lower panels, or adjust row heights around the media strip. Use **工作区** (Workspace) to choose **均衡布局** (Balanced), **预览优先** (Preview focused), or **分类优先** (Classification focused), show or hide individual panels, and restore the default layout. A focused divider supports arrow keys, larger steps with Shift, and Home/End for its size limits. Layout choices apply only to this browser while the page remains open; they reset on reload and do not change collaborators’ layouts. Narrow windows stack the visible panels instead of showing draggable dividers.
+
+Use **设置 → 偏好设置 → 语言 / Language** (Settings → Preferences → Language) to choose **跟随浏览器** (Follow browser), **简体中文**, or **English**. Follow browser is the default: it uses the first supported Chinese/English language in the browser preferences and falls back to English. The host saves its choice globally across projects and launches; collaborators can choose a language for their own browser session independently. Native dialog titles follow the resolved host-browser language; operating-system controls and external diagnostics retain their own language.
+
+Use **设置 → 偏好设置 → 外观** (Settings → Preferences → Appearance) to choose **跟随系统** (Auto), **浅色** (Light), or **深色** (Dark). Auto is the default and follows changes to the browser/system color scheme while the app is open. The choice is a personal preference shared across projects and remembered after restarting the app.
 
 The media panel defaults to **目录树** (Directory tree), with expandable folders built from the imported media paths. Switch to **列表** (List) for a flat view; the choice is remembered for the project. Searches show only branches containing matching files. In tree view, next/previous keyboard navigation follows the tree's file order and opens the selected file's parent folders.
 
@@ -86,13 +92,60 @@ On Windows, when a move needs to copy file data (for example, across volumes), t
 
 Video thumbnails, including tree leaves, show a duration badge in the bottom-right corner: `MM:SS`, or `H:MM:SS` for clips lasting at least an hour. `…` means metadata is loading; `--:--` means the duration is unavailable. Image thumbnails have no duration badge.
 
+### Compact media search
+
+Enter filename/display-name text and filter conditions in the media panel’s search box, then press Enter or click Search. Expand the small syntax-help disclosure for examples. Combine any conditions with uppercase `AND`, `OR`, `NOT`, and parentheses; lowercase words remain filename text. `NOT` binds first, then `AND`, then `OR`; adjacent conditions imply `AND`. Repeating a qualifier is valid, including multiple tags. Bare filename words stay one case-insensitive substring until an operator or qualifier separates them. Quote literal operator words, parentheses, or colons, such as `"camera: interview"` or `"AND"`.
+
+```text
+type:video AND (tag:"interview" OR tag:"b-roll")
+(codec:h264 OR codec:hevc) duration:10..60 audio:yes
+tag:"interview" AND tag:"outdoors" AND NOT classified:no
+"camera A" (resolution:1080p OR resolution:4k) fps:>=24
+```
+
+Autocomplete offers filter names (`type:`, `duration:`, `fps:`, `resolution:`, `codec:`, `audio:`, `classified:`, `tag:`, and `date:`), then common values. Choosing a filter name continues into its value suggestions. `tag:` uses the project’s category and shot-type names. Suggestions insert text with quoting when needed; they never apply the search. Enter chooses an open suggestion, and Enter after completion applies the query.
+
+Compact chips inside the search field show the current draft’s conditions, operators, and parentheses on one line. Long queries scroll horizontally within the field. Editing uses a standard text input in that same field; click a chip to select its exact original syntax for editing. Clicking a chip does not delete a condition. Typing and chip selection leave changes pending until Search or Enter submits the query.
+
+Supported qualifiers include `type:video|image`, `duration:>10` / `duration:>=10` / `duration:10..60`, `fps:>=24` / `fps:24..60`, `resolution:sd|720p|1080p|4k`, `codec:h264`, `audio:yes|no`, `classified:yes|no`, `tag:"interview"`, and `date:YYYY-MM-DD..YYYY-MM-DD` (or `date:>=YYYY-MM-DD` / `date:<=YYYY-MM-DD`). Duration values use seconds by default, with optional `s`, `m`, or `h` units. Frame rates use fps without units. Numeric comparisons preserve strict `>`/`<` versus inclusive `>=`/`<=`; plain ranges include both endpoints. Mixed ranges such as `duration:>10..<60` exclude either marked endpoint. Unknown qualifiers, invalid values, and incomplete expressions report an error without applying the draft.
+
+Resolution uses the shorter image edge, so landscape and portrait videos use the same tiers: `sd` below 720 pixels, `720p` from 720 to below 1080, `1080p` from 1080 to below 2160, and `4k` from 2160 upward. Codec names match exactly, ignoring case. A tag condition matches an applied category or shot-type name; Classified requires a category tag. Duration, frame rate, codec, and audio conditions match only videos with the required known metadata. Unknown audio presence does not match `audio:no`. `NOT` inverts a condition, so negated metadata conditions can include sources with missing metadata; add other conditions when you need to narrow them. Results may change as metadata finishes loading.
+
+Clear resets and applies all criteria. Filters affect the library, media strip, next/previous navigation, and Source Tape together. They are shared with collaborators for the current app session and are not saved as project preferences; switching to another project clears them. If shared filters change while editing, reload the current filters before applying the draft. A stale draft is rejected instead of overwriting another person’s changes.
+
+### Local-network collaboration
+
+The host runs the installed Folder DIT application and opens a project. Click **局域网协作** (Local-network collaboration), choose this computer's private IPv4 address, then **开启局域网共享** (Enable local-network sharing). Copy the invitation link to colleagues on the same trusted network; they open it in a browser. The host must keep Folder DIT and its owner browser tab open. Internet access, cloud accounts, guest installations, shared-folder mounts, and guest FFmpeg installations are unnecessary. If a connection fails, check the selected network address and the host firewall's permission for Folder DIT.
+
+Everyone shares one selection, playback position, filters, and tag/display-name state. Guests can browse, control preview playback, set range markers, and edit the selected media's classification and display labels. The host retains project opening, settings, tag-rule editing, database import/export, range export, file organization, Trash, and application shutdown. Conflicting stale edits are rejected so a delayed command cannot silently apply to another selected source. This is a shared workspace, not independent per-user playheads or multiple app instances writing directly to a NAS database.
+
+The host centrally generates, caches, and decodes proxies; guest browsers receive the resulting preview images and thumbnails. Guests do not generate proxies or download the original media. Audio plays on the host through `ffplay`; guest browsers currently receive no audio stream. Project files and SQLite stay on the host, with all durable edits routed through its Rust controller.
+
+Guest responses contain the project name and relative media paths. Host filesystem locations, organization plans/reports, and detailed process/database diagnostics remain on the host; guests are directed there for error details.
+
+Sharing is off at startup and uses a separate invitation token over HTTP on the selected private interface. Use it only on a trusted local network: the connection is not encrypted and anyone with the link has guest editing access. **关闭共享并撤销邀请** (Stop sharing and revoke invitation) disables the current invitation; enabling sharing again creates a new one. Changing projects or shutting down the host also revokes it. The owner API remains on loopback, and this feature does not publish a site or expose a cloud backend.
+
+### Clip and Source Tape timelines
+
+The two icons in the preview heading switch between **单素材模式** (Clip mode) and **源磁带模式** (Source Tape mode). Clip mode is the default. The host saves the mode per project and shares it with collaborators; switching modes preserves the selected source and its playback position.
+
+Source Tape places the currently filtered videos in the media view’s tree or list order on one continuous timeline. Segment boundaries and names identify each source. Drag the playhead or use the previous/next segment buttons to move between sources. Only videos with a known, supported positive duration appear; the excluded count includes images and sources whose durations are still loading or unavailable. Filtering, changing view order, or newly available metadata can change the tape. A seek based on an outdated tape is rejected instead of targeting a different source.
+
+Playback advances to the next tape segment when the current video finishes and stops at the final segment. Seeking across segments preserves playing or paused state. Paused Left/Right frame steps can cross segment boundaries. The blue buffer indicator and I/O marks describe only the current source, offset to its position in the tape. Range export remains limited to that source; Source Tape does not join files or export a multi-source edit. Preparing an uncached next source may introduce a pause between clips.
+
+The legacy `gui` view keeps single-clip playback and frame stepping because it has only a source-local timeline. It preserves the saved browser timeline mode, including when another preference is changed.
+
+### Playback speed
+
+The centered playback row has separate **Slower playback** and **Faster playback** icon buttons. They step through **0.25×, 0.5×, 0.75×, 1×, 1.25×, 1.5×, 2×, or 4×**. Click the displayed speed below the row to reset to 1×. The host saves this choice per project; missing settings default to 1×. Changing speed preserves the source position, pause state, and I/O marks, and adjusts host audio tempo with playback. Seeking, displayed timestamps, frame stepping, and exported ranges continue to use source time. Speed changes do not alter originals, exported playback speed, or the proxy cache's encoding parameters. Finish or cancel an export before changing speed.
+
 ### Video preview proxies
 
 Playback uses reusable H.264 `.ts` proxy chunks of up to two seconds at 24 fps. With hardware encoding selected, preview encoding first tries available H.264 hardware encoders (VideoToolbox on macOS; NVENC, QSV, or AMF on Windows), then falls back to software if hardware is busy, fails, or stops making progress. Encoding has time limits and remains cancellable. Hardware encoding targets 500 kbps; the software fallback uses CRF 32. Both use a 500 kbps VBV maximum rate and a 1 Mb buffer to reduce proxy size. Short clips and container overhead can make the measured average bitrate higher. Selecting a video immediately starts preparing its current chunk in the background, even with autoplay off. Pressing Play reuses that preparation instead of restarting it. After the current chunk is ready, the app keeps buffering the rest of the selected video from the playhead onward, including while paused. It does not wait until playback approaches the next chunk. An uncached position can still require FFmpeg processing, but preparation begins before you press Play and later visits reuse the completed chunk.
 
 Seeking restarts background preparation at the new position; switching files or changing preview resolution cancels obsolete work. Current playback and preview requests take priority over the selected video's background preparation. Proxies contain video only; audio is played from the original file with `ffplay`. Proxy resolution follows the preview size. Changes to the source path, file size, modification time, or proxy resolution prevent reuse of an incompatible cached chunk.
 
-**闲时准备代理** (Prepare proxies while idle) is enabled by default and saved per project as `proxy.idle_render`. While the app remains open, 60 seconds without keyboard or pointer input anywhere in the current desktop session allows it to prepare the other project videos, one at a time, after the selected video has finished buffering. Input or foreground preview/playback work cancels the current background chunk promptly; completed chunks remain reusable, and preparation resumes during a later idle period. Idle preparation of other videos pauses when the 512 MiB cache budget is full instead of evicting and regenerating the library. This toggle controls idle preparation of other videos; the selected video always buffers ahead. Idle detection measures input inactivity, not CPU load or power state.
+**闲时准备代理** (Prepare proxies while idle) is enabled by default and saved per project as `proxy.idle_render`. While the app remains open, the default 15 seconds without keyboard or pointer input anywhere in the current desktop session allows it to prepare the other project videos, one at a time, after the selected video has finished buffering. Input or foreground preview/playback work cancels the current background chunk promptly; completed chunks remain reusable, and preparation resumes during a later idle period. Idle preparation of other videos pauses when the 512 MiB cache budget is full instead of evicting and regenerating the library. The host can change the delay under **设置 → 偏好设置** (Settings → Preferences), from 5 to 3600 whole seconds, saved per project as `proxy.idle_seconds`. Finish editing with Enter or by leaving the field; typing does not save intermediate digits. The delay remains editable while idle preparation is off. The optional native GUI exposes the same setting as **后台准备延迟** (Background preparation delay). This delay and toggle control idle preparation of other videos; the selected video always buffers ahead immediately. Idle detection measures input inactivity, not CPU load or power state.
 
 **视频处理** (Video processing) offers independent **视频解码** (Decode) and **视频编码** (Encode) selectors: **软件** (Software) or **硬件优先** (Prefer hardware), saved per project as `video.decode` and `video.encode`. Windows uses D3D11VA decoding and tries NVENC, QSV, then AMF encoding; macOS uses VideoToolbox. Unavailable/busy hardware and unsupported sources fall back to software. Decoding applies to video thumbnails, proxy creation, still previews, playback, and range export; encoding applies to proxies and range export. Cached playback and still previews allow five seconds per hardware frame before retrying in software; software frame reads and decoder exit waits are also bounded. Pausing does not consume a frame's timeout. Windows defaults to software decoding; macOS defaults to hardware decoding. Both default to hardware-first encoding. Changing modes cancels old preview/buffering work and prepares the same position, preserving pause state; each mode combination has its own cache identity. Finish or cancel an export before changing modes. Legacy `proxy.hardware_decode` remains readable; explicit `video` settings take precedence.
 
@@ -104,7 +157,7 @@ Proxy generation and playback are local; the app does not upload proxies to a cl
 
 Select a video with a known duration, seek to its start point, and press **I** or **标记入点 (I)** (Mark in). Seek to its end point and press **O** or **标记出点 (O)** (Mark out). The timeline fills the available preview-panel width and resizes with it; compact current-time and duration readouts appear on a separate row. Compact white opposing brackets mark In and Out around a neutral range band, with a distinct red playhead showing the current position. Both points must be marked within the video duration. Reversed points swap automatically, whether you mark Out before an existing In or In after an existing Out; equal points remain invalid for export. Use **清除入点** (Clear in) or **清除出点** (Clear out) to remove one marker, or **清除范围** (Clear range) to remove both. Marking and clearing only change the range selection; they do not alter the media file.
 
-While paused, use **Left/Right** to refine the playhead by one 24 fps preview frame (`1/24` second) before marking a boundary. This advances preview time rather than indexing native source frames. Holding an arrow repeats the step, including with timeline focus; steps clamp at the video start and end. Arrows do not seek during playback, text editing, or open dialogs.
+While paused, use **Left/Right** to refine the playhead by one 24 fps preview frame (`1/24` second) before marking a boundary. This advances preview time rather than indexing native source frames. Holding an arrow repeats the step, including with timeline focus; Clip mode clamps steps at the video start and end; Source Tape steps can cross into the previous or next eligible video. Arrows do not seek during playback, text editing, or open dialogs.
 
 Click **导出选中范围…** (Export selected range) or **分割视频** (Split video) and choose a new MP4 destination in the Save As dialog. FFmpeg exports the range from the original source using H.264 with AAC audio when present. Software encoding uses CRF 18; hardware export uses encoder-specific quality targets (NVENC CQ 18, QSV global quality 18, AMF QP 18, VideoToolbox quality 70). Hardware quality and file size are not identical to CRF 18. The original video stays unchanged, and existing destination files are never overwritten. Export runs in the background and can be canceled from the status bar.
 
@@ -189,7 +242,7 @@ Each media project keeps its active database, settings, default proxies, and mig
 
 SQLite may also create WAL and shared-memory sidecar files. The recent-project index is stored at `~/.folder/projects.tsv` (`HOME`, falling back to `USERPROFILE`); it records project names and paths, not active tag metadata. Project IDs in that index are derived from the project path.
 
-The global appearance preference is stored separately at `~/.folder/appearance.json`, for example `{"version":1,"mode":"auto"}`. The supported modes are `"auto"`, `"light"`, and `"dark"`. A missing file defaults to Auto; an invalid existing file is preserved and reported as an error. Appearance does not change project configuration or the database schema; active media metadata remains inside each project.
+Global appearance and host-language preferences are stored separately at `~/.folder/appearance.json`, for example `{"version":1,"mode":"auto","language":"auto"}`. The supported appearance modes are `"auto"`, `"light"`, and `"dark"`; `language` accepts `"auto"`, `"zh-CN"`, and `"en"`. Older version-1 files without `language` follow the browser. Missing settings default to Auto for both fields; invalid existing data is preserved and reported as an error. Changing appearance preserves language, and changing language preserves appearance. Appearance does not change project configuration or the database schema; active media metadata remains inside each project.
 
 For isolated development or smoke-test sessions, set `FOLDER_PROJECT_REGISTRY` and `FOLDER_APPEARANCE_CONFIG` to separate absolute temporary file paths. The first changes only the recent-project index, and the second changes only the appearance preference file. Leave both unset for normal use.
 
@@ -203,18 +256,21 @@ Playback, media view, and proxy settings use `.dit-folder/config.json`. For exam
 {
   "version": 1,
   "autoplay": true,
+  "playback_speed": 1.0,
+  "playback_mode": "clip",
   "file_view": "tree",
   "copy_verify_hash": true,
   "video": { "decode": "software", "encode": "hardware" },
   "proxy": {
     "directory": ".dit-folder/proxies",
     "idle_render": true,
+    "idle_seconds": 15,
     "hardware_decode": false
   }
 }
 ```
 
-`autoplay` defaults to enabled. `video.decode` and `video.encode` accept `"software"` or `"hardware"`; defaults are described above. The optional `file_view` accepts `"tree"` or `"list"` and defaults to `"tree"` when omitted. Relative proxy paths are resolved from the project root, not from `.dit-folder`; an absolute path can place proxies elsewhere. The location chooser uses `<project>/.dit-folder/proxies` for the in-project option or `<chosen-folder>/.folder-dit-proxies` for a custom folder. Changing autoplay, media view, idle preparation, video processing modes, or proxy location saves it to this JSON file. The location prompt appears only when the project has no saved proxy location.
+`autoplay` defaults to enabled. Optional `playback_speed` defaults to `1.0` and accepts only the presets listed above; invalid values are reported instead of silently replaced. Optional `playback_mode` accepts `"clip"` (default) or `"source_tape"`. `video.decode` and `video.encode` accept `"software"` or `"hardware"`; defaults are described above. The optional `file_view` accepts `"tree"` or `"list"` and defaults to `"tree"` when omitted. Relative proxy paths are resolved from the project root, not from `.dit-folder`; an absolute path can place proxies elsewhere. The location chooser uses `<project>/.dit-folder/proxies` for the in-project option or `<chosen-folder>/.folder-dit-proxies` for a custom folder. Changing autoplay, playback speed, timeline mode, media view, idle preparation, video processing modes, or proxy location saves it to this JSON file. The location prompt appears only when the project has no saved proxy location.
 
 The scanner skips `.dit-folder`, legacy `dit-config.json`, `.folder-dit-proxies` directories, temporary `.folder-dit-export-*.tmp.mp4` and `.folder-encoder-*` files, and the configured cache location, so generated metadata, proxy chunks, and temporary media files do not appear as source media. Proxy data is disposable; the database, config, and backups are not. A config is created when project settings are saved or migrated, rather than during compilation.
 
@@ -292,12 +348,13 @@ The desktop application keeps the Rust model and controller behind two view impl
 
 ```mermaid
 flowchart LR
-    React[Browser: React + TypeScript + Ant Design] <-->|Authenticated loopback HTTP| Host[Rust browser host]
+    React[Owner browser: React + TypeScript + Ant Design] <-->|Authenticated loopback HTTP| Host[Rust browser host]
+    Guests[Guest browsers] <-->|Opt-in restricted private-network HTTP| Host
     Host <-->|JSON Lines over stdin/stdout| Rust[Rust controller + model]
     Rust --> Services[SQLite + media services + FFmpeg]
 ```
 
-The Rust host serves static assets on loopback, manages native file dialogs and the backend child process, and opens the default browser. The frontend adapter exposes a typed `window.folder` API and authenticates same-origin API requests with a per-launch token obtained from the URL fragment. The browser has no direct Node.js, filesystem, or shell access. Application state and preview images return as protocol events; project data and media processing remain in Rust. The host is local-only and requires no cloud service.
+The Rust host serves static assets on loopback, manages native file dialogs and the backend child process, and opens the default browser. The frontend adapter exposes a typed `window.folder` API and authenticates same-origin API requests with a per-launch token obtained from the URL fragment. The browser has no direct Node.js, filesystem, or shell access. Application state and preview images return as protocol events; project data and media processing remain in Rust. Optional collaboration adds a separate restricted listener on a chosen private IPv4 interface. The owner endpoint stays on loopback. Guest commands share the same controller, carry project/selection guards, and use command revisions to reject stale edits. No cloud service is required.
 
 The source responsibilities are:
 
@@ -306,7 +363,7 @@ The source responsibilities are:
 | Model | `src/model.rs` | Application state and domain selectors, with no egui dependency |
 | Controller | `src/controller/` | Application actions, worker lifecycle, playback coordination, persistence, and explicit file mutations |
 | Browser view | `desktop/renderer/` | React components, Ant Design controls, preview rendering, and input adaptation |
-| Browser host | `src/browser.rs`, `src/browser/`, `build.rs` | Embedded assets, authenticated loopback API, native dialogs, browser launch, and backend lifecycle |
+| Browser host | `src/browser.rs`, `src/browser/`, `build.rs` | Embedded assets, authenticated owner/guest APIs, revocable LAN sharing, native dialogs, browser launch, and backend lifecycle |
 | Typed bridge | `desktop/shared/protocol.ts` | Commands, state snapshots, image events, and the browser API contract |
 | Rust IPC adapter | `src/ipc.rs`, `src/ipc/` | Validated command dispatch, controller ticks, state/image events, and transport cleanup |
 | Original view | `src/view/` | egui panels, dialogs, textures, timeline rendering, and input adaptation |
@@ -323,7 +380,7 @@ cargo test --locked
 cargo fmt --all -- --check
 ```
 
-After `npm run build`, run `python3 scripts/browser_smoke.py` to exercise the compiled browser host with a temporary recent-project registry and no media project. Use `--binary target/release/folder` to check a release executable; on Windows use `python` and the `.exe` path. This checks HTTP/IPC integration and embedded assets without opening native dialogs.
+After `npm run build`, run `python3 scripts/browser_smoke.py` to exercise the compiled browser host with a temporary recent-project registry and no media project. Use `--binary target/release/folder` to check a release executable; on Windows use `python` and the `.exe` path. This checks HTTP/IPC integration and embedded assets without opening native dialogs. `python3 scripts/filters_smoke.py` requires working FFmpeg tools and generates temporary media to test combined filters, mixed boolean expressions, source-tape mapping, invalid/stale filter rejection, and unchanged sources; it does not enable LAN sharing. Run `python3 scripts/collaboration_smoke.py` to check owner/guest permissions, concurrent-edit guards, invitation revocation, and persistence using temporary media and settings. It needs a private IPv4 interface and briefly opens sharing on it, then cleans up. Both HTTP clients run on this computer; this does not establish second-device firewall or browser compatibility.
 
 Application regression tests live under `src/tests/`; library tests use inline modules and dedicated files such as `src/tagging_schema_tests.rs`. Media tests generate temporary videos with FFmpeg to exercise proxy generation, playback, and range export. Tests that return early when FFmpeg cannot start do not verify those media features in that environment. Use the running interface affected by a change to check selection, duration badges, seeking, playback controls, range export, display names, and saved settings. Frontend type checks and IPC tests do not replace visible browser verification or checks of the actual packaged application. Keep the English and Simplified Chinese README and repository guide synchronized when behavior changes.
 

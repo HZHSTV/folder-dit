@@ -131,6 +131,19 @@ impl Controller {
         };
         self.set_video_acceleration(video)
     }
+    pub(crate) fn set_idle_proxy_delay(&mut self, seconds: u64) -> Result<(), String> {
+        self.organization_guard()?;
+        folder::preferences::validate_idle_seconds(seconds)?;
+        let root = self.model.project_root.as_ref().ok_or("尚未选择项目")?;
+        let mut config = self.model.preferences.clone();
+        config.proxy.idle_seconds = seconds;
+        config.save(root)?;
+        self.model.preferences = config;
+        if let Some(worker) = &self.idle_proxy {
+            worker.set_idle_seconds(seconds);
+        }
+        Ok(())
+    }
     pub(crate) fn update_idle_proxy(&mut self, context: &Repaint) {
         if self.organization_running() {
             return;
@@ -184,7 +197,7 @@ impl Controller {
             if scope.sources.is_empty() {
                 return;
             }
-            self.idle_proxy = Some(IdleProxyWorker::start(
+            self.idle_proxy = Some(IdleProxyWorker::start_with_idle_seconds(
                 scope
                     .sources
                     .iter()
@@ -192,6 +205,7 @@ impl Controller {
                     .collect(),
                 Arc::clone(&scope.cache),
                 scope.size,
+                self.model.preferences.proxy.idle_seconds,
             ));
             self.idle_proxy_scope = Some(scope);
         }

@@ -422,6 +422,7 @@ fn run_cancellable(command: &mut Command, cancel: &AtomicBool) -> Result<Output,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -482,17 +483,7 @@ mod tests {
                     return None;
                 }
             }
-            let root = std::env::temp_dir().join(format!(
-                "folder-video-export-test-{}-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos(),
-                NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir_all(&root).unwrap();
-            let fixture = Self(root);
+            let fixture = Self::empty();
             let output = Command::new(ffmpeg()).args([
                 "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=red:s=160x90:r=24:d=3",
                 "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3", "-vf",
@@ -506,6 +497,20 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
             Some(fixture)
+        }
+
+        fn empty() -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "folder-video-export-test-{}-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos(),
+                NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&root).unwrap();
+            Self(root)
         }
 
         fn source(&self) -> PathBuf {
@@ -551,27 +556,78 @@ mod tests {
             path
         }
 
-        fn wait_for_active_output(&self) {
+        fn wait_for_active_output(
+            &self,
+            worker: thread::JoinHandle<Result<(), String>>,
+            cancel: &AtomicBool,
+        ) -> thread::JoinHandle<Result<(), String>> {
             let started = Instant::now();
             loop {
-                if fs::read_dir(&self.0).unwrap().any(|entry| {
-                    let entry = entry.unwrap();
-                    entry
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with(".folder-encoder-")
-                        && entry.path().extension().is_some_and(|value| value == "ts")
-                        && entry.metadata().is_ok_and(|metadata| metadata.len() > 0)
-                }) {
-                    return;
+                if worker.is_finished() {
+                    panic!(
+                        "export finished before active output was observed: {:?}",
+                        worker.join()
+                    );
                 }
-                assert!(
-                    started.elapsed() < Duration::from_secs(15),
-                    "export did not start producing a temporary file"
-                );
+                if fs::read_dir(&self.0)
+                    .unwrap()
+                    .any(|entry| is_active_output(&entry.unwrap()))
+                {
+                    return worker;
+                }
+                if started.elapsed() >= Duration::from_secs(15) {
+                    cancel.store(true, Ordering::Relaxed);
+                    panic!(
+                        "export did not start producing a temporary file: {:?}",
+                        worker.join()
+                    );
+                }
                 thread::sleep(Duration::from_millis(5));
             }
         }
+    }
+
+    fn is_active_output(entry: &fs::DirEntry) -> bool {
+        entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".folder-encoder-")
+            && entry.path().extension().is_some_and(|value| value == "ts")
+            // Windows directory entries cache file length and can remain zero
+            // while FFmpeg has its writer open. Query the actual file handle.
+            && fs::File::open(entry.path())
+                .and_then(|file| file.metadata())
+                .is_ok_and(|metadata| metadata.len() > 0)
+    }
+
+    #[test]
+    fn active_output_detects_growth_while_the_writer_remains_open() {
+        let fixture = Fixture::empty();
+        let path = fixture.0.join(".folder-encoder-live.ts");
+        let mut writer = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        let entry = fs::read_dir(&fixture.0).unwrap().next().unwrap().unwrap();
+        assert!(!is_active_output(&entry));
+        writer.write_all(b"encoded bytes").unwrap();
+        writer.flush().unwrap();
+        // Readiness must observe the live file even if this older directory
+        // entry still describes the empty file enumerated before the write.
+        assert!(is_active_output(&entry));
+        drop(writer);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "export finished before active output was observed: Ok(Err(\"injected encoder admission failure\"))"
+    )]
+    fn active_output_wait_reports_an_early_worker_error() {
+        let fixture = Fixture::empty();
+        let cancel = AtomicBool::new(false);
+        let worker = thread::spawn(|| Err("injected encoder admission failure".into()));
+        let _worker = fixture.wait_for_active_output(worker, &cancel);
     }
 
     impl Drop for Fixture {
@@ -701,7 +757,7 @@ mod tests {
                 &worker_cancel,
             )
         });
-        fixture.wait_for_active_output();
+        let worker = fixture.wait_for_active_output(worker, &cancel);
         cancel.store(true, Ordering::Relaxed);
         let error = worker.join().unwrap().unwrap_err();
         assert!(error.contains("取消"), "{error}");
@@ -718,16 +774,12 @@ mod tests {
         let source = fixture.long_source();
         let destination = fixture.0.join("raced.mp4");
         let worker_destination = destination.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
         let worker = thread::spawn(move || {
-            export_video_range(
-                &source,
-                &worker_destination,
-                0.0,
-                12.0,
-                &AtomicBool::new(false),
-            )
+            export_video_range(&source, &worker_destination, 0.0, 12.0, &worker_cancel)
         });
-        fixture.wait_for_active_output();
+        let worker = fixture.wait_for_active_output(worker, &cancel);
         fs::write(&destination, b"created by another operation").unwrap();
         assert!(worker.join().unwrap().is_err());
         assert_eq!(

@@ -1,4 +1,4 @@
-import type { Command } from "../shared/protocol";
+import type { Command, TagRule } from "../shared/protocol";
 
 type KeyInput = Pick<
   KeyboardEvent,
@@ -17,12 +17,39 @@ export interface KeyboardContext {
   timeline: boolean;
   button: boolean;
   video: boolean;
+  tapePlayable?: boolean;
   playing: boolean;
   shortcuts: ReadonlySet<string>;
 }
 export interface KeyboardAction {
   /** Null consumes a browser key without issuing an app command (e.g. held Space). */
   command: Command | null;
+}
+
+/** Guests send only explicit permitted actions; generic shortcuts can invoke
+ * host-only file operations. Match the controller's built-in key precedence. */
+export function guestCommand(
+  command: Command,
+  context: {
+    video: boolean;
+    duration: number | null;
+    rules: readonly Pick<TagRule, "id" | "shortcut">[];
+  },
+): Command | null {
+  if (command.type === "trash") return null;
+  if (command.type !== "shortcut") return command;
+  const key = command.key;
+  if (
+    context.video &&
+    context.duration !== null &&
+    Number.isFinite(context.duration) &&
+    context.duration > 0 &&
+    (key === "I" || key === "O")
+  ) return { type: "mark", markIn: key === "I" };
+  if (key === "R") return { type: "generate_label" };
+  if (key === "D") return null;
+  const rule = context.rules.find((entry) => entry.shortcut === key);
+  return rule ? { type: "apply_tag", id: rule.id } : null;
 }
 
 /** Browser defaults are consumed only for keys owned by the selected media/app. */
@@ -34,7 +61,7 @@ export function keyboardAction(
     return null;
   const unmodified =
     !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
-  if (context.video && unmodified && event.code === "Space") {
+  if ((context.video || context.tapePlayable) && unmodified && event.code === "Space") {
     return { command: event.repeat ? null : { type: "toggle_playback" } };
   }
   if (

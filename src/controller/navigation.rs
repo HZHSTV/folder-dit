@@ -16,20 +16,7 @@ impl Controller {
     }
 
     pub(crate) fn navigate_media(&mut self, forward: bool, repaint: &Repaint) {
-        let matching = self
-            .model
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| self.item_matches_search(item));
-        let visible: Vec<usize> = if self.model.preferences.file_view == FileView::Tree {
-            MediaTree::from_paths(
-                matching.map(|(index, item)| (index, item.relative_path.as_path())),
-            )
-            .file_indices()
-        } else {
-            matching.map(|(index, _)| index).collect()
-        };
+        let visible = self.model.visible_media_indices();
         if visible.is_empty() {
             return;
         }
@@ -56,6 +43,9 @@ impl Controller {
     }
 
     pub(crate) fn toggle_selected_playback(&mut self, repaint: &Repaint) {
+        if self.start_source_tape_if_needed(repaint) {
+            return;
+        }
         if let Some(item) = self
             .model
             .selected

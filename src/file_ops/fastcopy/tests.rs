@@ -100,33 +100,7 @@ fn fixture_copy_cancellable(
         options,
         cancelled,
         |source, staging, _| {
-            let actual = command(
-                Path::new("FastCopy.exe"),
-                source,
-                staging,
-                options.verify_hash,
-            );
-            // Reuse this test executable as an isolated subprocess fixture. All
-            // actual FastCopy arguments still cross the Windows process boundary;
-            // only the test runner's selector is prepended. No installed app needed.
-            let mut helper = Command::new(env::current_exe()?);
-            helper
-                .args([
-                    "--exact",
-                    "file_ops::fastcopy::tests::copy_process_fixture",
-                    "--ignored",
-                    "--",
-                ])
-                .args(actual.get_args())
-                .env("FOLDER_TEST_COPY_MODE", mode)
-                .env(
-                    "FOLDER_TEST_COPY_VERIFY",
-                    if options.verify_hash { "yes" } else { "no" },
-                )
-                .creation_flags(0x08000000)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
+            let mut helper = fixture_command(source, staging, mode, options.verify_hash)?;
             run_command(
                 &mut helper,
                 Duration::from_secs(if mode == "hang" { 1 } else { 10 }),
@@ -134,6 +108,132 @@ fn fixture_copy_cancellable(
             )
         },
     )
+}
+
+fn fixture_command(
+    source: &Path,
+    staging: &Path,
+    mode: &str,
+    verify_hash: bool,
+) -> io::Result<Command> {
+    let actual = command(Path::new("FastCopy.exe"), source, staging, verify_hash);
+    // Exercise the actual FastCopy arguments through a real Windows process.
+    let mut helper = Command::new(env::current_exe()?);
+    helper
+        .args([
+            "--exact",
+            "file_ops::fastcopy::tests::copy_process_fixture",
+            "--ignored",
+            "--",
+        ])
+        .args(actual.get_args())
+        .env("FOLDER_TEST_COPY_MODE", mode)
+        .env(
+            "FOLDER_TEST_COPY_VERIFY",
+            if verify_hash { "yes" } else { "no" },
+        )
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Ok(helper)
+}
+
+#[test]
+fn delayed_job_assignment_cannot_admit_an_unowned_copy_descendant() {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZATION_SYNCHRONIZE,
+        WaitForSingleObject,
+    };
+
+    let fixture = CopyFixture::new();
+    let source = fixture.0.join("source.mp4");
+    let staging = fixture.0.join("staging");
+    fs::write(&source, b"preserved original").unwrap();
+    fs::create_dir(&staging).unwrap();
+    let ready = source.with_extension("copy-ready");
+    let job = new_job().unwrap();
+    let child =
+        spawn_suspended(&mut fixture_command(&source, &staging, "cancel_tree", true).unwrap())
+            .unwrap();
+    let mut process = CopyProcess { child, job };
+    // Deliberately widen the old spawn-to-assignment window. No fixture code
+    // may execute (or create its writer descendant) until the Job owns it.
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(!ready.exists());
+    assert!(!staging.join("source.mp4").exists());
+    process.assign_and_resume().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pid = loop {
+        if let Ok(pid) = fs::read_to_string(&ready)
+            && let Ok(pid) = pid.parse::<u32>()
+        {
+            break pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "FastCopy descendant did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let raw = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZATION_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    assert!(!raw.is_null());
+    let descendant = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut member = 0;
+    assert_ne!(
+        unsafe {
+            IsProcessInJob(
+                descendant.as_raw_handle(),
+                process.job.as_raw_handle(),
+                &mut member,
+            )
+        },
+        0
+    );
+    assert_ne!(member, 0, "copy descendant escaped the cancellation Job");
+    let members = seal_and_capture_job_processes(&process.job).unwrap();
+    assert!(
+        members.len() >= 2,
+        "retain both parent and descendant handles"
+    );
+    // Setting the shutdown limit below the existing member count must retain
+    // those members while refusing any later admission into the same Job.
+    let mut late = CopyProcess {
+        child: spawn_suspended(
+            &mut fixture_command(&source, &staging, "cancel_tree", true).unwrap(),
+        )
+        .unwrap(),
+        job: new_job().unwrap(),
+    };
+    let admitted = unsafe {
+        AssignProcessToJobObject(process.job.as_raw_handle(), late.child.as_raw_handle())
+    };
+    late.terminate_and_reap(Duration::from_secs(2)).unwrap();
+    // Rejected admission can retain its accounting slot until the last process
+    // handle closes, even after the process itself has terminated.
+    drop(late);
+    assert_eq!(admitted, 0, "shutdown Job admitted another process");
+    process.terminate_and_reap(Duration::from_secs(2)).unwrap();
+    for member in members {
+        assert_eq!(
+            unsafe { WaitForSingleObject(member.as_raw_handle(), 0) },
+            WAIT_OBJECT_0,
+            "cleanup returned before a retained Job member terminated"
+        );
+    }
+    assert_eq!(
+        unsafe { WaitForSingleObject(descendant.as_raw_handle(), 0) },
+        WAIT_OBJECT_0
+    );
+    assert_eq!(fs::read(source).unwrap(), b"preserved original");
 }
 
 #[test]

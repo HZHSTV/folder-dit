@@ -3,7 +3,7 @@
 //! Workers deliver raw frames and notify their caller through a callback; this
 //! service has no dependency on the desktop UI or texture lifecycle.
 
-use folder::preferences::AccelerationMode;
+use folder::preferences::{AccelerationMode, PlaybackSpeed};
 use folder::proxy::{CHUNK_FRAMES, PROXY_FPS, ProxyCache, ProxyChunk, ProxySize};
 use folder::video_decode::CachedFrameReader;
 use std::path::PathBuf;
@@ -21,6 +21,8 @@ pub(crate) struct PlaybackState {
 #[derive(Default)]
 pub(crate) struct PlaybackControl {
     pub(crate) stop: AtomicBool,
+    /// Published only after normal decoder EOF, never on errors or cancellation.
+    pub(crate) completed: AtomicBool,
     pub(crate) paused: Mutex<bool>,
     pub(crate) wake: Condvar,
     decode_clock: Mutex<DecodeClock>,
@@ -249,16 +251,32 @@ impl PlaybackControl {
 
     #[cfg(test)]
     pub(crate) fn wait_for_frame(&self, deadline: &mut Instant) -> bool {
-        self.wait_for_frame_with_poll(deadline, || Ok(()))
-            .unwrap_or(false)
+        self.wait_for_frame_with_poll(
+            deadline,
+            Duration::from_secs_f64(1.0 / PROXY_FPS),
+            || Ok(()),
+        )
+        .unwrap_or(false)
     }
 
     fn wait_for_frame_with_poll(
         &self,
         deadline: &mut Instant,
+        frame_interval: Duration,
+        poll: impl FnMut() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        self.wait_for_frame_with_rebase(deadline, frame_interval, poll, || self.stop_audio())
+    }
+
+    fn wait_for_frame_with_rebase(
+        &self,
+        deadline: &mut Instant,
+        frame_interval: Duration,
         mut poll: impl FnMut() -> Result<(), String>,
+        mut rebase_audio: impl FnMut(),
     ) -> Result<bool, String> {
         const POLL: Duration = Duration::from_millis(20);
+        let mut was_paused = false;
         loop {
             // Supervise outside the pause lock: validation/recovery can perform
             // file I/O and read the clock while UI pause/resume/stop stay free.
@@ -271,10 +289,30 @@ impl PlaybackControl {
                 return Ok(false);
             }
             let delay = if *paused {
-                *deadline = Instant::now();
+                was_paused = true;
                 POLL
             } else {
-                let remaining = deadline.saturating_duration_since(Instant::now());
+                let now = Instant::now();
+                // Polling, mutex contention or a paused wait can outlast a frame.
+                // Rebase here, after that work, so the next frame does not catch
+                // up to a deadline from before the stall or the resume.
+                if was_paused || now.saturating_duration_since(*deadline) > frame_interval {
+                    drop(paused);
+                    // Keep audio and video aligned without holding the UI's
+                    // pause lock while waiting for the audio process to exit.
+                    rebase_audio();
+                    let paused = self.paused.lock().map_err(|_| "播放状态不可用")?;
+                    if self.stop.load(Ordering::Relaxed) {
+                        return Ok(false);
+                    }
+                    *deadline = Instant::now();
+                    if *paused {
+                        was_paused = true;
+                        continue;
+                    }
+                    return Ok(true);
+                }
+                let remaining = deadline.saturating_duration_since(now);
                 if remaining.is_zero() {
                     return Ok(true);
                 }
@@ -288,7 +326,12 @@ impl PlaybackControl {
         }
     }
 
-    pub(crate) fn start_audio(&self, path: &std::path::Path, seconds: f64) -> Result<(), String> {
+    pub(crate) fn start_audio(
+        &self,
+        path: &std::path::Path,
+        seconds: f64,
+        speed: PlaybackSpeed,
+    ) -> Result<(), String> {
         let paused = self.paused.lock().map_err(|_| "播放状态不可用")?;
         if *paused || self.stop.load(Ordering::Relaxed) {
             return Ok(());
@@ -310,6 +353,8 @@ impl PlaybackControl {
                     "-ss",
                 ])
                 .arg(format!("{seconds:.9}"))
+                .arg("-af")
+                .arg(audio_tempo_filter(speed))
                 .arg(path)
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -320,12 +365,41 @@ impl PlaybackControl {
     }
 }
 
+fn audio_tempo_filter(speed: PlaybackSpeed) -> String {
+    // Keep each pitch-preserving stage within 0.5..=2.0. In particular,
+    // atempo values above 2 can skip samples instead of blending them.
+    match speed.multiplier() {
+        0.25 => "atempo=0.5,atempo=0.5".into(),
+        4.0 => "atempo=2,atempo=2".into(),
+        value => format!("atempo={value}"),
+    }
+}
+
 pub(crate) struct ProxyDecoderInput {
     pub(crate) path: PathBuf,
     pub(crate) offset_seconds: f64,
     pub(crate) has_audio: bool,
+    pub(crate) playback_speed: PlaybackSpeed,
     pub(crate) proxy_size: ProxySize,
     pub(crate) cache: Arc<ProxyCache>,
+}
+
+struct FramePacing {
+    deadline: Instant,
+    interval: Duration,
+}
+
+impl FramePacing {
+    fn new(speed: PlaybackSpeed, deadline: Instant) -> Self {
+        Self {
+            deadline,
+            interval: Duration::from_secs_f64(1.0 / (PROXY_FPS * speed.multiplier())),
+        }
+    }
+
+    fn advance(&mut self) {
+        self.deadline += self.interval;
+    }
 }
 
 pub(crate) fn run_proxy_decoder(
@@ -338,18 +412,18 @@ pub(crate) fn run_proxy_decoder(
         path,
         offset_seconds,
         has_audio,
+        playback_speed,
         proxy_size,
         cache,
     } = input;
     let mut prefetch: Option<thread::JoinHandle<Result<Option<ProxyChunk>, String>>> = None;
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> Result<bool, String> {
         let (mut index, mut skip) = seek_frame(offset_seconds)?;
-        let frame_interval = Duration::from_secs_f64(1.0 / PROXY_FPS);
+        let mut pacing = FramePacing::new(playback_speed, Instant::now());
         let mut audio_enabled = has_audio;
-        let mut deadline = Instant::now();
         loop {
             if !control.wait_until_playing() {
-                return Ok(());
+                return Ok(false);
             }
             let chunk = if let Some(worker) = prefetch.take() {
                 if !worker.is_finished() {
@@ -360,10 +434,10 @@ pub(crate) fn run_proxy_decoder(
                 cache.ensure_chunk(&path, index, proxy_size, &control.stop, &control.encoder)?
             };
             let Some(chunk) = chunk else {
-                return Ok(());
+                return Ok(true);
             };
             if !control.wait_until_playing() {
-                return Ok(());
+                return Ok(false);
             }
             // The next chunk is the only speculative work, even for very long clips.
             let full_chunk = chunk.frame_count == CHUNK_FRAMES;
@@ -392,20 +466,19 @@ pub(crate) fn run_proxy_decoder(
             )?;
             for frame_index in 0..chunk.frame_count {
                 if control.stop.load(Ordering::Relaxed) {
-                    return Ok(());
+                    return Ok(false);
                 }
                 let mut rgba = vec![0; proxy_size.width * proxy_size.height * 4];
                 decoder.read_frame(&mut rgba)?;
                 if frame_index < skip {
                     continue;
                 }
-                // A cold chunk or a slow decoder can stall. Rebase video and audio together.
-                if Instant::now().saturating_duration_since(deadline) > frame_interval {
-                    control.stop_audio();
-                    deadline = Instant::now();
-                }
-                if !control.wait_for_frame_with_poll(&mut deadline, || decoder.poll())? {
-                    return Ok(());
+                if !control.wait_for_frame_with_poll(
+                    &mut pacing.deadline,
+                    pacing.interval,
+                    || decoder.poll(),
+                )? {
+                    return Ok(false);
                 }
                 let seconds = chunk.start_seconds + frame_index as f64 / PROXY_FPS;
                 match sender.try_send(PlaybackEvent::Frame(PlaybackFrame {
@@ -414,27 +487,32 @@ pub(crate) fn run_proxy_decoder(
                     size: proxy_size,
                 })) {
                     Ok(()) => {
-                        if audio_enabled && let Err(error) = control.start_audio(&path, seconds) {
+                        if audio_enabled
+                            && let Err(error) = control.start_audio(&path, seconds, playback_speed)
+                        {
                             audio_enabled = false;
                             let _ = sender.try_send(PlaybackEvent::Warning(error));
                         }
                         repaint();
                     }
                     Err(mpsc::TrySendError::Full(_)) => {}
-                    Err(mpsc::TrySendError::Disconnected(_)) => return Ok(()),
+                    Err(mpsc::TrySendError::Disconnected(_)) => return Ok(false),
                 }
-                deadline += frame_interval;
+                pacing.advance();
             }
             decoder.finish()?;
             drop(decoder);
             if !full_chunk {
-                return Ok(());
+                return Ok(true);
             }
             index += 1;
             skip = 0;
         }
     })();
     let cancelled = control.stop.load(Ordering::Relaxed);
+    if matches!(result, Ok(true)) && !cancelled {
+        control.completed.store(true, Ordering::Release);
+    }
     control.stop();
     let _ = finish_process(&control.process, true);
     if let Some(worker) = prefetch {
@@ -454,6 +532,233 @@ mod supervision_tests {
     use super::*;
 
     #[test]
+    fn playback_speed_scales_frame_deadlines_without_a_wall_clock_limit() {
+        let origin = Instant::now();
+        // One second of source frames must occupy these wall-clock durations.
+        // Checking the production schedule catches ignored/reversed fast rates
+        // without requiring the OS or a decoder to finish within a time limit.
+        for (rate, expected_micros) in [
+            (0.25, 4_000_000),
+            (0.5, 2_000_000),
+            (0.75, 1_333_333),
+            (1.0, 1_000_000),
+            (1.25, 800_000),
+            (1.5, 666_667),
+            (2.0, 500_000),
+            (4.0, 250_000),
+        ] {
+            let mut pacing = FramePacing::new(PlaybackSpeed::try_from(rate).unwrap(), origin);
+            for _ in 0..24 {
+                pacing.advance();
+            }
+            let expected = Duration::from_micros(expected_micros);
+            let actual = pacing.deadline.duration_since(origin);
+            assert!(
+                actual.abs_diff(expected) < Duration::from_micros(1),
+                "{rate}× scheduled one source second as {actual:?}, expected {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resumed_frame_rebases_after_a_delayed_paused_poll() {
+        let control = PlaybackControl::default();
+        control.pause();
+        let mut deadline = Instant::now();
+        let mut polls = 0;
+        let mut resumed_at = None;
+        assert!(
+            control
+                .wait_for_frame_with_poll(
+                    &mut deadline,
+                    Duration::from_secs_f64(1.0 / PROXY_FPS),
+                    || {
+                        polls += 1;
+                        if polls == 2 {
+                            // The worker was descheduled after its last paused poll.
+                            // Resume must not retain that old wall-clock deadline.
+                            thread::sleep(Duration::from_millis(100));
+                            control.resume();
+                            resumed_at = Some(Instant::now());
+                        }
+                        Ok(())
+                    }
+                )
+                .unwrap()
+        );
+        assert!(
+            deadline >= resumed_at.unwrap(),
+            "resume retained a stale frame deadline"
+        );
+    }
+
+    #[test]
+    fn single_resume_rebases_audio_once_and_the_next_frame_waits() {
+        use std::cell::Cell;
+
+        let control = PlaybackControl::default();
+        control.pause();
+        let interval = Duration::from_secs_f64(1.0 / PROXY_FPS);
+        let mut deadline = Instant::now() - Duration::from_secs(1);
+        let polls = Cell::new(0);
+        let rebases = Cell::new(0);
+        assert!(
+            control
+                .wait_for_frame_with_rebase(
+                    &mut deadline,
+                    interval,
+                    || {
+                        polls.set(polls.get() + 1);
+                        if polls.get() == 2 {
+                            control.resume();
+                        }
+                        Ok(())
+                    },
+                    || rebases.set(rebases.get() + 1),
+                )
+                .unwrap()
+        );
+        assert_eq!(polls.get(), 2);
+        assert_eq!(rebases.get(), 1);
+
+        // A new frame wait must not retain the preceding call's resume flag.
+        // A distant deadline lets the poll stop it deterministically without
+        // imposing a wall-clock upper bound on a loaded test machine.
+        deadline += Duration::from_secs(60);
+        let next_polls = Cell::new(0);
+        assert!(
+            !control
+                .wait_for_frame_with_rebase(
+                    &mut deadline,
+                    interval,
+                    || {
+                        next_polls.set(next_polls.get() + 1);
+                        if next_polls.get() == 2 {
+                            control.stop();
+                        }
+                        Ok(())
+                    },
+                    || rebases.set(rebases.get() + 1),
+                )
+                .unwrap(),
+            "a resumed frame incorrectly made the next frame publish early"
+        );
+        assert_eq!(next_polls.get(), 2);
+        assert_eq!(
+            rebases.get(),
+            1,
+            "one resume restarted audio more than once"
+        );
+    }
+
+    #[test]
+    fn delayed_decoder_poll_rebases_the_frame_deadline() {
+        let control = PlaybackControl::default();
+        let mut deadline = Instant::now();
+        let mut poll_finished_at = None;
+        assert!(
+            control
+                .wait_for_frame_with_poll(
+                    &mut deadline,
+                    Duration::from_secs_f64(1.0 / PROXY_FPS),
+                    || {
+                        // Recovery or scheduling may stall after the caller's clock
+                        // check. The final pacing decision must observe this delay.
+                        thread::sleep(Duration::from_millis(100));
+                        poll_finished_at = Some(Instant::now());
+                        Ok(())
+                    }
+                )
+                .unwrap()
+        );
+        assert!(
+            deadline >= poll_finished_at.unwrap(),
+            "decoder poll retained a stale frame deadline"
+        );
+    }
+
+    #[test]
+    fn audio_rebase_rechecks_pause_before_publishing_a_frame() {
+        use std::cell::Cell;
+
+        let control = PlaybackControl::default();
+        let mut deadline = Instant::now() - Duration::from_secs(1);
+        let polls = Cell::new(0);
+        let rebases = Cell::new(0);
+        assert!(
+            control
+                .wait_for_frame_with_rebase(
+                    &mut deadline,
+                    Duration::from_secs_f64(1.0 / PROXY_FPS),
+                    || {
+                        polls.set(polls.get() + 1);
+                        if polls.get() == 2 {
+                            assert!(*control.paused.lock().unwrap());
+                            control.resume();
+                        }
+                        Ok(())
+                    },
+                    || {
+                        rebases.set(rebases.get() + 1);
+                        assert!(control.paused.try_lock().is_ok());
+                        if rebases.get() == 1 {
+                            // The UI pauses while audio cleanup is in progress.
+                            control.pause();
+                        }
+                    },
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            polls.get(),
+            2,
+            "a frame escaped the new pause during audio cleanup"
+        );
+        assert_eq!(rebases.get(), 2);
+    }
+
+    #[test]
+    fn playback_speed_audio_filters_produce_the_matching_duration() {
+        let executable = folder::media_tools::executable("ffmpeg");
+        match std::process::Command::new(&executable)
+            .arg("-version")
+            .output()
+        {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("FFmpeg unavailable; skipping playback speed audio integration test");
+                return;
+            }
+            result => assert!(result.unwrap().status.success()),
+        }
+        for rate in [0.25, 0.5, 1.5, 2.0, 4.0] {
+            let output = std::process::Command::new(&executable)
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-nostdin",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:sample_rate=48000:duration=2",
+                    "-af",
+                ])
+                .arg(audio_tempo_filter(PlaybackSpeed::try_from(rate).unwrap()))
+                .args(["-f", "s16le", "-ac", "1", "pipe:1"])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let seconds = output.stdout.len() as f64 / (48_000.0 * 2.0);
+            // atempo has bounded filter latency at the ends of a finite clip.
+            assert!((seconds - 2.0 / rate).abs() < 0.15, "{rate}: {seconds}");
+        }
+    }
+
+    #[test]
     fn paused_pacing_supervises_without_holding_the_control_lock() {
         let control = PlaybackControl::default();
         control.pause();
@@ -462,15 +767,19 @@ mod supervision_tests {
         let mut deadline = Instant::now();
         assert!(
             control
-                .wait_for_frame_with_poll(&mut deadline, || {
-                    assert!(control.paused.try_lock().is_ok());
-                    assert_eq!(control.decode_elapsed(), frozen);
-                    polls += 1;
-                    if polls == 3 {
-                        control.resume();
+                .wait_for_frame_with_poll(
+                    &mut deadline,
+                    Duration::from_secs_f64(1.0 / PROXY_FPS),
+                    || {
+                        assert!(control.paused.try_lock().is_ok());
+                        assert_eq!(control.decode_elapsed(), frozen);
+                        polls += 1;
+                        if polls == 3 {
+                            control.resume();
+                        }
+                        Ok(())
                     }
-                    Ok(())
-                })
+                )
                 .unwrap()
         );
         assert_eq!(polls, 3);

@@ -83,6 +83,10 @@ impl Controller {
         if self.organization_guard().is_err() {
             return;
         }
+        if let Err(error) = self.reset_filters_for_project(&path) {
+            self.model.message = error;
+            return;
+        }
         self.model.organization_report = None;
         self.model.show_organize_plan = false;
         self.model.organize_plan.clear();
@@ -214,17 +218,21 @@ impl Controller {
                             thread::spawn(move || {
                                 for path in probe_paths {
                                     let result = folder::probe_media(&path);
-                                    if sender.send(WorkerResult::Probe(path, result)).is_err() {
+                                    if sender
+                                        .send(WorkerResult::Probe(generation, path, result))
+                                        .is_err()
+                                    {
                                         break;
                                     }
                                     context.request_repaint();
                                 }
                                 for path in image_paths {
                                     let result = image::image_dimensions(&path)
-                                        .map(|_| ())
                                         .map_err(|error| error.to_string());
                                     if sender
-                                        .send(WorkerResult::ImageValidation(path, result))
+                                        .send(WorkerResult::ImageValidation(
+                                            generation, path, result,
+                                        ))
                                         .is_err()
                                     {
                                         break;
@@ -267,6 +275,9 @@ impl Controller {
                             }
                         }
                         Err(error) => {
+                            // Probes from the previous scan can no longer update
+                            // this generation. Let retained items be retried.
+                            self.pending_probes.clear();
                             self.model.message = format!("扫描失败：{error}");
                         }
                     }
@@ -282,7 +293,9 @@ impl Controller {
                         Err(error) => format!("视频导出：{error}"),
                     };
                 }
-                WorkerResult::Probe(path, result) => {
+                WorkerResult::Probe(generation, path, result)
+                    if generation == self.model.scan_generation =>
+                {
                     self.pending_probes.remove(&path);
                     if let Some(item) = self
                         .model
@@ -296,15 +309,33 @@ impl Controller {
                         }
                     }
                 }
-                WorkerResult::ImageValidation(path, result) => {
+                WorkerResult::ImageValidation(generation, path, result)
+                    if generation == self.model.scan_generation =>
+                {
                     if let Some(item) = self
                         .model
                         .items
                         .iter_mut()
                         .find(|item| item.absolute_path == path)
-                        && let Err(error) = result
                     {
-                        item.probe_error = Some(format!("图片无法读取：{error}"));
+                        match result {
+                            Ok((width, height)) => {
+                                item.metadata = Some(folder::MediaMetadata {
+                                    duration_seconds: None,
+                                    frame_rate: None,
+                                    width: Some(width),
+                                    height: Some(height),
+                                    video_codec: None,
+                                    audio_codec: None,
+                                    has_audio: false,
+                                    capture_time: None,
+                                });
+                                item.probe_error = None;
+                            }
+                            Err(error) => {
+                                item.probe_error = Some(format!("图片无法读取：{error}"));
+                            }
+                        }
                     }
                 }
                 WorkerResult::Preview(generation, path, position, result) => {
