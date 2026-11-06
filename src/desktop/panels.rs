@@ -70,17 +70,29 @@ fn range_markers(preview: &Value, duration: f64, offset: Option<f64>) -> [Option
     })
 }
 
+pub(super) fn playback_available(state: &Value) -> bool {
+    if state["preferences"]["playbackMode"] == "source_tape" {
+        state["sourceTape"]["segments"]
+            .as_array()
+            .is_some_and(|segments| !segments.is_empty())
+    } else {
+        state["selected"].as_u64().is_some_and(|selected| {
+            state["items"].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item["index"] == selected && item["mediaType"] == "video")
+            })
+        })
+    }
+}
+
 impl Desktop {
     pub(super) fn preview_panel(&self, cx: &Context<Self>) -> impl IntoElement {
         let playing = self.state()["preview"]["playing"] == true;
         let video = self
             .selected()
             .is_some_and(|item| item["mediaType"] == "video");
-        let playable = video
-            || (self.tape()
-                && self.state()["sourceTape"]["segments"]
-                    .as_array()
-                    .is_some_and(|segments| !segments.is_empty()));
+        let playable = playback_available(self.state());
         let seconds = self
             .scrub_seconds
             .or_else(|| {
@@ -1301,9 +1313,32 @@ fn optional_time(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{PreviewWidth, adjacent_tape_seek, precise_time, range_markers};
-    use serde_json::json;
+    use super::{
+        PreviewWidth, adjacent_tape_seek, playback_available, precise_time, range_markers,
+    };
+    use serde_json::{Value, json};
     use std::time::Duration;
+
+    #[test]
+    fn playback_availability_uses_tape_segments_or_the_selected_clip() {
+        let mut state = json!({
+            "preferences":{"playbackMode":"source_tape"},
+            "selected":7,
+            "items":[{"index":7,"mediaType":"video"},{"index":12,"mediaType":"image"}],
+            "sourceTape":{"segments":[]}
+        });
+        assert!(!playback_available(&state)); // Filtered or unsupported selected video.
+        state["sourceTape"]["segments"] = json!([{"index":7}]);
+        assert!(playback_available(&state));
+        state["selected"] = json!(12);
+        assert!(playback_available(&state)); // Tape can start from an image selection.
+        state["preferences"]["playbackMode"] = json!("clip");
+        assert!(!playback_available(&state));
+        state["selected"] = json!(7);
+        assert!(playback_available(&state));
+        state["selected"] = Value::Null;
+        assert!(!playback_available(&state));
+    }
 
     #[test]
     fn tape_navigation_uses_eligible_segments_and_current_revision() {

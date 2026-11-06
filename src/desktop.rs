@@ -667,7 +667,9 @@ impl Desktop {
             && !key.modifiers.platform
             && !key.modifiers.shift;
         let command = match key.key.as_str() {
-            "space" if plain && !event.is_held => json!({"type":"toggle_playback"}),
+            "space" if plain && !event.is_held && panels::playback_available(self.state()) => {
+                json!({"type":"toggle_playback"})
+            }
             "left" | "right"
                 if plain
                     && self.state()["preview"]["playing"] != true
@@ -677,7 +679,6 @@ impl Desktop {
             {
                 json!({"type":"step","forward":key.key=="right"})
             }
-            "i" | "o" if plain && !event.is_held => json!({"type":"mark","markIn":key.key=="i"}),
             "d" if plain && !event.is_held => json!({"type":"trash"}),
             "up" | "down" if plain => json!({"type":"navigate","forward":key.key=="down"}),
             "r" if plain && !event.is_held => json!({"type":"generate_label"}),
