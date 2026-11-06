@@ -181,6 +181,21 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
                     .add_filter("SQLite", &["sqlite3", "sqlite", "db"])
                     .pick_file(),
             ),
+            "importPreset" => (
+                "import_preset",
+                dialog
+                    .set_title(title("导入标签预设", "Import tag preset"))
+                    .add_filter("JSON", &["json"])
+                    .pick_file(),
+            ),
+            "exportPreset" => (
+                "export_preset",
+                dialog
+                    .set_title(title("导出标签预设", "Export tag preset"))
+                    .add_filter("JSON", &["json"])
+                    .set_file_name("folder-dit-tags.json")
+                    .save_file(),
+            ),
             "exportDatabase" => (
                 "export_database",
                 dialog

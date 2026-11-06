@@ -5,6 +5,7 @@ mod filters;
 mod media_tools;
 mod navigation;
 mod organization;
+mod preset;
 mod preview;
 mod probes;
 mod project;

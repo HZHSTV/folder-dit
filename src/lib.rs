@@ -14,6 +14,7 @@ pub mod media_identity;
 pub mod media_tools;
 pub mod media_tree;
 pub mod preferences;
+pub mod preset;
 pub mod project_storage;
 pub mod proxy;
 pub mod proxy_encoder;

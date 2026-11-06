@@ -125,6 +125,14 @@ impl Session {
                 self.require_tags()?;
                 self.controller.merge_duplicate_rules(&expected_revision)?;
             }
+            Command::ImportPreset { path } => {
+                self.require_tags()?;
+                self.controller.import_preset(&absolute_path(&path)?)?;
+            }
+            Command::ExportPreset { path } => {
+                self.require_tags()?;
+                self.controller.export_preset(&new_destination(&path)?)?;
+            }
             Command::OpenProject { path } => {
                 let path = directory(&path)?;
                 self.controller.open_project(path, repaint);

@@ -450,6 +450,8 @@ fn handle(
                     | "chooseProxyLocation"
                     | "importDatabase"
                     | "exportDatabase"
+                    | "importPreset"
+                    | "exportPreset"
                     | "exportRange"
                     | "chooseMediaTools"
             ) {
@@ -787,6 +789,8 @@ mod tests {
         for command in [
             "fullscreen_default",
             "merge_duplicate_rules",
+            "import_preset",
+            "export_preset",
             "trash",
             "shortcut",
             "save_rule",
@@ -822,6 +826,8 @@ mod tests {
     #[test]
     fn browser_commands_cannot_supply_filesystem_destinations() {
         for command in [
+            "import_preset",
+            "export_preset",
             "open_project",
             "proxy_location",
             "import_database",

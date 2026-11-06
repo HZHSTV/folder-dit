@@ -257,6 +257,8 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     chooseProxyLocation: (useProject) => action('chooseProxyLocation', useProject),
     importDatabase: () => action('importDatabase'),
     exportDatabase: () => action('exportDatabase'),
+    importPreset: () => action('importPreset'),
+    exportPreset: () => action('exportPreset'),
     exportRange: () => action('exportRange'),
     async shutdown() {
       await action('shutdown');

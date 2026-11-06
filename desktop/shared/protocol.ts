@@ -174,6 +174,8 @@ export type BackendCommand = Command
   | { type: 'proxy_location'; path: string }
   | { type: 'import_database'; path: string }
   | { type: 'export_database'; path: string }
+  | { type: 'import_preset'; path: string }
+  | { type: 'export_preset'; path: string }
   | { type: 'export_range'; path: string }
   | { type: 'snapshot' }
   | { type: 'shutdown' };
@@ -205,6 +207,8 @@ export interface DesktopAPI {
   chooseProxyLocation(useProject: boolean): Promise<void>;
   importDatabase(): Promise<void>;
   exportDatabase(): Promise<void>;
+  importPreset(): Promise<void>;
+  exportPreset(): Promise<void>;
   exportRange(): Promise<void>;
   shutdown(): Promise<void>;
   getState(): Promise<AppState | null>;

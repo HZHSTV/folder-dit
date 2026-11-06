@@ -71,6 +71,178 @@ fn execute(session: &mut Session, value: Value) -> Result<(), String> {
 }
 
 #[test]
+fn preset_roundtrip_preserves_sources_selection_ranges_and_existing_assignments() {
+    let source = Fixture::new();
+    let target = Fixture::new();
+    let mut exporter = source.session();
+    exporter
+        .controller
+        .load_appearance(Ok(source.0.join("appearance.json")));
+    execute(
+        &mut exporter,
+        json!({"type":"fullscreen_default","enabled":true}),
+    )
+    .unwrap();
+    execute(&mut exporter, json!({"type":"save_rule","rule":{
+        "id":0,"tree":"category","parent":null,"name":"Nature","shortcut":"A","order":0,"ignoreShortMedia":null
+    }})).unwrap();
+    let preset = source.0.join("preset.json");
+    execute(&mut exporter, json!({"type":"export_preset","path":preset})).unwrap();
+    assert!(execute(&mut exporter, json!({"type":"export_preset","path":preset})).is_err());
+    let bytes = std::fs::read(&preset).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("source.mp4"));
+    let exported: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(exported["format"], "folder-dit-tag-preset");
+    assert!(exported.get("playback").is_none());
+    assert!(exported.get("appearance").is_none());
+    let mut session = target.session();
+    session
+        .controller
+        .load_appearance(Ok(target.0.join("appearance.json")));
+    execute(&mut session, json!({"type":"save_rule","rule":{
+        "id":0,"tree":"category","parent":null,"name":"Existing","shortcut":"B","order":0,"ignoreShortMedia":null
+    }})).unwrap();
+    let id = session.controller.model.tags.rules[0].id;
+    execute(&mut session, json!({"type":"apply_tag","id":id})).unwrap();
+    session
+        .controller
+        .model
+        .tags
+        .display_labels
+        .insert("source.mp4".into(), "Keep this label".into());
+    session.controller.model.preferences.proxy.directory = Some(".dit-folder/proxies".into());
+    session
+        .controller
+        .model
+        .preferences
+        .save(&target.0)
+        .unwrap();
+    execute(
+        &mut session,
+        json!({"type":"fullscreen_default","enabled":false}),
+    )
+    .unwrap();
+    let config_before = std::fs::read(ProjectConfig::path(&target.0)).unwrap();
+    let appearance_before = std::fs::read(target.0.join("appearance.json")).unwrap();
+    let preferences_before = session.snapshot()["preferences"].clone();
+    session.controller.model.preview_seconds = 4.0;
+    session.controller.model.split_in = Some(1.0);
+    session.controller.model.split_out = Some(8.0);
+    execute(&mut session, json!({"type":"import_preset","path":preset})).unwrap();
+    let state = session.snapshot();
+    assert_eq!(state["appearance"]["fullscreen"], false);
+    assert_eq!(state["preferences"], preferences_before);
+    assert_eq!(
+        std::fs::read(ProjectConfig::path(&target.0)).unwrap(),
+        config_before
+    );
+    assert_eq!(
+        std::fs::read(target.0.join("appearance.json")).unwrap(),
+        appearance_before
+    );
+    assert_eq!(state["selected"], 0);
+    assert_eq!(state["preview"]["seconds"], 4.0);
+    assert_eq!(state["preview"]["splitIn"], 1.0);
+    assert_eq!(state["preview"]["splitOut"], 8.0);
+    assert_eq!(state["items"][0]["category"], json!([id]));
+    assert_eq!(state["items"][0]["displayLabel"], "Keep this label");
+    assert_eq!(session.controller.model.tags.rules.len(), 2);
+    assert_eq!(
+        ProjectConfig::load(&target.0).unwrap().proxy.directory,
+        Some(".dit-folder/proxies".into())
+    );
+    assert_eq!(
+        std::fs::read(target.0.join("source.mp4")).unwrap(),
+        b"unchanged fixture source"
+    );
+    execute(&mut session, json!({"type":"import_preset","path":preset})).unwrap();
+    assert_eq!(session.controller.model.tags.rules.len(), 2);
+}
+
+#[test]
+fn preset_validation_and_database_failure_preserve_settings() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let appearance = fixture.0.join("appearance.json");
+    session.controller.load_appearance(Ok(appearance.clone()));
+    session
+        .controller
+        .model
+        .preferences
+        .save(&fixture.0)
+        .unwrap();
+    execute(
+        &mut session,
+        json!({"type":"fullscreen_default","enabled":false}),
+    )
+    .unwrap();
+    let config_before = std::fs::read(ProjectConfig::path(&fixture.0)).unwrap();
+    let appearance_before = std::fs::read(&appearance).unwrap();
+    let path = fixture.0.join("preset.json");
+    execute(&mut session, json!({"type":"export_preset","path":path})).unwrap();
+    let valid: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for invalid in [
+        {
+            let mut value = valid.clone();
+            value["version"] = json!(99);
+            value
+        },
+        {
+            let mut value = valid.clone();
+            value["playback"]["idleSeconds"] = json!(4);
+            value
+        },
+        {
+            let mut value = valid.clone();
+            value["playback"]["directory"] = json!("/tmp");
+            value
+        },
+        {
+            let mut value = valid.clone();
+            value["appearance"]["fullscreen"] = json!("true");
+            value
+        },
+    ] {
+        std::fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert!(execute(&mut session, json!({"type":"import_preset","path":path})).is_err());
+        assert_eq!(
+            std::fs::read(ProjectConfig::path(&fixture.0)).unwrap(),
+            config_before
+        );
+        assert_eq!(std::fs::read(&appearance).unwrap(), appearance_before);
+    }
+    let mut changed = valid;
+    changed["rules"] = json!([{"id":1,"tree":"category","parent":null,"name":"Imported","shortcut":"A","order":0,"ignoreShortMedia":null}]);
+    std::fs::write(&path, serde_json::to_vec(&changed).unwrap()).unwrap();
+    // Failed tag persistence cannot change the live rules or any preferences.
+    session.controller.model.tag_path = Some(fixture.0.clone());
+    assert!(execute(&mut session, json!({"type":"import_preset","path":path})).is_err());
+    assert_eq!(
+        std::fs::read(ProjectConfig::path(&fixture.0)).unwrap(),
+        config_before
+    );
+    assert_eq!(std::fs::read(&appearance).unwrap(), appearance_before);
+    assert!(!session.controller.model.preferences.autoplay);
+    assert!(!session.controller.model.fullscreen);
+    assert!(session.controller.model.tags.rules.is_empty());
+    session.controller.model.tag_path = Some(fixture.0.join(".dit-folder/project.sqlite3"));
+    std::fs::write(ProjectConfig::path(&fixture.0), b"invalid project settings").unwrap();
+    std::fs::write(&appearance, b"invalid appearance settings").unwrap();
+    session.controller.model.config_error = Some("invalid".into());
+    session.controller.model.appearance_error = Some("invalid".into());
+    execute(&mut session, json!({"type":"import_preset","path":path})).unwrap();
+    assert_eq!(session.controller.model.tags.rules[0].name, "Imported");
+    assert_eq!(
+        std::fs::read(ProjectConfig::path(&fixture.0)).unwrap(),
+        b"invalid project settings"
+    );
+    assert_eq!(
+        std::fs::read(&appearance).unwrap(),
+        b"invalid appearance settings"
+    );
+}
+
+#[test]
 fn duplicate_merge_requires_the_reviewed_rule_revision() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

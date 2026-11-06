@@ -21,6 +21,16 @@ export const backendEnglish: Record<string, string> = {
   "标签 ID 已耗尽": "No more tag IDs are available",
   "标签规则已更新，请重新查看后再合并": "Tag rules changed. Review them again before merging.",
   "重复标签已合并，子标签和素材标记已保留": "Duplicate tags merged; children and media assignments preserved",
+  "预设标签规则无效": "Invalid preset tag rules",
+  "预设标签层级无效": "Invalid preset tag hierarchy (maximum depth: 64)",
+  "预设包含重复标签，请先合并再导出": "The preset contains duplicate tags. Merge them before exporting.",
+  "请先合并项目中的重复标签，再导入预设": "Merge duplicate tags in this project before importing the preset.",
+  "预设快捷键与项目已有标签冲突，请先修改快捷键": "A preset shortcut conflicts with an existing tag. Change the shortcut before importing.",
+  "不支持的标签预设格式或版本": "Unsupported tag preset format or version",
+  "请选择有效的标签预设文件": "Choose a valid tag preset file",
+  "标签预设不能超过 1 MiB": "Tag presets cannot exceed 1 MiB",
+  "标签预设已导出": "Tag preset exported",
+  "标签预设已导入，素材标记已保留": "Tag preset imported; existing tags and media assignments preserved",
   ...copyErrors,
   "请先打开项目，再使用标记快捷键": "Open a project before using tag shortcuts",
   "请先选择一个素材，再使用标记快捷键": "Select media before using tag shortcuts",
@@ -346,6 +356,7 @@ function translateOrganizationIssue(message: string, nested: NestedTranslation):
 }
 
 export const backendPatterns: readonly BackendPattern[] = [
+  [/^标签预设格式无效：([\s\S]+)$/, ([, error]) => `Invalid tag preset: ${error}`],
   [/^(目录整理已取消|目录整理完成)：移动 (\d+) 个，失败 (\d+) 个；已完成的移动和标签已保留(?:；首个问题：(.*))?$/s, (m, nested) => `${m[1] === "目录整理已取消" ? "Organization cancelled" : "Organization complete"}: moved ${m[2]}, failed ${m[3]}. Completed moves and tags were retained${m[4] ? `; first issue: ${translateOrganizationIssue(m[4], nested)}` : ""}`],
   [/^FastCopy 复制失败（([^（）\r\n]+)）$/, (m) => `FastCopy failed (${m[1]})`],
   [knownFastCopyCleanupPattern, (m) => translateFastCopyCleanup(m)],

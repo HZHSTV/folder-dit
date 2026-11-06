@@ -115,13 +115,16 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
     setRulesOpen(false);
     setVideoOpen(false);
   }, [state?.projectGeneration]);
-  async function native(action: () => Promise<void>) {
+  async function nativeAction(action: () => Promise<void>) {
     setNativeBusy(true);
     try {
-      await run(action);
+      await action();
     } finally {
       setNativeBusy(false);
     }
+  }
+  async function native(action: () => Promise<void>) {
+    await run(() => nativeAction(action));
   }
   const projectReady = Boolean(state?.projectRoot && !nativeBusy && !closed && !state.organizing);
   const tagReady = projectReady && !state?.tagError;
@@ -389,6 +392,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
         {state && rulesOpen && (
           <RulesDialog
             state={state}
+            nativeAction={nativeAction}
             close={() => setRulesOpen(false)}
           />
         )}
