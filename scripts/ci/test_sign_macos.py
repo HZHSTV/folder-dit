@@ -53,7 +53,7 @@ class SigningTests(unittest.TestCase):
         cases = [
             ("GITHUB_ACTIONS", "false"), ("GITHUB_EVENT_NAME", "pull_request"),
             ("GITHUB_EVENT_NAME", "pull_request_target"),
-            ("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_EVENT_NAME", "workflow_run"),
             ("GITHUB_REF", "refs/heads/feature"),
             ("GITHUB_REF", "refs/tags/main"), ("SIGN_MACOS", "false"),
         ]
@@ -65,29 +65,36 @@ class SigningTests(unittest.TestCase):
             execute.assert_not_called()
         self.assertFalse(sign_macos.workspace().exists())
 
-    def test_manual_main_build_signs_and_cleans_credentials(self):
-        with patch.object(sign_macos, "run", side_effect=self.command):
-            sign_macos.sign_and_notarize(self.app)
-        self.assertTrue(any(c[:3] == ["xcrun", "notarytool", "submit"] for c in self.commands))
-        self.assertTrue(any(c[:2] == ["security", "delete-keychain"] for c in self.commands))
-        self.assertFalse(sign_macos.workspace().exists())
+    def test_main_push_and_manual_build_sign_and_clean_credentials(self):
+        for event in ("push", "workflow_dispatch"):
+            with self.subTest(event=event), patch.dict(os.environ, {"GITHUB_EVENT_NAME": event}), \
+                    patch.object(sign_macos, "run", side_effect=self.command):
+                self.commands.clear()
+                sign_macos.sign_and_notarize(self.app)
+                self.assertTrue(any(c[:3] == ["xcrun", "notarytool", "submit"] for c in self.commands))
+                self.assertTrue(any(c[:2] == ["security", "delete-keychain"] for c in self.commands))
+                self.assertFalse(sign_macos.workspace().exists())
 
-    def test_manual_build_requires_main_macos_and_enabled_signing_before_credentials(self):
+    def test_push_and_manual_build_require_main_macos_and_enabled_signing_before_credentials(self):
         with patch.object(sign_macos, "run") as execute, \
                 patch.object(sign_macos, "write_secret") as write:
-            for variable, value in (("GITHUB_REF", "refs/heads/feature"),
-                                    ("GITHUB_REF", "refs/tags/main"),
-                                    ("SIGN_MACOS", "false"),
-                                    ("SIGN_MACOS", ""),
-                                    ("GITHUB_ACTIONS", "false")):
-                with self.subTest(variable=variable, value=value), \
-                        patch.dict(os.environ, {variable: value}):
-                    with self.assertRaisesRegex(RuntimeError, "enabled macOS CI"):
-                        sign_macos.sign_and_notarize(self.app)
-            for platform in ("win32", "linux"):
-                with self.subTest(platform=platform), patch.object(sign_macos.sys, "platform", platform):
-                    with self.assertRaisesRegex(RuntimeError, "enabled macOS CI"):
-                        sign_macos.sign_and_notarize(self.app)
+            for event in ("push", "workflow_dispatch"):
+                with self.subTest(event=event), patch.dict(os.environ, {"GITHUB_EVENT_NAME": event}):
+                    for variable, value in (("GITHUB_REF", "refs/heads/develop"),
+                                            ("GITHUB_REF", "refs/heads/feature"),
+                                            ("GITHUB_REF", "refs/tags/main"),
+                                            ("GITHUB_REF", "refs/pull/33/merge"),
+                                            ("SIGN_MACOS", "false"),
+                                            ("SIGN_MACOS", ""),
+                                            ("GITHUB_ACTIONS", "false")):
+                        with self.subTest(variable=variable, value=value), \
+                                patch.dict(os.environ, {variable: value}):
+                            with self.assertRaisesRegex(RuntimeError, "enabled macOS CI"):
+                                sign_macos.sign_and_notarize(self.app)
+                    for platform in ("win32", "linux"):
+                        with self.subTest(platform=platform), patch.object(sign_macos.sys, "platform", platform):
+                            with self.assertRaisesRegex(RuntimeError, "enabled macOS CI"):
+                                sign_macos.sign_and_notarize(self.app)
             execute.assert_not_called()
             write.assert_not_called()
         self.assertFalse(sign_macos.workspace().exists())
