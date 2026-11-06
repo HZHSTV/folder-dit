@@ -40,6 +40,7 @@ struct Desktop {
     requested: HashSet<usize>,
     inputs: HashMap<&'static str, Entity<InputState>>,
     timeline_bounds: Bounds<Pixels>,
+    preview_width: panels::PreviewWidth,
     timeline_gesture: Option<panels::ScrubGesture>,
     scrub_sequence: u64,
     scrub_seconds: Option<f64>,
@@ -153,6 +154,7 @@ impl Desktop {
             requested: HashSet::new(),
             inputs,
             timeline_bounds: Bounds::default(),
+            preview_width: panels::PreviewWidth::default(),
             timeline_gesture: None,
             scrub_sequence: 0,
             scrub_seconds: None,
@@ -558,6 +560,13 @@ impl Desktop {
             self.modal_guard = modal;
         }
         self.preview_scrub(false);
+        if self.visible[0]
+            && self.initialized
+            && let Some(width) = self.preview_width.pending(std::time::Instant::now())
+            && self.send(json!({"type":"preview_width", "width":width}))
+        {
+            self.preview_width.sent(width);
+        }
         if changed {
             cx.notify();
         }
@@ -611,7 +620,13 @@ impl Desktop {
             && !key.modifiers.shift;
         let command = match key.key.as_str() {
             "space" if plain && !event.is_held => json!({"type":"toggle_playback"}),
-            "left" | "right" if plain && self.state()["preview"]["playing"] != true => {
+            "left" | "right"
+                if plain
+                    && self.state()["preview"]["playing"] != true
+                    && self
+                        .selected()
+                        .is_some_and(|item| item["mediaType"] == "video") =>
+            {
                 json!({"type":"step","forward":key.key=="right"})
             }
             "i" | "o" if plain && !event.is_held => json!({"type":"mark","markIn":key.key=="i"}),
@@ -699,16 +714,52 @@ impl Render for Desktop {
                     .flex_none()
                     .h(px(24.))
                     .px_3()
+                    .gap_2()
+                    .items_center()
                     .justify_between()
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .text_size(px(10.))
-                    .child(self.state()["message"].as_str().unwrap_or("").to_owned())
                     .child(
-                        self.state()["proxyStatus"]
-                            .as_str()
-                            .unwrap_or("")
-                            .to_owned(),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(self.state()["message"].as_str().unwrap_or("").to_owned()),
+                    )
+                    .when(self.state()["organizing"] == true, |bar| {
+                        bar.child(
+                            self.command_button(
+                                "status-cancel-organization",
+                                self.t("Cancel organization", "取消整理"),
+                                json!({"type":"cancel_organization"}),
+                                cx,
+                            )
+                            .danger()
+                            .h(px(22.))
+                            .flex_none(),
+                        )
+                    })
+                    .when(self.state()["exporting"] == true, |bar| {
+                        bar.child(
+                            self.command_button(
+                                "status-cancel-export",
+                                self.t("Cancel export", "取消导出"),
+                                json!({"type":"cancel_export"}),
+                                cx,
+                            )
+                            .danger()
+                            .h(px(22.))
+                            .flex_none(),
+                        )
+                    })
+                    .child(
+                        div().min_w_0().truncate().child(
+                            self.state()["proxyStatus"]
+                                .as_str()
+                                .unwrap_or("")
+                                .to_owned(),
+                        ),
                     ),
             );
         if let Some(error) = &self.error {

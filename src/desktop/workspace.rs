@@ -2,6 +2,46 @@
 use super::*;
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 
+fn visible_fractions<const N: usize>(fractions: [f32; N], visible: [bool; N]) -> [f32; N] {
+    let total: f32 = fractions
+        .iter()
+        .zip(visible)
+        .filter_map(|(f, shown)| shown.then_some(f))
+        .sum();
+    std::array::from_fn(|i| {
+        if visible[i] && total > 0. {
+            fractions[i] / total
+        } else {
+            0.
+        }
+    })
+}
+
+fn resized_rows(mut fractions: [f32; 3], visible: [bool; 3], sizes: &[f32]) -> Option<[f32; 3]> {
+    if sizes.len() != visible.iter().filter(|shown| **shown).count()
+        || sizes.iter().any(|size| !size.is_finite() || *size <= 0.)
+    {
+        return None;
+    }
+    let total: f32 = sizes.iter().sum();
+    if total <= 0. {
+        return None;
+    }
+    // Preserve hidden rows' shares, and redistribute only the visible share.
+    let share: f32 = fractions
+        .iter()
+        .zip(visible)
+        .filter_map(|(f, shown)| shown.then_some(f))
+        .sum();
+    let mut sizes = sizes.iter();
+    for (fraction, shown) in fractions.iter_mut().zip(visible) {
+        if shown {
+            *fraction = sizes.next()? / total * share;
+        }
+    }
+    Some(fractions)
+}
+
 pub(super) fn apply_theme(cx: &mut App) {
     // Keep these colors aligned with desktop/renderer/styles.css.
     let theme = Theme::global_mut(cx);
@@ -49,20 +89,29 @@ impl Desktop {
             2 => ([0.40, 0.12, 0.48], 0.45, 0.70),
             _ => ([0.56, 0.16, 0.28], 0.50, 0.58),
         };
-        let rows = self.row_fractions.unwrap_or(rows);
+        let row_weights = self.row_fractions.unwrap_or(rows);
+        let visible_rows = [
+            self.visible[0] || self.visible[1],
+            self.visible[2],
+            self.visible[3] || self.visible[4],
+        ];
+        let rows = visible_fractions(row_weights, visible_rows);
         let top = self.column_fractions[0].unwrap_or(top);
         let bottom = self.column_fractions[1].unwrap_or(bottom);
+        let top = visible_fractions([top, 1. - top], [self.visible[0], self.visible[1]]);
+        let bottom = visible_fractions([bottom, 1. - bottom], [self.visible[3], self.visible[4]]);
         let id =
             |name| ElementId::Name(SharedString::from(format!("{name}-{}", self.layout_epoch)));
         let mut group = v_resizable(id("rows")).on_resize(cx.listener(
-            |this, state: &Entity<ResizableState>, _, cx| {
-                let sizes = state.read(cx).sizes();
-                if sizes.len() == 3 {
-                    let total = sizes.iter().fold(px(0.), |sum, size| sum + *size);
-                    if total > px(0.) {
-                        this.row_fractions =
-                            Some([sizes[0] / total, sizes[1] / total, sizes[2] / total]);
-                    }
+            move |this, state: &Entity<ResizableState>, _, cx| {
+                let sizes = state
+                    .read(cx)
+                    .sizes()
+                    .iter()
+                    .map(|size| size.as_f32())
+                    .collect::<Vec<_>>();
+                if let Some(fractions) = resized_rows(row_weights, visible_rows, &sizes) {
+                    this.row_fractions = Some(fractions);
                 }
             },
         ));
@@ -78,7 +127,7 @@ impl Desktop {
             if self.visible[0] {
                 pair = pair.child(
                     resizable_panel()
-                        .size(size.width * top)
+                        .size(size.width * top[0])
                         .size_range(px(220.)..Pixels::MAX)
                         .child(self.preview_panel(cx)),
                 );
@@ -86,7 +135,7 @@ impl Desktop {
             if self.visible[1] {
                 pair = pair.child(
                     resizable_panel()
-                        .size(size.width * (1. - top))
+                        .size(size.width * top[1])
                         .size_range(px(220.)..Pixels::MAX)
                         .child(self.library(cx)),
                 );
@@ -118,7 +167,7 @@ impl Desktop {
             if self.visible[3] {
                 pair = pair.child(
                     resizable_panel()
-                        .size(size.width * bottom)
+                        .size(size.width * bottom[0])
                         .size_range(px(220.)..Pixels::MAX)
                         .child(self.tags(cx)),
                 );
@@ -126,7 +175,7 @@ impl Desktop {
             if self.visible[4] {
                 pair = pair.child(
                     resizable_panel()
-                        .size(size.width * (1. - bottom))
+                        .size(size.width * bottom[1])
                         .size_range(px(220.)..Pixels::MAX)
                         .child(self.metadata(cx)),
                 );
@@ -249,4 +298,39 @@ pub(super) fn path_components(item: &Value) -> Vec<&str> {
         .as_array()
         .map(|parts| parts.iter().filter_map(Value::as_str).collect())
         .unwrap_or_else(|| item["path"].as_str().unwrap_or("").split('/').collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{resized_rows, visible_fractions};
+
+    #[test]
+    fn visible_panels_fill_their_container() {
+        assert_eq!(visible_fractions([0.6, 0.4], [true, false]), [1., 0.]);
+        assert_eq!(visible_fractions([0.6, 0.4], [false, true]), [0., 1.]);
+        for mask in 0..8 {
+            let visible = std::array::from_fn(|index| mask & (1 << index) != 0);
+            let fractions = visible_fractions([0.5, 0.2, 0.3], visible);
+            let expected = if mask == 0 { 0. } else { 1. };
+            assert!((fractions.iter().sum::<f32>() - expected).abs() < 0.0001);
+            for (fraction, shown) in fractions.into_iter().zip(visible) {
+                assert_eq!(fraction > 0., shown);
+            }
+        }
+    }
+
+    #[test]
+    fn resizing_visible_rows_preserves_hidden_row_and_original_indices() {
+        let visible = [true, false, true];
+        let rows = resized_rows([0.5, 0.2, 0.3], visible, &[100., 300.]).unwrap();
+        for (actual, expected) in rows.into_iter().zip([0.2, 0.2, 0.6]) {
+            assert!((actual - expected).abs() < 0.0001);
+        }
+        assert_eq!(visible_fractions(rows, visible), [0.25, 0., 0.75]);
+        assert_eq!(
+            resized_rows(rows, [false, true, false], &[400.]),
+            Some(rows)
+        );
+        assert_eq!(resized_rows(rows, visible, &[100.]), None);
+    }
 }

@@ -95,7 +95,14 @@ fn quote(text: &str) -> String {
 }
 fn format_expression(expression: &Value) -> String {
     match expression["op"].as_str().unwrap_or("") {
-        "filter" => format_leaf(&expression["filters"]),
+        "filter" => {
+            let leaf = format_leaf(&expression["filters"]);
+            if leaf.is_empty() {
+                "type:all".into()
+            } else {
+                leaf
+            }
+        }
         "not" => format!("NOT ({})", format_expression(&expression["expr"])),
         "and" | "or" => expression["children"]
             .as_array()
@@ -404,7 +411,20 @@ fn leaf(key: &str, value: &str) -> Result<Value, String> {
         }
         "date" => {
             let date = |value: &str| -> Option<String> {
-                let value = value.replace('-', "");
+                let value = match value.len() {
+                    8 if value.bytes().all(|b| b.is_ascii_digit()) => value.to_owned(),
+                    10 if value.bytes().enumerate().all(|(index, b)| {
+                        if matches!(index, 4 | 7) {
+                            b == b'-'
+                        } else {
+                            b.is_ascii_digit()
+                        }
+                    }) =>
+                    {
+                        value.replace('-', "")
+                    }
+                    _ => return None,
+                };
                 folder::file_ops::is_valid_manual_date(&value).then_some(value)
             };
             let (from, to) = if let Some((from, to)) = value.split_once("..") {
@@ -532,11 +552,19 @@ mod tests {
             "date:20260101..*",
             "\"OR (file:one)\"",
             "resolution:4k classified:no audio:without codec:h264",
+            "type:all OR tag:x",
+            "NOT type:all",
+            "tag:x AND (audio:all OR NOT classified:all)",
+            "\"\" OR tag:x",
+            "NOT \"\"",
+            "date:2026-01-02..2026-03-04",
+            "date:>=2026-01-02",
         ] {
             let parsed = parse(query).unwrap();
             let formatted = format(&parsed);
             assert_eq!(parse(&formatted).unwrap(), parsed, "{query} -> {formatted}");
         }
+        assert_eq!(format(&parse("").unwrap()), "");
     }
     #[test]
     fn invalid_drafts_never_become_filters() {
@@ -546,6 +574,11 @@ mod tests {
             "duration:NaN",
             "fps:1h",
             "date:2026-02-30",
+            "date:2026-01-02-",
+            "date:2026--01-02",
+            "date:2026-0102",
+            "date:2026-01-02..2026--03-04",
+            "date:<=2026-01-02-",
             "(x",
             "x OR",
             "tag:\"open",

@@ -1,5 +1,38 @@
 use super::*;
 
+#[derive(Default)]
+pub(super) struct PreviewWidth {
+    measured: Option<(u32, std::time::Instant)>,
+    sent: Option<u32>,
+}
+
+impl PreviewWidth {
+    fn observe(&mut self, width: f32, now: std::time::Instant) {
+        if !width.is_finite() || width <= 0. {
+            return;
+        }
+        let width = width.round().clamp(160., 8192.) as u32;
+        if self.measured.is_none_or(|(previous, _)| {
+            previous.abs_diff(width) >= 8
+                || folder::proxy::ProxySize::for_preview_width(previous as f32)
+                    != folder::proxy::ProxySize::for_preview_width(width as f32)
+        }) {
+            self.measured = Some((width, now));
+        }
+    }
+
+    pub(super) fn pending(&self, now: std::time::Instant) -> Option<u32> {
+        let (width, changed) = self.measured?;
+        (self.sent != Some(width)
+            && now.saturating_duration_since(changed) >= Duration::from_millis(180))
+        .then_some(width)
+    }
+
+    pub(super) fn sent(&mut self, width: u32) {
+        self.sent = Some(width);
+    }
+}
+
 pub(super) struct ScrubGesture {
     id: u64,
     snapshot: Value,
@@ -14,6 +47,11 @@ impl Desktop {
         let video = self
             .selected()
             .is_some_and(|item| item["mediaType"] == "video");
+        let playable = video
+            || (self.tape()
+                && self.state()["sourceTape"]["segments"]
+                    .as_array()
+                    .is_some_and(|segments| !segments.is_empty()));
         let seconds = self
             .scrub_seconds
             .or_else(|| {
@@ -26,6 +64,7 @@ impl Desktop {
             .unwrap_or(0.);
         let mut image = div()
             .id("preview-stage")
+            .relative()
             .flex_1()
             .min_h_0()
             .mx_3()
@@ -42,7 +81,7 @@ impl Desktop {
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
                     this.focus.focus(window);
-                    if video {
+                    if playable {
                         this.send(json!({"type":"toggle_playback"}));
                     }
                     cx.notify();
@@ -61,6 +100,20 @@ impl Desktop {
                     .child(self.t("Select media to preview", "选择素材以预览")),
             );
         }
+        let entity = cx.entity();
+        image = image.child(
+            canvas(
+                move |bounds, _, cx| {
+                    entity.update(cx, |this, _| {
+                        this.preview_width
+                            .observe(bounds.size.width.as_f32(), std::time::Instant::now());
+                    });
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        );
         let speed = self.state()["preferences"]["playbackSpeed"]
             .as_f64()
             .unwrap_or(1.);
@@ -90,7 +143,7 @@ impl Desktop {
                     self.t("Slower playback", "减慢播放速度"), json!({"type":"playback_speed","speed":speeds[speed_index.saturating_sub(1)]})).disabled(speed_index == 0 || self.state()["exporting"] == true))
                 .child(transport("play", if playing { icons::TransportIcon::Pause } else { icons::TransportIcon::Play },
                     if playing { self.t("Pause (Space)", "暂停（空格）") } else { self.t("Play (Space)", "播放（空格）") },
-                    json!({"type":"toggle_playback"})).icon(Icon::new(if playing { icons::TransportIcon::Pause } else { icons::TransportIcon::Play }).size(px(23.))).disabled(!video))
+                    json!({"type":"toggle_playback"})).icon(Icon::new(if playing { icons::TransportIcon::Pause } else { icons::TransportIcon::Play }).size(px(23.))).disabled(!playable))
                 .child(transport("faster", icons::TransportIcon::Faster,
                     self.t("Faster playback", "加快播放速度"), json!({"type":"playback_speed","speed":speeds[(speed_index+1).min(7)]})).disabled(speed_index == 7 || self.state()["exporting"] == true))
                 .child(transport("next-frame", icons::TransportIcon::NextFrame,
@@ -1088,15 +1141,73 @@ fn timecode(seconds: f64) -> String {
     }
 }
 fn precise_time(seconds: f64) -> String {
-    format!(
-        "{}.{:03}",
-        timecode(seconds),
-        ((seconds.max(0.) % 1.) * 1000.).round() as u64
-    )
+    if !seconds.is_finite() || seconds < 0. {
+        return "--:--".into();
+    }
+    let millis = (seconds * 1000.).round() as u64;
+    format!("{}.{:03}", timecode((millis / 1000) as f64), millis % 1000)
 }
 fn optional_time(value: &Value) -> String {
     value
         .as_f64()
         .map(timecode)
         .unwrap_or_else(|| "--:--".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PreviewWidth, precise_time};
+    use std::time::Duration;
+
+    #[test]
+    fn timecode_rounding_carries_across_seconds_minutes_and_hours() {
+        for (seconds, expected) in [
+            (1.9996, "00:02.000"),
+            (59.9996, "01:00.000"),
+            (3599.9996, "1:00:00.000"),
+            (60.042, "01:00.042"),
+            (-1., "--:--"),
+            (f64::NAN, "--:--"),
+        ] {
+            assert_eq!(precise_time(seconds), expected);
+        }
+    }
+
+    #[test]
+    fn preview_resize_waits_for_stable_bounds_and_ignores_repaints() {
+        let now = std::time::Instant::now();
+        let mut width = PreviewWidth::default();
+        width.observe(640., now);
+        assert_eq!(width.pending(now + Duration::from_millis(179)), None);
+        width.observe(900., now + Duration::from_millis(100));
+        assert_eq!(width.pending(now + Duration::from_millis(200)), None);
+        width.observe(903., now + Duration::from_millis(250));
+        assert_eq!(width.pending(now + Duration::from_millis(280)), Some(900));
+        width.sent(900);
+        width.observe(900., now + Duration::from_secs(1));
+        assert_eq!(width.pending(now + Duration::from_secs(2)), None);
+    }
+
+    #[test]
+    fn preview_resize_bounds_requests_and_preserves_resolution_thresholds() {
+        let now = std::time::Instant::now();
+        let settled = now + Duration::from_secs(1);
+        let mut width = PreviewWidth::default();
+        for invalid in [0., -1., f32::NAN, f32::INFINITY] {
+            width.observe(invalid, now);
+            assert_eq!(width.pending(settled), None);
+        }
+        for (measured, expected) in [
+            (10., 160),
+            (20000., 8192),
+            (699., 699),
+            (700., 700),
+            (1099., 1099),
+            (1100., 1100),
+        ] {
+            width.observe(measured, now);
+            assert_eq!(width.pending(settled), Some(expected));
+            width.sent(expected);
+        }
+    }
 }
