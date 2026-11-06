@@ -98,6 +98,31 @@ fn date_save_matches(pending: &Option<String>, current: &str, command: &Value) -
     pending.as_deref() == Some(current) && command["value"].as_str() == Some(current)
 }
 
+fn shortcut_command(state: &Value, key: &Keystroke) -> Option<Value> {
+    if key.key.len() != 1 || !key.key.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let mut shortcut = String::new();
+    for (pressed, prefix) in [
+        (key.modifiers.control, "Ctrl+"),
+        (key.modifiers.alt, "Alt+"),
+        (key.modifiers.shift, "Shift+"),
+        (key.modifiers.platform, "Cmd+"),
+    ] {
+        if pressed {
+            shortcut.push_str(prefix);
+        }
+    }
+    shortcut.push_str(&key.key.to_ascii_uppercase());
+    let bound = matches!(shortcut.as_str(), "R" | "D" | "I" | "O")
+        || state["rules"].as_array().is_some_and(|rules| {
+            rules
+                .iter()
+                .any(|rule| rule["shortcut"].as_str() == Some(shortcut.as_str()))
+        });
+    bound.then(|| json!({"type":"shortcut","key":shortcut}))
+}
+
 pub(crate) fn run(project: Option<PathBuf>) -> Result<(), String> {
     let host = NativeHost::start(project)?;
     let startup_error = Arc::new(Mutex::new(None));
@@ -682,22 +707,11 @@ impl Desktop {
             "d" if plain && !event.is_held => json!({"type":"trash"}),
             "up" | "down" if plain => json!({"type":"navigate","forward":key.key=="down"}),
             "r" if plain && !event.is_held => json!({"type":"generate_label"}),
-            _ if !event.is_held && key.key.len() == 1 => {
-                let mut shortcut = String::new();
-                if key.modifiers.control {
-                    shortcut.push_str("Ctrl+");
-                }
-                if key.modifiers.alt {
-                    shortcut.push_str("Alt+");
-                }
-                if key.modifiers.shift {
-                    shortcut.push_str("Shift+");
-                }
-                if key.modifiers.platform {
-                    shortcut.push_str("Cmd+");
-                }
-                shortcut.push_str(&key.key.to_ascii_uppercase());
-                json!({"type":"shortcut","key":shortcut})
+            _ if !event.is_held => {
+                let Some(command) = shortcut_command(self.state(), key) else {
+                    return;
+                };
+                command
             }
             _ => return,
         };
@@ -841,5 +855,36 @@ impl Render for Desktop {
             root = root.child(self.overlay(window, cx));
         }
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shortcut_command;
+    use gpui::Keystroke;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn unbound_keystrokes_leave_the_shared_session_untouched() {
+        let mut state = json!({"rules":[
+            {"shortcut":"N"}, {"shortcut":"Ctrl+Alt+Shift+Cmd+1"}
+        ]});
+        for key in ["q", "ctrl-q", "shift-n", "/", "left"] {
+            assert!(shortcut_command(&state, &Keystroke::parse(key).unwrap()).is_none());
+        }
+        for (key, shortcut) in [
+            ("n", "N"),
+            ("ctrl-alt-shift-cmd-1", "Ctrl+Alt+Shift+Cmd+1"),
+            ("i", "I"),
+            ("o", "O"),
+        ] {
+            assert_eq!(
+                shortcut_command(&state, &Keystroke::parse(key).unwrap()),
+                Some(json!({"type":"shortcut","key":shortcut}))
+            );
+        }
+        state["rules"] = json!([]);
+        assert!(shortcut_command(&state, &Keystroke::parse("n").unwrap()).is_none());
+        assert!(shortcut_command(&Value::Null, &Keystroke::parse("q").unwrap()).is_none());
     }
 }

@@ -327,8 +327,11 @@ impl Parser {
         }
     }
     fn term(&mut self, depth: usize) -> Result<Value, String> {
-        if depth >= 8 {
-            return Err("搜索表达式最多嵌套 8 层".into());
+        // Parentheses add syntax depth without necessarily adding an AST node.
+        // Keep the browser's syntax limit; the shared validator enforces the
+        // separate eight-level expression limit after parsing.
+        if depth >= 64 {
+            return Err("搜索表达式过于复杂".into());
         }
         match self.tokens.get(self.at) {
             Some(Token::Not) => {
@@ -463,6 +466,9 @@ fn leaf(key: &str, value: &str) -> Result<Value, String> {
 }
 
 fn numeric_range(text: &str, duration: bool) -> Option<(Option<f64>, Option<f64>, bool, bool)> {
+    if text.contains("...") {
+        return None;
+    }
     let number = |text: &str| -> Option<f64> {
         let (text, scale) = if duration {
             match text.chars().last()?.to_ascii_lowercase() {
@@ -588,6 +594,9 @@ mod tests {
             "tag:\"open",
             "duration:1e-9999",
             "duration:3..2",
+            "duration:0...2",
+            "fps:0...2",
+            "duration:1..2..3",
         ] {
             assert!(parse(input).is_err(), "{input}");
         }
@@ -631,5 +640,18 @@ mod tests {
         assert_eq!(children.len(), 2);
         assert_eq!(children[0]["filters"]["query"], "camera");
         assert_eq!(children[1]["filters"]["query"], "one");
+    }
+
+    #[test]
+    fn redundant_parentheses_do_not_reduce_the_expression_depth_limit() {
+        let query = format!("{}tag:a", "NOT ".repeat(7));
+        let filters = parse(&query).unwrap();
+        assert_eq!(parse(&format(&filters)).unwrap(), filters);
+        assert_eq!(
+            parse(&format!("{}tag:a{}", "(".repeat(10), ")".repeat(10))).unwrap(),
+            parse("tag:a").unwrap()
+        );
+        assert!(parse(&format!("{}tag:a", "NOT ".repeat(8))).is_err());
+        assert!(parse(&format!("{}tag:a{}", "(".repeat(65), ")".repeat(65))).is_err());
     }
 }
