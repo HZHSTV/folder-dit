@@ -518,11 +518,28 @@ mod tests {
         }
 
         fn assert_no_temporary_files(&self) {
-            assert!(!fs::read_dir(&self.0).unwrap().any(|entry| {
-                let name = entry.unwrap().file_name();
-                let name = name.to_string_lossy();
-                name.starts_with(".folder-dit-export-") || name.starts_with(".folder-encoder-")
-            }));
+            // Cancellation returns after a bounded grace period. A slow child
+            // keeps its files until the background reaper confirms its exit.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let remaining: Vec<_> = fs::read_dir(&self.0)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name())
+                    .filter(|name| {
+                        let name = name.to_string_lossy();
+                        name.starts_with(".folder-dit-export-")
+                            || name.starts_with(".folder-encoder-")
+                    })
+                    .collect();
+                if remaining.is_empty() {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "export cleanup did not remove temporary files: {remaining:?}"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
         }
 
         fn long_source(&self) -> PathBuf {
