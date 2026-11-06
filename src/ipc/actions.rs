@@ -74,7 +74,9 @@ impl Session {
     ) -> Result<(), String> {
         if !matches!(
             command,
-            Command::Appearance { .. } | Command::Language { .. }
+            Command::Appearance { .. }
+                | Command::Language { .. }
+                | Command::FullscreenDefault { .. }
         ) && expected_generation
             .is_some_and(|expected| expected > MAX_SAFE_ID || expected != self.generation)
         {
@@ -91,6 +93,7 @@ impl Session {
                     | Command::CancelOrganization
                     | Command::Appearance { .. }
                     | Command::Language { .. }
+                    | Command::FullscreenDefault { .. }
                     | Command::Dialog { .. }
                     | Command::CloseOrganization
                     | Command::Thumbnails { .. }
@@ -117,6 +120,7 @@ impl Session {
             }
             Command::Appearance { mode } => self.controller.set_appearance(mode)?,
             Command::Language { language } => self.controller.set_language(language)?,
+            Command::FullscreenDefault { enabled } => self.controller.set_fullscreen(enabled)?,
             Command::OpenProject { path } => {
                 let path = directory(&path)?;
                 self.controller.open_project(path, repaint);

@@ -35,6 +35,9 @@ pub(super) enum Command {
     Language {
         language: Language,
     },
+    FullscreenDefault {
+        enabled: bool,
+    },
     CheckMediaTools,
     MediaToolsLocation {
         path: String,

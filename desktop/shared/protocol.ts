@@ -88,7 +88,7 @@ export interface OrganizeMove {
 }
 export interface AppState {
   mediaTools: { checking: boolean; error: string | null; platform: string };
-  appearance: { mode: AppearanceMode; language: Language; error: string | null };
+  appearance: { mode: AppearanceMode; language: Language; fullscreen: boolean; error: string | null };
   /** Host: absolute project root. Guest: display name only, never a filesystem destination. */
   projectRoot: string | null;
   projectGeneration: number;
@@ -125,6 +125,7 @@ export type Command =
   | { type: 'check_media_tools' }
   | { type: 'appearance'; mode: AppearanceMode }
   | { type: 'language'; language: Language }
+  | { type: 'fullscreen_default'; enabled: boolean }
   | { type: 'refresh' }
   | { type: 'prepare_organization' }
   | { type: 'execute_organization' }
