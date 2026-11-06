@@ -39,6 +39,7 @@ import { duplicateGroups } from "./tagDuplicates";
 import { createPreferenceSaver, type PreferenceCommand } from "./preferenceSaves";
 
 type LanguagePreference = "auto" | "zh-CN" | "en";
+type AppMenu = "file" | "project" | "settings" | "workspace";
 export function App() {
   const [language, setLanguage] = useState<LanguagePreference>(() => {
     const saved = sessionStorage.getItem("folder-dit-language");
@@ -72,7 +73,14 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   } = useBackend();
   const [rulesOpen, setRulesOpen] = useState(false);
   const [nativeBusy, setNativeBusy] = useState(false);
-  const [menuOpen, setMenuOpen] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState<AppMenu | null>(null);
+  function changeMenu(menu: AppMenu, open: boolean) {
+    // Closing a previous dropdown must not dismiss the newly hovered menu.
+    setMenuOpen((current) => open ? menu : current === menu ? null : current);
+  }
+  function hoverMenu(menu: AppMenu) {
+    setMenuOpen((current) => current === null ? null : menu);
+  }
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sharingOpen, setSharingOpen] = useState(false);
   const session = useBrowserSession(run);
@@ -147,7 +155,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             <strong title={state?.projectRoot || undefined}>{projectName || t("尚未打开项目")}</strong>
           </div>
           <nav className="app-menu" aria-label={t("应用菜单")}>
-            <Dropdown open={menuOpen === "file"} onOpenChange={(open) => setMenuOpen(open ? "file" : null)} trigger={["click"]} menu={{
+            <Dropdown open={menuOpen === "file"} onOpenChange={(open) => changeMenu("file", open)} trigger={["click"]} menu={{
               items: [
                 { key: "open", label: t("选择项目文件夹…"), disabled: !isHost || nativeBusy || closed || state?.organizing },
                 { key: "refresh", label: t("刷新扫描"), disabled: !isHost || !projectReady || state?.scanning },
@@ -165,8 +173,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 if (key === "export") void native(() => window.folder.exportDatabase());
                 if (key === "close") void run(async () => { await window.folder.shutdown(); setClosed(true); });
               },
-            }}><Button type="text">{t("文件")}</Button></Dropdown>
-            <Dropdown open={menuOpen === "project"} onOpenChange={(open) => setMenuOpen(open ? "project" : null)} trigger={["click"]} menu={{
+            }}><Button type="text" onMouseEnter={() => hoverMenu("file")}>{t("文件")}</Button></Dropdown>
+            <Dropdown open={menuOpen === "project"} onOpenChange={(open) => changeMenu("project", open)} trigger={["click"]} menu={{
               items: [
                 { key: "rules", label: t("标签规则…"), disabled: !isHost || !tagReady },
                 { key: "labels", label: t("批量生成名称"), disabled: !isHost || !tagReady || state?.scanning },
@@ -178,8 +186,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 if (key === "labels") void send({ type: "generate_all_labels" });
                 if (key === "organize") void send({ type: "prepare_organization" });
               },
-            }}><Button type="text">{t("项目")}</Button></Dropdown>
-            <Dropdown open={menuOpen === "settings"} onOpenChange={(open) => setMenuOpen(open ? "settings" : null)} trigger={["click"]} menu={{
+            }}><Button type="text" onMouseEnter={() => hoverMenu("project")}>{t("项目")}</Button></Dropdown>
+            <Dropdown open={menuOpen === "settings"} onOpenChange={(open) => changeMenu("settings", open)} trigger={["click"]} menu={{
               items: [
                 { key: "preferences", label: t("偏好设置…"), disabled: !state || nativeBusy || closed },
                 { key: "rules", label: t("标签规则…"), disabled: !isHost || !tagReady },
@@ -195,8 +203,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 if (key === "proxy") void send({ type: "open_proxy_dialog" });
                 if (key === "tools") setToolsOpen(true);
               },
-            }}><Button type="text">{t("设置")}</Button></Dropdown>
-            <Dropdown open={menuOpen === "workspace"} onOpenChange={(open) => setMenuOpen(open ? "workspace" : null)} trigger={["click"]} menu={{
+            }}><Button type="text" onMouseEnter={() => hoverMenu("settings")}>{t("设置")}</Button></Dropdown>
+            <Dropdown open={menuOpen === "workspace"} onOpenChange={(open) => changeMenu("workspace", open)} trigger={["click"]} menu={{
               items: [
                 { key: "preset:balanced", label: t("均衡布局") },
                 { key: "preset:preview", label: t("预览优先") },
@@ -214,7 +222,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 else if (key.startsWith("panel:")) togglePanel(key.slice(6) as WorkspacePanel);
                 else applyPreset("balanced");
               },
-            }}><Button type="text" disabled={!state?.projectRoot || closed}>{t("工作区")}</Button></Dropdown>
+            }}><Button type="text" onMouseEnter={() => { if (state?.projectRoot && !closed) hoverMenu("workspace"); }} disabled={!state?.projectRoot || closed}>{t("工作区")}</Button></Dropdown>
             <Button type={session?.sharing ? "primary" : "text"} disabled={!session || closed || nativeBusy} onClick={() => setSharingOpen(true)}>
               {isHost ? session?.sharing ? t("正在共享") : t("局域网协作") : t("协作成员")}
             </Button>

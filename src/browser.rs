@@ -3,19 +3,22 @@
 //! child-process JSONL pipe to the existing controller.
 mod bridge;
 mod guest;
+mod host;
 mod http;
+#[cfg(all(
+    feature = "gpui-desktop",
+    any(target_os = "macos", target_os = "windows")
+))]
+pub(crate) mod native;
 mod process;
 mod sharing;
 
 use bridge::Bridge;
+use host::Host;
 use serde_json::json;
 use std::process::Command;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-    mpsc,
-};
-use std::time::{Duration, Instant};
+use std::sync::{atomic::Ordering, mpsc};
+use std::time::Duration;
 
 mod assets {
     include!(concat!(env!("OUT_DIR"), "/browser_assets.rs"));
@@ -31,66 +34,10 @@ pub(crate) struct NativeAction {
 }
 
 pub(crate) fn run(auto_open: bool, project: Option<std::path::PathBuf>) -> Result<(), String> {
-    if assets::ASSETS.is_empty() {
-        return Err("尚未构建浏览器界面。请先运行 npm ci && npm run build。".into());
-    }
-    let server = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-    server
-        .set_nonblocking(true)
-        .map_err(|error| error.to_string())?;
-    let address = server.local_addr().map_err(|error| error.to_string())?;
-    let origin = format!("http://{address}");
-    let token = session_token()?;
-    let bridge = Bridge::start(origin.clone(), token.clone())?;
-    if let Some(path) = project
-        && let Err(error) = bridge.command(json!({"type":"open_project", "path":path}))
-    {
-        bridge.shutdown();
-        return Err(error);
-    }
-    let shutdown = Arc::clone(&bridge);
-    if let Err(error) = ctrlc::set_handler(move || shutdown.stopping.store(true, Ordering::Relaxed))
-    {
-        bridge.shutdown();
-        return Err(error.to_string());
-    }
-    let (actions, receiver) = mpsc::sync_channel(4);
-    let http_bridge = Arc::clone(&bridge);
-    let listener = std::thread::spawn(move || http::serve(server, http_bridge, actions));
-    let main_finished = Arc::new(AtomicBool::new(false));
-    let finished = Arc::clone(&main_finished);
-    let supervised = Arc::clone(&bridge);
-    let supervisor = std::thread::spawn(move || {
-        let mut failure_cleaned = false;
-        loop {
-            let now = Instant::now();
-            let last_seen = *supervised.last_seen.lock().unwrap();
-            let disconnected = *supervised.disconnect_at.lock().unwrap();
-            if now.duration_since(last_seen) > Duration::from_secs(180)
-                || disconnected.is_some_and(|time| now >= time)
-            {
-                supervised.stopping.store(true, Ordering::Relaxed);
-            }
-            if !failure_cleaned && supervised.has_failed() {
-                supervised.shutdown();
-                failure_cleaned = true;
-            }
-            if supervised.stopping.load(Ordering::Relaxed) {
-                supervised.shutdown();
-                // rfd's native modal loop may keep the main thread blocked.
-                // Once Rust workers have stopped, shutdown must still complete.
-                for _ in 0..20 {
-                    if finished.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                std::process::exit(0);
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    });
-    let url = format!("{origin}/#token={token}");
+    let host = Host::start(project, false)?;
+    let bridge = &host.bridge;
+    let receiver = host.actions.as_ref().unwrap();
+    let url = host.url();
     println!("Folder DIT: {url}");
     if auto_open && let Err(error) = open_browser(&url) {
         eprintln!("无法自动打开浏览器：{error}。请打开上面的本地地址。");
@@ -99,7 +46,8 @@ pub(crate) fn run(auto_open: bool, project: Option<std::path::PathBuf>) -> Resul
     while !bridge.stopping.load(Ordering::Relaxed) {
         match receiver.recv_timeout(Duration::from_millis(50)) {
             Ok(action) => {
-                let result = native_action(&bridge, &action);
+                initialize_native_dialogs();
+                let result = native_action(bridge, &action, rfd::FileDialog::new());
                 let _ = action.reply.send(result);
                 bridge.touch();
             }
@@ -108,11 +56,6 @@ pub(crate) fn run(auto_open: bool, project: Option<std::path::PathBuf>) -> Resul
         }
         pump_native_events();
     }
-    bridge.stopping.store(true, Ordering::Relaxed);
-    bridge.shutdown();
-    let _ = listener.join();
-    main_finished.store(true, Ordering::Relaxed);
-    let _ = supervisor.join();
     Ok(())
 }
 
@@ -122,8 +65,46 @@ pub(super) fn session_token() -> Result<String, String> {
     Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<bool, String> {
-    initialize_native_dialogs();
+fn native_action(
+    bridge: &Bridge,
+    action: &NativeAction,
+    dialog: rfd::FileDialog,
+) -> Result<bool, String> {
+    let root = native_action_root(bridge);
+    let selected = prepare_native_action(bridge, action)
+        .and_then(|()| pick_native_path(action, root.as_deref(), dialog));
+    finish_native_action(bridge, action, root.as_deref(), selected)
+}
+
+type NativePath = (&'static str, Option<std::path::PathBuf>);
+
+fn native_action_root(bridge: &Bridge) -> Option<String> {
+    bridge
+        .state()
+        .and_then(|state| state["projectRoot"].as_str().map(String::from))
+}
+
+fn prepare_native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
+    bridge.command_scoped(json!({"type":"dialog", "open":true}), action.generation)?;
+    if action.name == "chooseProxyLocation" {
+        bridge.command(json!({"type":"open_proxy_dialog"}))?;
+    }
+    if action.name == "exportRange"
+        && !bridge
+            .state()
+            .is_some_and(|state| state["preview"]["canExport"] == true)
+    {
+        return Err("请先设置有效的 I / O 范围".into());
+    }
+    Ok(())
+}
+
+// This is the only part of a native action that needs the UI thread.
+fn pick_native_path(
+    action: &NativeAction,
+    root: Option<&str>,
+    dialog: rfd::FileDialog,
+) -> Result<NativePath, String> {
     let title = |chinese, english| {
         if action.language == folder::appearance::Language::English {
             english
@@ -131,97 +112,90 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<bool, String>
             chinese
         }
     };
-    let root = bridge
-        .state()
-        .and_then(|state| state["projectRoot"].as_str().map(String::from));
-    bridge.command_scoped(json!({"type":"dialog", "open":true}), action.generation)?;
-    let result = (|| {
-        let dialog = rfd::FileDialog::new();
-        let dialog = if let Some(root) = &root {
-            dialog.set_directory(root)
-        } else {
+    let dialog = if let Some(root) = root {
+        dialog.set_directory(root)
+    } else {
+        dialog
+    };
+    let (kind, path) = match action.name.as_str() {
+        "chooseMediaTools" => (
+            "media_tools_location",
             dialog
-        };
-        let (kind, path) = match action.name.as_str() {
-            "chooseMediaTools" => (
-                "media_tools_location",
-                dialog
-                    .set_title(title(
-                        "选择 ffmpeg（同目录需有 ffprobe 与 ffplay）",
-                        "Choose ffmpeg (ffprobe and ffplay must be in the same folder)",
-                    ))
-                    .pick_file(),
-            ),
-            "chooseProject" => (
-                "open_project",
-                dialog
-                    .set_title(title("选择项目文件夹", "Choose project folder"))
-                    .pick_folder(),
-            ),
-            "chooseProxyLocation" => {
-                bridge.command(json!({"type":"open_proxy_dialog"}))?;
-                if action.use_project {
-                    (
-                        "proxy_location",
-                        root.as_ref().map(std::path::PathBuf::from),
-                    )
-                } else {
-                    (
-                        "proxy_location",
-                        dialog
-                            .set_title(title("选择代理缓存位置", "Choose proxy cache location"))
-                            .pick_folder(),
-                    )
-                }
-            }
-            "importDatabase" => (
-                "import_database",
-                dialog
-                    .set_title(title("导入 SQLite", "Import SQLite"))
-                    .add_filter("SQLite", &["sqlite3", "sqlite", "db"])
-                    .pick_file(),
-            ),
-            "importPreset" => (
-                "import_preset",
-                dialog
-                    .set_title(title("导入标签预设", "Import tag preset"))
-                    .add_filter("JSON", &["json"])
-                    .pick_file(),
-            ),
-            "exportPreset" => (
-                "export_preset",
-                dialog
-                    .set_title(title("导出标签预设", "Export tag preset"))
-                    .add_filter("JSON", &["json"])
-                    .set_file_name("folder-dit-tags.json")
-                    .save_file(),
-            ),
-            "exportDatabase" => (
-                "export_database",
-                dialog
-                    .set_title(title("导出 SQLite", "Export SQLite"))
-                    .add_filter("SQLite", &["sqlite3"])
-                    .set_file_name("tags.sqlite3")
-                    .save_file(),
-            ),
-            "exportRange" => {
-                if !bridge
-                    .state()
-                    .is_some_and(|state| state["preview"]["canExport"] == true)
-                {
-                    return Err("请先设置有效的 I / O 范围".into());
-                }
+                .set_title(title(
+                    "选择 ffmpeg（同目录需有 ffprobe 与 ffplay）",
+                    "Choose ffmpeg (ffprobe and ffplay must be in the same folder)",
+                ))
+                .pick_file(),
+        ),
+        "chooseProject" => (
+            "open_project",
+            dialog
+                .set_title(title("选择项目文件夹", "Choose project folder"))
+                .pick_folder(),
+        ),
+        "chooseProxyLocation" => {
+            if action.use_project {
+                ("proxy_location", root.map(std::path::PathBuf::from))
+            } else {
                 (
-                    "export_range",
+                    "proxy_location",
                     dialog
-                        .set_title(title("导出选中范围", "Export selected range"))
-                        .add_filter("MP4", &["mp4"])
-                        .set_file_name("clip.mp4")
-                        .save_file(),
+                        .set_title(title("选择代理缓存位置", "Choose proxy cache location"))
+                        .pick_folder(),
                 )
             }
-            _ => return Err("未知的本地操作".into()),
-        };
+        }
+        "importDatabase" => (
+            "import_database",
+            dialog
+                .set_title(title("导入 SQLite", "Import SQLite"))
+                .add_filter("SQLite", &["sqlite3", "sqlite", "db"])
+                .pick_file(),
+        ),
+        "importPreset" => (
+            "import_preset",
+            dialog
+                .set_title(title("导入标签预设", "Import tag preset"))
+                .add_filter("JSON", &["json"])
+                .pick_file(),
+        ),
+        "exportPreset" => (
+            "export_preset",
+            dialog
+                .set_title(title("导出标签预设", "Export tag preset"))
+                .add_filter("JSON", &["json"])
+                .set_file_name("folder-dit-tags.json")
+                .save_file(),
+        ),
+        "exportDatabase" => (
+            "export_database",
+            dialog
+                .set_title(title("导出 SQLite", "Export SQLite"))
+                .add_filter("SQLite", &["sqlite3"])
+                .set_file_name("tags.sqlite3")
+                .save_file(),
+        ),
+        "exportRange" => (
+            "export_range",
+            dialog
+                .set_title(title("导出选中范围", "Export selected range"))
+                .add_filter("MP4", &["mp4"])
+                .set_file_name("clip.mp4")
+                .save_file(),
+        ),
+        _ => return Err("未知的本地操作".into()),
+    };
+    Ok((kind, path))
+}
+
+fn finish_native_action(
+    bridge: &Bridge,
+    action: &NativeAction,
+    root: Option<&str>,
+    selected: Result<NativePath, String>,
+) -> Result<bool, String> {
+    let result = (|| {
+        let (kind, path) = selected?;
         if let Some(path) = path {
             // The dialog guard already excludes collaborator edits. Serialize
             // final dispatch with snapshots so its acknowledgement/revision and
@@ -231,7 +205,7 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<bool, String>
             let current = bridge
                 .state()
                 .and_then(|state| state["projectRoot"].as_str().map(String::from));
-            if kind != "open_project" && current != root {
+            if kind != "open_project" && current.as_deref() != root {
                 return Err("项目已改变，请重新选择".into());
             }
             bridge.command_guarded(

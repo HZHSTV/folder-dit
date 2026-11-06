@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const child = spawn(process.platform === 'win32' ? 'target/debug/folder.exe' : 'target/debug/folder', ['browser'], {
+const child = spawn(process.platform === 'win32' ? 'target/debug/folder.exe' : 'target/debug/folder', process.argv.slice(2), {
   cwd: root,
   stdio: 'inherit',
 });

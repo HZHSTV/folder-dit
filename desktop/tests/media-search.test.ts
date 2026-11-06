@@ -102,10 +102,10 @@ test("dates normalize compact or hyphenated values and use inclusive ranges", ()
 test("unknown, malformed, nonfinite, negative, and backwards criteria reject the whole expression", () => {
   for (const expression of [
     "unknown:value", "type:", 'tag:""', '"unfinished', 'tag:"unfinished', '"file"tail', 'tag:un"closed',
-    "type:audio", "resolution:8k", "audio:maybe", "classified:all", "fps:24s",
+    "type:audio", "resolution:8k", "resolution:all", "audio:maybe", "audio:all", "audio:with", "audio:without", "classified:all", "fps:24s",
     "duration:-1", "fps:-24", "duration:NaN", "fps:Infinity", "duration:1e999", "duration:1e-999",
     "duration:2..1", "duration:>2..<2", "duration:2..<2", "fps:24..23.976",
-    "duration:1...2", "duration:1..2..3", "fps:..24", "fps:24..", "duration:*", "duration:=>1",
+    "duration:1...2", "duration:0...2", "fps:0...2", "duration:1..2..3", "fps:..24", "fps:24..", "duration:*", "duration:=>1",
     "duration:1ms", "duration:1m30s", "duration:<=1..2", "fps:1..>2",
     "date:20260229", "date:20241301", "date:20240230", "date:20240229..20240101", "date:20240229..",
     "date:>20240201..20240229", "date:20240201..<20240229", "plain\u0000text",

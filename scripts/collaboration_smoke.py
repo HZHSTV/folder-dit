@@ -69,7 +69,7 @@ def wait_for_project(host: BrowserHost, item_count: int = 2):
     raise AssertionError("Temporary project failed to load")
 
 
-def run(binary: Path):
+def run(binary: Path, native: bool = False):
     with tempfile.TemporaryDirectory(prefix="folder-collaboration-smoke-") as directory:
         root = Path(directory)
         project = root / "media"
@@ -78,7 +78,7 @@ def run(binary: Path):
         image = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==")
         for name in ("one.png", "two.png"):
             (project / name).write_bytes(image)
-        host = BrowserHost(binary, root, project)
+        host = BrowserHost(binary, root, project, native=native)
         try:
             host.start()
             initial = wait_for_project(host)
@@ -274,21 +274,27 @@ def run(binary: Path):
             new_token = parse_qs(new_invitation.fragment)["token"][0]
             status, _ = request(new_origin, token, "/api/state")
             require(status == 401, "Old token authorized a new sharing session")
-            # An active guest must not cancel the owner's explicit departure.
+            # Browser-only hosts stop after owner departure; native windows own their lifetime.
             status, _ = request(host.origin, host.token, "/api/disconnect", {"token": host.token})
             require(status == 200, "Owner disconnect failed")
-            deadline = time.monotonic() + 12
+            deadline = time.monotonic() + (3 if native else 12)
             while host.process.poll() is None and time.monotonic() < deadline:
                 try:
                     request(new_origin, new_token, "/api/poll?after=0")
                 except (OSError, http.client.HTTPException):
                     pass
                 time.sleep(0.1)
-            require(host.process.poll() == 0, "Guest traffic kept a departed owner session alive")
+            if native:
+                require(host.process.poll() is None, "Companion browser departure stopped the native host")
+                snapshot(host.origin, host.token)
+                host.shutdown()
+                print("PASS native lifetime survives companion browser departure; explicit shutdown cleans up", flush=True)
+            else:
+                require(host.process.poll() == 0, "Guest traffic kept a departed owner session alive")
             print("PASS guest departure isolation, invitation revocation/rotation, and owner shutdown", flush=True)
         finally:
             host.cleanup()
-        reopened = BrowserHost(binary, root, project)
+        reopened = BrowserHost(binary, root, project, native=native)
         try:
             reopened.start()
             restored = wait_for_project(reopened)
@@ -303,8 +309,9 @@ def run(binary: Path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "target" / "debug" / ("folder.exe" if os.name == "nt" else "folder"))
+    parser.add_argument("--native", action="store_true", help="Exercise the GPUI host (requires a graphical desktop)")
     options = parser.parse_args()
-    run(options.binary.resolve())
+    run(options.binary.resolve(), native=options.native)
 
 
 if __name__ == "__main__":

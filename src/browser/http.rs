@@ -354,64 +354,8 @@ fn handle(
             respond_guest_json(request, batch, guest);
         }
         (Method::Post, "/api/command") => {
-            let result = body(&mut request).and_then(|value| {
-                let command = &value["command"];
-                let kind = command["type"].as_str().ok_or("缺少操作类型")?;
-                if guest.is_some_and(|guest| !guest.active.load(Ordering::Acquire)) {
-                    return Err("共享已停止".into());
-                }
-                if guest.is_some() && !guest_command_allowed(kind) {
-                    return Err("此操作只能由主机执行".into());
-                }
-                if !renderer_command_allowed(kind) {
-                    return Err("此操作只能通过本地文件对话框执行".into());
-                }
-                if bridge.dialog_open.load(Ordering::Relaxed)
-                    && !matches!(kind, "preview_width" | "thumbnails")
-                {
-                    return Err("请先完成本地文件选择".into());
-                }
-                if let Some(state) = bridge.state()
-                    && kind != "preview_width"
-                    && kind != "dialog"
-                    && kind != "appearance"
-                    && kind != "language"
-                    && kind != "fullscreen_default"
-                    && value["projectGeneration"] != state["projectGeneration"]
-                {
-                    return Err("素材列表已更新，请重试此操作".into());
-                }
-                let shared = guest.is_some() || bridge.sharing.lock().unwrap().is_some();
-                let changes_shared_state =
-                    !matches!(kind, "thumbnails" | "preview_width" | "dialog");
-                if shared
-                    && changes_shared_state
-                    && value["commandRevision"].as_u64()
-                        != Some(bridge.command_revision.load(Ordering::Acquire))
-                {
-                    return Err("其他协作者已更新工作区，请等待界面刷新后重试".into());
-                }
-                let selection = if selection_command(kind) {
-                    let expected = value
-                        .get("expectedSelection")
-                        .ok_or("缺少所选素材状态，请刷新界面")?;
-                    if !(expected.is_null() || expected.as_u64().is_some()) {
-                        return Err("所选素材状态无效".into());
-                    }
-                    Some(json!({"index":expected}))
-                } else {
-                    None
-                };
-                let scope = if matches!(
-                    kind,
-                    "preview_width" | "dialog" | "appearance" | "language" | "fullscreen_default"
-                ) {
-                    None
-                } else {
-                    value["projectGeneration"].as_u64()
-                };
-                bridge.command_guarded(command.clone(), scope, selection)
-            });
+            let result =
+                body(&mut request).and_then(|value| execute_command(bridge, &value, guest));
             let mut value = snapshot_response(bridge, guest.is_some());
             value["ok"] = json!(true);
             drop(_serial);
@@ -571,6 +515,68 @@ fn respond_guest_json(
     } else {
         respond_json(request, 200, value);
     }
+}
+
+// Caller holds command_gate so guards and dispatch are atomic for both views.
+pub(super) fn execute_command(
+    bridge: &Bridge,
+    value: &Value,
+    guest: Option<&super::sharing::GuestAccess>,
+) -> Result<(), String> {
+    let command = &value["command"];
+    let kind = command["type"].as_str().ok_or("缺少操作类型")?;
+    if guest.is_some_and(|guest| !guest.active.load(Ordering::Acquire)) {
+        return Err("共享已停止".into());
+    }
+    if guest.is_some() && !guest_command_allowed(kind) {
+        return Err("此操作只能由主机执行".into());
+    }
+    if !renderer_command_allowed(kind) {
+        return Err("此操作只能通过本地文件对话框执行".into());
+    }
+    if bridge.dialog_open.load(Ordering::Relaxed) && !matches!(kind, "preview_width" | "thumbnails")
+    {
+        return Err("请先完成本地文件选择".into());
+    }
+    if let Some(state) = bridge.state()
+        && kind != "preview_width"
+        && kind != "dialog"
+        && kind != "appearance"
+        && kind != "language"
+        && kind != "fullscreen_default"
+        && value["projectGeneration"] != state["projectGeneration"]
+    {
+        return Err("素材列表已更新，请重试此操作".into());
+    }
+    let shared = guest.is_some() || bridge.sharing.lock().unwrap().is_some();
+    let changes_shared_state = !matches!(kind, "thumbnails" | "preview_width" | "dialog");
+    if shared
+        && changes_shared_state
+        && value["commandRevision"].as_u64()
+            != Some(bridge.command_revision.load(Ordering::Acquire))
+    {
+        return Err("其他协作者已更新工作区，请等待界面刷新后重试".into());
+    }
+    let selection = if selection_command(kind) {
+        let expected = value
+            .get("expectedSelection")
+            .ok_or("缺少所选素材状态，请刷新界面")?;
+        if !(expected.is_null() || expected.as_u64().is_some()) {
+            return Err("所选素材状态无效".into());
+        }
+        Some(json!({"index":expected}))
+    } else {
+        None
+    };
+    let scope = if matches!(
+        kind,
+        "preview_width" | "dialog" | "appearance" | "language" | "fullscreen_default"
+    ) {
+        None
+    } else {
+        value["projectGeneration"].as_u64()
+    };
+    bridge.command_guarded(command.clone(), scope, selection)
 }
 
 fn renderer_command_allowed(kind: &str) -> bool {
