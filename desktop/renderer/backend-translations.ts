@@ -17,6 +17,10 @@ const copyErrors: Record<string, string> = {
 };
 
 export const backendEnglish: Record<string, string> = {
+  "同一上级下已存在同名标签，请选择已有标签或合并重复标签": "A sibling tag already has this name. Select it or merge duplicate tags.",
+  "标签 ID 已耗尽": "No more tag IDs are available",
+  "标签规则已更新，请重新查看后再合并": "Tag rules changed. Review them again before merging.",
+  "重复标签已合并，子标签和素材标记已保留": "Duplicate tags merged; children and media assignments preserved",
   ...copyErrors,
   "请先打开项目，再使用标记快捷键": "Open a project before using tag shortcuts",
   "请先选择一个素材，再使用标记快捷键": "Select media before using tag shortcuts",

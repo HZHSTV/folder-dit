@@ -4,6 +4,8 @@ export const appEnglish: Record<string, string> = {
   "退出全屏": "Exit fullscreen",
   "默认使用全屏": "Use fullscreen by default",
   "此浏览器不支持全屏，请使用浏览器的全屏菜单": "Fullscreen is unavailable here. Use your browser's fullscreen menu.",
+  "项目中存在重复标签": "This project has duplicate tags",
+  "查看并合并": "Review and merge",
   "后台准备延迟（秒）": "Background preparation delay (seconds)",
   "FFmpeg 工具…": "FFmpeg tools…",
   "FFmpeg 视频工具": "FFmpeg media tools",

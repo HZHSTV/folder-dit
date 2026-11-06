@@ -73,6 +73,7 @@ impl Session {
         };
         json!({
             "appearance": { "mode": model.appearance_mode, "language": model.language, "fullscreen": model.fullscreen, "error": model.appearance_error },
+            "rulesRevision": model.tags.rules_revision(),
             "projectRoot": model.project_root.as_ref().map(|root| root.to_string_lossy()),
             "projectGeneration": self.generation,
             "items": items,

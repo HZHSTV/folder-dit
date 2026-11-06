@@ -4,7 +4,8 @@ use std::fs;
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TagTree {
     Category,
     Shot,
@@ -19,7 +20,8 @@ impl TagTree {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TagRule {
     pub id: u64,
     pub tree: TagTree,
@@ -279,9 +281,22 @@ impl TagStore {
     }
 
     pub fn upsert(&mut self, mut rule: TagRule) -> Result<u64, String> {
+        rule.name = rule.name.trim().to_owned();
+        if self.rules.iter().any(|existing| {
+            existing.id != rule.id
+                && existing.tree == rule.tree
+                && existing.parent == rule.parent
+                && tag_name_key(&existing.name) == tag_name_key(&rule.name)
+        }) {
+            return Err("同一上级下已存在同名标签，请选择已有标签或合并重复标签".into());
+        }
         let mut next = self.clone();
         if rule.id == 0 {
-            next.next_id += 1;
+            next.next_id = next
+                .next_id
+                .max(next.rules.iter().map(|rule| rule.id).max().unwrap_or(0))
+                .checked_add(1)
+                .ok_or("标签 ID 已耗尽")?;
             rule.id = next.next_id;
             next.rules.push(rule.clone());
         } else if let Some(existing) = next.rules.iter_mut().find(|item| item.id == rule.id) {
@@ -575,6 +590,66 @@ impl TagStore {
                 self.marks.insert(media, valid);
             }
         }
+    }
+}
+
+/// Names are unique among siblings in each tree. Legacy duplicates remain
+/// readable so users can explicitly merge them without losing assignments.
+pub fn tag_name_key(name: &str) -> String {
+    name.trim().to_ascii_lowercase()
+}
+
+impl TagStore {
+    pub fn rules_revision(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut rules: Vec<_> = self.rules.iter().collect();
+        rules.sort_by_key(|rule| rule.id);
+        Sha256::digest(serde_json::to_vec(&rules).expect("tag rules serialize"))
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// Keep the oldest sibling's ID/settings, reparent children, and remap all
+    /// assignments. Newly colliding children are merged in the next pass.
+    pub fn merge_duplicate_rules(&mut self) -> Result<usize, String> {
+        self.validate()?;
+        let mut next = self.clone();
+        let mut count = 0;
+        loop {
+            let mut seen = HashMap::new();
+            let mut rules: Vec<_> = next.rules.iter().collect();
+            rules.sort_by_key(|rule| rule.id);
+            let duplicate = rules.into_iter().find_map(|rule| {
+                let key = (rule.tree, rule.parent, tag_name_key(&rule.name));
+                if let Some(&keep) = seen.get(&key) {
+                    Some((rule.id, keep))
+                } else {
+                    seen.insert(key, rule.id);
+                    None
+                }
+            });
+            let Some((remove, keep)) = duplicate else {
+                break;
+            };
+            next.rules.retain(|rule| rule.id != remove);
+            for rule in &mut next.rules {
+                if rule.parent == Some(remove) {
+                    rule.parent = Some(keep);
+                }
+            }
+            for mark in next.marks.values_mut() {
+                for id in mark.category.iter_mut().chain(&mut mark.shot) {
+                    if *id == remove {
+                        *id = keep;
+                    }
+                }
+            }
+            count += 1;
+        }
+        next.validate()?;
+        *self = next;
+        Ok(count)
     }
 }
 
