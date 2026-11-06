@@ -25,12 +25,16 @@ export function armDefaultFullscreen(
     if ((event.target as Element | null)?.closest?.("[data-fullscreen-toggle]")) return;
     void request();
   };
+  // Listen immediately: a browser may leave the initial request pending until
+  // after the first click. Fullscreen must be requested within that gesture.
+  target.addEventListener("pointerup", retry, capture);
+  target.addEventListener("keydown", retry, capture);
   void request().then((entered) => {
     if (cancelled) return;
-    if (entered) complete();
-    else {
-      target.addEventListener("pointerup", retry, capture);
-      target.addEventListener("keydown", retry, capture);
+    if (entered) {
+      cancelled = true;
+      detach();
+      complete();
     }
   });
   return () => { cancelled = true; detach(); };
@@ -39,7 +43,6 @@ export function armDefaultFullscreen(
 export function useFullscreen(preferFullscreen: boolean | undefined) {
   const [active, setActive] = useState(Boolean(document.fullscreenElement));
   const attempted = useRef(false);
-  const pending = useRef(false);
   const supported = Boolean(document.fullscreenEnabled && document.documentElement.requestFullscreen);
   useEffect(() => {
     const changed = () => setActive(Boolean(document.fullscreenElement));
@@ -48,14 +51,14 @@ export function useFullscreen(preferFullscreen: boolean | undefined) {
   }, []);
   async function enter(): Promise<boolean> {
     if (document.fullscreenElement) return true;
-    if (pending.current) return false;
-    pending.current = true;
+    // Do not suppress an activated request while the startup attempt is still
+    // pending: deferring it would lose the browser's transient user activation.
     try {
       await document.documentElement.requestFullscreen({ navigationUI: "hide" });
       return true;
     } catch {
       return false;
-    } finally { pending.current = false; }
+    }
   }
   useEffect(() => {
     if (!preferFullscreen || attempted.current || !supported) return;
