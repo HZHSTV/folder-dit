@@ -1,5 +1,6 @@
 /** Source-language keys keep existing Simplified Chinese copy authoritative. */
 export const componentEnglish: Record<string, string> = {
+  "点击时间码精确定位": "Click the timecode to seek precisely",
   "搜索条件预览": "Search condition preview",
   "省略的 AND": "Implicit AND",
   "点击编辑：{value}": "Click to edit: {value}",

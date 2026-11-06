@@ -614,7 +614,7 @@ fn ipc_first_snapshot_contains_persisted_appearance() {
     let first: Value = serde_json::from_slice(&output.recv().unwrap()).unwrap();
     assert_eq!(
         first["state"]["appearance"],
-        json!({"mode":"dark","language":"auto","error":null})
+        json!({"mode":"dark","language":"auto","fullscreen":false,"error":null})
     );
     assert!(first["state"]["projectRoot"].is_null());
 }
@@ -645,7 +645,7 @@ fn ipc_appearance_is_global_and_survives_project_settings_and_restart() {
         session.controller.load_project_config();
         assert_eq!(
             session.snapshot()["appearance"],
-            json!({"mode":"dark","language":"auto","error":null})
+            json!({"mode":"dark","language":"auto","fullscreen":false,"error":null})
         );
         assert!(!root.join("appearance.json").exists());
     }
@@ -653,7 +653,7 @@ fn ipc_appearance_is_global_and_survives_project_settings_and_restart() {
     reopened.controller.load_appearance(Ok(path));
     assert_eq!(
         reopened.snapshot()["appearance"],
-        json!({"mode":"dark","language":"auto","error":null})
+        json!({"mode":"dark","language":"auto","fullscreen":false,"error":null})
     );
     assert!(reopened.controller.model.project_root.is_none());
 }
@@ -729,7 +729,7 @@ fn ipc_language_is_global_persisted_and_preserved_by_appearance_changes() {
     execute(&mut session, json!({"type":"appearance","mode":"dark"})).unwrap();
     assert_eq!(
         session.snapshot()["appearance"],
-        json!({"mode":"dark","language":"en","error":null})
+        json!({"mode":"dark","language":"en","fullscreen":false,"error":null})
     );
     let saved = appearance::load_config(&path).unwrap();
     assert_eq!(saved.mode, AppearanceMode::Dark);
@@ -746,7 +746,7 @@ fn ipc_language_is_global_persisted_and_preserved_by_appearance_changes() {
     reopened.controller.load_appearance(Ok(path.clone()));
     assert_eq!(
         reopened.snapshot()["appearance"],
-        json!({"mode":"dark","language":"en","error":null})
+        json!({"mode":"dark","language":"en","fullscreen":false,"error":null})
     );
     let invalid = r#"{"version":1,"mode":"dark","language":"invalid"}"#;
     std::fs::write(&path, invalid).unwrap();

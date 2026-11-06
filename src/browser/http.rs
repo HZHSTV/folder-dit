@@ -376,6 +376,7 @@ fn handle(
                     && kind != "dialog"
                     && kind != "appearance"
                     && kind != "language"
+                    && kind != "fullscreen_default"
                     && value["projectGeneration"] != state["projectGeneration"]
                 {
                     return Err("素材列表已更新，请重试此操作".into());
@@ -401,12 +402,14 @@ fn handle(
                 } else {
                     None
                 };
-                let scope =
-                    if matches!(kind, "preview_width" | "dialog" | "appearance" | "language") {
-                        None
-                    } else {
-                        value["projectGeneration"].as_u64()
-                    };
+                let scope = if matches!(
+                    kind,
+                    "preview_width" | "dialog" | "appearance" | "language" | "fullscreen_default"
+                ) {
+                    None
+                } else {
+                    value["projectGeneration"].as_u64()
+                };
                 bridge.command_guarded(command.clone(), scope, selection)
             });
             let mut value = snapshot_response(bridge, guest.is_some());
@@ -576,6 +579,7 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "copy_verification"
             | "appearance"
             | "language"
+            | "fullscreen_default"
             | "select"
             | "navigate"
             | "filters"
@@ -780,6 +784,7 @@ mod tests {
     fn guest_commands_exclude_file_mutations_settings_and_generic_shortcuts() {
         assert!(renderer_command_allowed("idle_delay"));
         for command in [
+            "fullscreen_default",
             "trash",
             "shortcut",
             "save_rule",

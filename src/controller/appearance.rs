@@ -8,6 +8,7 @@ impl Controller {
     pub(crate) fn load_appearance(&mut self, path: Result<PathBuf, String>) {
         self.model.appearance_mode = AppearanceMode::Auto;
         self.model.language = Language::default();
+        self.model.fullscreen = false;
         self.model.appearance_path = None;
         let result = path.and_then(|path| {
             self.model.appearance_path = Some(path.clone());
@@ -17,6 +18,7 @@ impl Controller {
             Ok(config) => {
                 self.model.appearance_mode = config.mode;
                 self.model.language = config.language;
+                self.model.fullscreen = config.fullscreen;
                 self.model.appearance_error = None;
             }
             Err(error) => self.model.appearance_error = Some(error),
@@ -46,6 +48,18 @@ impl Controller {
                 Err(error)
             }
         }
+    }
+
+    pub(crate) fn set_fullscreen(&mut self, enabled: bool) -> Result<(), String> {
+        let path = self
+            .model
+            .appearance_path
+            .as_ref()
+            .ok_or("外观配置尚未初始化")?;
+        appearance::save_fullscreen(path, enabled)?;
+        self.model.fullscreen = enabled;
+        self.model.appearance_error = None;
+        Ok(())
     }
 
     pub(crate) fn set_language(&mut self, language: Language) -> Result<(), String> {

@@ -596,7 +596,7 @@ kbd,
 }
 .video-controls {
   flex-shrink: 0;
-  padding: 4px 12px 8px;
+  padding: 0 10px 4px;
 }
 .timeline-block {
   width: 100%;
@@ -707,7 +707,7 @@ kbd,
 .time-readouts {
   display: flex;
   justify-content: space-between;
-  padding: 4px 0 8px;
+  padding: 0;
   align-items: center;
 }
 .timecode {
@@ -715,6 +715,10 @@ kbd,
   font-size: 11px;
   letter-spacing: 0.4px;
 }
+.timecode-edit { border: 0; background: transparent; color: inherit; padding: 3px 0; cursor: pointer; }
+.timecode-edit:hover { color: var(--focus); }
+.timecode-edit:focus-visible { outline: 1px solid var(--focus); }
+:root:fullscreen { background: var(--surface); overflow: auto; }
 .buffer-caption {
   color: var(--buffer-text);
   font-size: 10px;
@@ -736,14 +740,14 @@ kbd,
 }
 .playback-controls {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
   justify-content: center;
-  padding: 5px 0;
-  gap: 0;
+  padding: 1px 0;
+  gap: 8px;
 }
-.transport-row { display: flex; align-items: center; justify-content: center; gap: 8px; }
-.transport-row .ant-btn { width: 32px; height: 32px; padding: 0; color: var(--text-secondary); font-size: 19px; }
+.transport-row { display: flex; align-items: center; justify-content: center; gap: 6px; }
+.transport-row .ant-btn { width: 28px; height: 28px; padding: 0; color: var(--text-secondary); font-size: 17px; }
 .transport-row .ant-btn:disabled { color: var(--text-subtle); opacity: 0.4; }
 .transport-row .transport-play { font-size: 23px; }
 .speed-readout.ant-btn { height: 22px; min-width: 48px; padding: 0 8px; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }

@@ -313,20 +313,26 @@ def verify_appearance(host: BrowserHost) -> None:
     path = host.directory / "appearance.json"
     require(not path.exists(), "Startup wrote appearance settings without a user action")
     state = host.initial_state()
-    require(state.get("appearance") == {"mode": "auto", "language": "auto", "error": None}, "Missing preference did not default to Auto")
+    require(state.get("appearance") == {"mode": "auto", "language": "auto", "fullscreen": False, "error": None}, "Missing preference did not default to Auto")
     status, _, body = host.request(
         "/api/command", method="POST",
         # This personal setting is independent of stale project generations.
         value={"projectGeneration": 9999, "command": {"type": "appearance", "mode": "dark"}},
     )
     require(status == 200 and json.loads(body).get("ok") is True, "Unable to save appearance without an open project")
-    require(json.loads(path.read_text()) == {"version": 1, "mode": "dark", "language": "auto"}, "Appearance was not persisted")
+    require(json.loads(path.read_text()) == {"version": 1, "mode": "dark", "language": "auto", "fullscreen": False}, "Appearance was not persisted")
     status, _, _ = host.request(
         "/api/command", method="POST",
         value={"projectGeneration": 9999, "command": {"type": "language", "language": "en"}},
     )
     require(status == 200, "Unable to save language without an open project")
-    require(json.loads(path.read_text()) == {"version": 1, "mode": "dark", "language": "en"}, "Language was not persisted with appearance")
+    require(json.loads(path.read_text()) == {"version": 1, "mode": "dark", "language": "en", "fullscreen": False}, "Language was not persisted with appearance")
+    status, _, body = host.request(
+        "/api/command", method="POST",
+        value={"projectGeneration": 9999, "command": {"type": "fullscreen_default", "enabled": True}},
+    )
+    require(status == 200 and json.loads(body)["state"]["appearance"]["fullscreen"] is True, "Fullscreen preference was not published")
+    require(json.loads(path.read_text()) == {"version": 1, "mode": "dark", "language": "en", "fullscreen": True}, "Fullscreen did not preserve other preferences")
     original = path.read_bytes()
     status, _, _ = host.request(
         "/api/command", method="POST",
@@ -370,7 +376,7 @@ def main() -> int:
         restored = BrowserHost(binary, Path(temporary))
         try:
             restored.start()
-            require(restored.initial_state().get("appearance") == {"mode": "dark", "language": "en", "error": None}, "Appearance was lost across host/browser-origin restart")
+            require(restored.initial_state().get("appearance") == {"mode": "dark", "language": "en", "fullscreen": True, "error": None}, "Appearance was lost across host/browser-origin restart")
             restored.shutdown()
             print("PASS appearance and language restored in a new host session", flush=True)
         finally:

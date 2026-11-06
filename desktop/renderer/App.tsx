@@ -8,6 +8,7 @@ import {
   Modal,
   Select,
   Spin,
+  Tooltip,
 } from "antd";
 import zhCN from "antd/locale/zh_CN";
 import enUS from "antd/locale/en_US";
@@ -20,6 +21,8 @@ import {
   CheckOutlined,
   FolderOpenOutlined,
   PoweroffOutlined,
+  FullscreenOutlined,
+  FullscreenExitOutlined,
 } from "@ant-design/icons";
 import { useBackend } from "./useBackend";
 import { useKeyboard } from "./useKeyboard";
@@ -31,6 +34,7 @@ import { SessionDialog, useBrowserSession } from "./components/SessionDialog";
 import { RulesDialog } from "./components/RulesDialog";
 import { IdleDelayInput } from "./components/IdleDelayInput";
 import { useAppearance } from "./useAppearance";
+import { useFullscreen } from "./useFullscreen";
 import { createPreferenceSaver, type PreferenceCommand } from "./preferenceSaves";
 
 type LanguagePreference = "auto" | "zh-CN" | "en";
@@ -72,6 +76,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   const [sharingOpen, setSharingOpen] = useState(false);
   const session = useBrowserSession(run);
   const isHost = session?.role === "host";
+  const fullscreen = useFullscreen(isHost ? state?.appearance.fullscreen : undefined);
   const [preferenceSaving, setPreferenceSaving] = useState(false);
   const [savePreference] = useState(() => createPreferenceSaver(
     (command) => window.folder.command(command), setPreferenceSaving,
@@ -207,6 +212,12 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             <Button type={session?.sharing ? "primary" : "text"} disabled={!session || closed || nativeBusy} onClick={() => setSharingOpen(true)}>
               {isHost ? session?.sharing ? t("正在共享") : t("局域网协作") : t("协作成员")}
             </Button>
+            <Tooltip title={fullscreen.supported ? (fullscreen.active ? t("退出全屏") : t("全屏")) : t("此浏览器不支持全屏，请使用浏览器的全屏菜单")}>
+              <Button type="text" aria-label={fullscreen.active ? t("退出全屏") : t("全屏")}
+                data-fullscreen-toggle
+                disabled={!fullscreen.supported} icon={fullscreen.active ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+                onClick={() => { void fullscreen.toggle(); }} />
+            </Tooltip>
           </nav>
         </header>
         {error && (
@@ -353,6 +364,11 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 options={[{ value: "auto", label: t("跟随系统") }, { value: "light", label: t("浅色") }, { value: "dark", label: t("深色") }]}
                 onChange={(mode) => { setAppearanceOpen(false); sendPreference({ type: "appearance", mode }); }} />
             </label>
+            <Checkbox disabled={preferenceSaving || Boolean(state?.appearance.error)} checked={state?.appearance.fullscreen ?? false}
+              onChange={(event) => { sendPreference({ type: "fullscreen_default", enabled: event.target.checked }); }}>
+              {t("默认使用全屏")}
+            </Checkbox>
+            <p className="muted">{t("浏览器可能在首次点击或按键后才允许全屏。按 Esc 可退出。")}</p>
             <Checkbox disabled={!configReady || preferenceSaving} checked={state?.preferences.autoplay ?? true} onChange={(event) => { sendPreference({ type: "autoplay", enabled: event.target.checked }); }}>{t("自动播放视频")}</Checkbox>
             <Checkbox disabled={!configReady || preferenceSaving} checked={state?.preferences.idleRender ?? true} onChange={(event) => { sendPreference({ type: "idle_render", enabled: event.target.checked }); }}>{t("闲时准备代理")}</Checkbox>
             <label className="setting-row"><span>{t("后台准备延迟（秒）")}</span>

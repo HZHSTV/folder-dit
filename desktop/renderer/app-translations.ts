@@ -1,4 +1,9 @@
 export const appEnglish: Record<string, string> = {
+  "浏览器可能在首次点击或按键后才允许全屏。按 Esc 可退出。": "Your browser may enter fullscreen after your first click or key press. Press Esc to exit.",
+  "全屏": "Fullscreen",
+  "退出全屏": "Exit fullscreen",
+  "默认使用全屏": "Use fullscreen by default",
+  "此浏览器不支持全屏，请使用浏览器的全屏菜单": "Fullscreen is unavailable here. Use your browser's fullscreen menu.",
   "后台准备延迟（秒）": "Background preparation delay (seconds)",
   "FFmpeg 工具…": "FFmpeg tools…",
   "FFmpeg 视频工具": "FFmpeg media tools",
