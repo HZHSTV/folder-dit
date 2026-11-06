@@ -3,6 +3,7 @@ mod dialogs;
 mod icons;
 mod menus;
 mod panels;
+mod search;
 mod workspace;
 
 use crate::browser::native::NativeHost;
@@ -55,6 +56,8 @@ struct Desktop {
     filter_baseline: Option<String>,
     search_synced: String,
     pending_search: Option<(String, Value)>,
+    search_completion: search::CompletionState,
+    search_bounds: Bounds<Pixels>,
     thumbnail_order: VecDeque<usize>,
     initialized: bool,
     range_open: bool,
@@ -169,6 +172,8 @@ impl Desktop {
             filter_baseline: None,
             search_synced: String::new(),
             pending_search: None,
+            search_completion: search::CompletionState::default(),
+            search_bounds: Bounds::default(),
             thumbnail_order: VecDeque::new(),
             initialized: false,
             range_open: false,
@@ -205,7 +210,7 @@ impl Desktop {
             view.subscriptions.push(cx.subscribe_in(
                 &view.inputs[key],
                 window,
-                move |this, _, event, _, cx| {
+                move |this, _, event, window, cx| {
                     match (key, event) {
                         ("search", InputEvent::Change) => {
                             if this.filter_baseline.is_none()
@@ -214,8 +219,17 @@ impl Desktop {
                                 this.filter_baseline =
                                     this.state()["filterRevision"].as_str().map(str::to_owned);
                             }
+                            this.refresh_search_completion(window, cx);
                         }
-                        ("search", InputEvent::PressEnter { .. }) => this.search(cx),
+                        ("search", InputEvent::Focus) => {
+                            this.refresh_search_completion(window, cx);
+                        }
+                        ("search", InputEvent::Blur) => this.search_completion.reset(),
+                        ("search", InputEvent::PressEnter { .. }) => {
+                            if !this.search_is_composing(window, cx) {
+                                this.search(cx);
+                            }
+                        }
                         ("time", InputEvent::PressEnter { .. }) => {
                             if let Ok(seconds) = this.value("time", cx).parse::<f64>() {
                                 this.seek(seconds);
@@ -415,6 +429,7 @@ impl Desktop {
             }
             if generation_changed {
                 self.filter_baseline = None;
+                self.search_completion.reset();
             }
             if (filters_changed || generation_changed) && self.filter_baseline.is_none() {
                 self.search_synced = crate::search_query::format(&self.state()["filters"]);
@@ -567,11 +582,13 @@ impl Desktop {
         {
             self.preview_width.sent(width);
         }
+        changed |= self.refresh_search_completion(window, cx);
         if changed {
             cx.notify();
         }
     }
     fn search(&mut self, cx: &App) {
+        self.dismiss_search_completion(cx);
         let text = self.value("search", cx);
         let mut command = match crate::search_query::parse(&text) {
             Ok(command) => command,
@@ -781,6 +798,9 @@ impl Render for Desktop {
                             })),
                     ),
             );
+        }
+        if let Some(popup) = self.search_popup(cx) {
+            root = root.child(popup);
         }
         if self.menu.is_some() {
             root = root.child(self.menu_overlay(window, cx));

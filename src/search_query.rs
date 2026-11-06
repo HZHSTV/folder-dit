@@ -1,4 +1,6 @@
 //! Text adaptation for the native search field. Matching remains in the model.
+pub(crate) mod suggestions;
+
 use crate::model::FilterCriteria;
 use serde_json::{Value, json};
 

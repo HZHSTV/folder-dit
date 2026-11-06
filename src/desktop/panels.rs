@@ -648,7 +648,7 @@ impl Desktop {
                     .flex_none()
                     .p_3()
                     .gap_2()
-                    .child(Input::new(&self.inputs["search"]).small())
+                    .child(self.search_input(cx))
                     .child(
                         Button::new("search")
                             .small()

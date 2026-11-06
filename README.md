@@ -127,7 +127,7 @@ tag:"interview" AND tag:"outdoors" AND NOT classified:no
 "camera A" (resolution:1080p OR resolution:4k) fps:>=24
 ```
 
-The native field accepts the same query syntax as the browser. Browser autocomplete offers filter names (`type:`, `duration:`, `fps:`, `resolution:`, `codec:`, `audio:`, `classified:`, `tag:`, and `date:`), then common values. Choosing a filter name continues into its value suggestions. `tag:` uses the project’s category and shot-type names. Suggestions insert text with quoting when needed; they never apply the search. Enter chooses an open suggestion, and Enter after completion applies the query.
+The native and browser fields accept the same query syntax and suggest filter names (`type:`, `duration:`, `fps:`, `resolution:`, `codec:`, `audio:`, `classified:`, `tag:`, and `date:`), then common values as you type. Choosing a filter name continues into its value suggestions. `tag:` uses the project’s category and shot-type names. Suggestions replace the token at the cursor, with quoting when needed; they never apply the search. Use Up/Down and Enter, or click a suggestion. Escape dismisses the list; Enter after completion applies the query.
 
 Compact chips inside the browser search field show the current draft’s conditions, operators, and parentheses on one line. Long queries scroll horizontally within the field. Editing uses a standard text input in that same field; click a chip to select its exact original syntax for editing. Clicking a chip does not delete a condition. Typing and chip selection leave changes pending until Search or Enter submits the query. The native view currently uses the text editor directly.
 
