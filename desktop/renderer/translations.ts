@@ -3,6 +3,7 @@ export const componentEnglish: Record<string, string> = {
   "导入标签预设…": "Import tag preset…",
   "导出标签预设…": "Export tag preset…",
   "标签预设保存分类与镜头标签的层级、快捷键、顺序和选项。导入会更新匹配标签并添加缺少的标签，保留素材标记。": "Tag presets save category and shot hierarchies, shortcuts, order and options. Import updates matching tags and adds missing tags, preserving media assignments.",
+  "导出保留旧版 I / O 快捷键对应的标签，但省略这两个已用于范围标记的快捷键；原项目不变。": "Export keeps tags with legacy I / O shortcuts but omits those two shortcuts, which are reserved for range marking. The source project is unchanged.",
   "点击时间码精确定位": "Click the timecode to seek precisely",
   "发现 {count} 组重复标签": "Found {count} groups of duplicate tags",
   "同一上级下的标签名称不能重复（忽略首尾空格及英文字母大小写）。": "Sibling tags must have unique names (ignoring surrounding spaces and English letter case).",

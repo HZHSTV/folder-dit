@@ -5,8 +5,21 @@ use std::path::Path;
 impl Controller {
     pub(crate) fn export_preset(&mut self, destination: &Path) -> Result<(), String> {
         self.organization_guard()?;
-        Preset::new(&self.model.tags).write(destination)?;
-        self.model.message = "标签预设已导出".into();
+        let preset = Preset::new(&self.model.tags);
+        let omitted_legacy_shortcuts = self
+            .model
+            .tags
+            .rules
+            .iter()
+            .zip(&preset.rules)
+            .any(|(original, exported)| original.shortcut != exported.shortcut);
+        preset.write(destination)?;
+        self.model.message = if omitted_legacy_shortcuts {
+            "标签预设已导出；已省略保留快捷键 I / O，原项目未修改"
+        } else {
+            "标签预设已导出"
+        }
+        .into();
         Ok(())
     }
 

@@ -16,11 +16,20 @@ pub struct Preset {
 }
 
 impl Preset {
+    /// Copy portable tag preferences without changing the source project.
+    /// Legacy I/O bindings cannot be assigned in new projects: range controls
+    /// own those keys, so keep their tags but omit these two exported bindings.
     pub fn new(tags: &TagStore) -> Self {
+        let mut rules = tags.rules.clone();
+        for rule in &mut rules {
+            if matches!(rule.shortcut.as_deref(), Some("I" | "O")) {
+                rule.shortcut = None;
+            }
+        }
         Self {
             format: "folder-dit-tag-preset".into(),
             version: 1,
-            rules: tags.rules.clone(),
+            rules,
         }
     }
 

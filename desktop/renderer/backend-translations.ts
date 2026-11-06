@@ -30,6 +30,7 @@ export const backendEnglish: Record<string, string> = {
   "请选择有效的标签预设文件": "Choose a valid tag preset file",
   "标签预设不能超过 1 MiB": "Tag presets cannot exceed 1 MiB",
   "标签预设已导出": "Tag preset exported",
+  "标签预设已导出；已省略保留快捷键 I / O，原项目未修改": "Tag preset exported; reserved I / O shortcuts omitted, source project unchanged",
   "标签预设已导入，素材标记已保留": "Tag preset imported; existing tags and media assignments preserved",
   ...copyErrors,
   "请先打开项目，再使用标记快捷键": "Open a project before using tag shortcuts",

@@ -160,6 +160,82 @@ fn preset_roundtrip_preserves_sources_selection_ranges_and_existing_assignments(
 }
 
 #[test]
+fn preset_export_omits_legacy_range_shortcuts_without_changing_the_source_project() {
+    use folder::tagging::{TagStore, TagTree};
+    let source = Fixture::new();
+    let target = Fixture::new();
+    let mut exporter = source.session();
+    let mut tags = TagStore::default();
+    for (id, parent, tree, shortcut) in [
+        (10, None, TagTree::Category, "I"),
+        (11, Some(10), TagTree::Category, "O"),
+        (12, None, TagTree::Shot, "Ctrl+I"),
+        (13, Some(12), TagTree::Shot, "Ctrl+O"),
+    ] {
+        tags.rules.push(TagRule {
+            id,
+            parent,
+            tree,
+            name: format!("Tag {id}"),
+            shortcut: Some(shortcut.into()),
+            order: id as u32,
+            ignore_short_media: Some(true),
+        });
+    }
+    assert!(exporter.controller.commit_tags(tags));
+    let original = exporter.controller.model.tags.rules.clone();
+    let database = source.0.join(".dit-folder/project.sqlite3");
+    let saved = std::fs::read(&database).unwrap();
+    let path = source.0.join("legacy-preset.json");
+    execute(&mut exporter, json!({"type":"export_preset","path":path})).unwrap();
+    assert!(
+        exporter
+            .controller
+            .model
+            .message
+            .contains("已省略保留快捷键 I / O")
+    );
+    assert_eq!(exporter.controller.model.tags.rules, original);
+    assert_eq!(std::fs::read(&database).unwrap(), saved);
+    let preset = folder::preset::Preset::read(&path).unwrap();
+    let mut expected = original;
+    expected[0].shortcut = None;
+    expected[1].shortcut = None;
+    assert_eq!(preset.rules, expected);
+
+    let mut importer = target.session();
+    for _ in 0..2 {
+        execute(&mut importer, json!({"type":"import_preset","path":path})).unwrap();
+    }
+    let imported = &importer.controller.model.tags;
+    assert_eq!(imported.rules.len(), 4);
+    for rule in &expected {
+        let actual = imported
+            .rules
+            .iter()
+            .find(|item| item.name == rule.name)
+            .unwrap();
+        assert_eq!(actual.shortcut, rule.shortcut);
+        assert_eq!(actual.tree, rule.tree);
+        assert_eq!(actual.order, rule.order);
+        assert_eq!(actual.ignore_short_media, rule.ignore_short_media);
+        let parent_name = actual.parent.map(|id| {
+            &imported
+                .rules
+                .iter()
+                .find(|item| item.id == id)
+                .unwrap()
+                .name
+        });
+        let expected_parent_name = rule
+            .parent
+            .map(|id| &expected.iter().find(|item| item.id == id).unwrap().name);
+        assert_eq!(parent_name, expected_parent_name);
+    }
+    assert_eq!(std::fs::read(&database).unwrap(), saved);
+}
+
+#[test]
 fn preset_validation_and_database_failure_preserve_settings() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
