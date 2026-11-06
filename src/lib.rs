@@ -14,6 +14,7 @@ pub mod media_identity;
 pub mod media_tools;
 pub mod media_tree;
 pub mod preferences;
+pub mod preset;
 pub mod project_storage;
 pub mod proxy;
 pub mod proxy_encoder;
@@ -468,6 +469,10 @@ impl MediaScanner {
                 .file_name()
                 .to_str()
                 .is_some_and(|name| name.starts_with(".folder-encoder-"));
+            let temporary_preset = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(".folder-preset-") && name.ends_with(".tmp"));
             // Reserved application artifacts must never become source media.
             if entry.file_name() == ".dit-folder"
                 || entry.file_name() == ".folder-dit-proxies"
@@ -475,6 +480,7 @@ impl MediaScanner {
                 || temporary_export
                 || temporary_copy
                 || temporary_encoder
+                || temporary_preset
             {
                 continue;
             }
@@ -630,13 +636,18 @@ mod tests {
     }
 
     #[test]
-    fn scanner_excludes_encoder_staging_files_in_both_scanner_modes() {
+    fn scanner_excludes_encoder_and_preset_staging_files_in_both_scanner_modes() {
         let root = temporary_directory();
         let nested = root.join("exports");
         fs::create_dir(&nested).unwrap();
         for directory in [&root, &nested] {
             fs::write(directory.join("source.mp4"), b"video").unwrap();
             fs::write(directory.join("notes.txt"), b"notes").unwrap();
+            fs::write(
+                directory.join(".folder-preset-interrupted.tmp"),
+                b"{\"rules\":[",
+            )
+            .unwrap();
             for extension in ["ts", "progress", "stderr"] {
                 fs::write(
                     directory.join(format!(".folder-encoder-fixture.{extension}")),

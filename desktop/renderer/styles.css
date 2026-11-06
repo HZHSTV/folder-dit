@@ -718,6 +718,8 @@ kbd,
 .timecode-edit { border: 0; background: transparent; color: inherit; padding: 3px 0; cursor: pointer; }
 .timecode-edit:hover { color: var(--focus); }
 .timecode-edit:focus-visible { outline: 1px solid var(--focus); }
+.rules-footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rules-done { margin-left: auto; }
 :root:fullscreen { background: var(--surface); overflow: auto; }
 .buffer-caption {
   color: var(--buffer-text);

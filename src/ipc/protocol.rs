@@ -41,6 +41,12 @@ pub(super) enum Command {
     MergeDuplicateRules {
         expected_revision: String,
     },
+    ImportPreset {
+        path: String,
+    },
+    ExportPreset {
+        path: String,
+    },
     CheckMediaTools,
     MediaToolsLocation {
         path: String,

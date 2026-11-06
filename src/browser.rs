@@ -27,7 +27,7 @@ pub(crate) struct NativeAction {
     pub(crate) use_project: bool,
     pub(crate) generation: Option<u64>,
     pub(crate) selection: Option<serde_json::Value>,
-    pub(crate) reply: mpsc::SyncSender<Result<(), String>>,
+    pub(crate) reply: mpsc::SyncSender<Result<bool, String>>,
 }
 
 pub(crate) fn run(auto_open: bool, project: Option<std::path::PathBuf>) -> Result<(), String> {
@@ -122,7 +122,7 @@ pub(super) fn session_token() -> Result<String, String> {
     Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
+fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<bool, String> {
     initialize_native_dialogs();
     let title = |chinese, english| {
         if action.language == folder::appearance::Language::English {
@@ -181,6 +181,21 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
                     .add_filter("SQLite", &["sqlite3", "sqlite", "db"])
                     .pick_file(),
             ),
+            "importPreset" => (
+                "import_preset",
+                dialog
+                    .set_title(title("导入标签预设", "Import tag preset"))
+                    .add_filter("JSON", &["json"])
+                    .pick_file(),
+            ),
+            "exportPreset" => (
+                "export_preset",
+                dialog
+                    .set_title(title("导出标签预设", "Export tag preset"))
+                    .add_filter("JSON", &["json"])
+                    .set_file_name("folder-dit-tags.json")
+                    .save_file(),
+            ),
             "exportDatabase" => (
                 "export_database",
                 dialog
@@ -224,8 +239,9 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
                 action.generation,
                 action.selection.clone(),
             )?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     })();
     let _ = bridge.command(json!({"type":"dialog", "open":false}));
     result

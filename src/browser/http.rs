@@ -450,6 +450,8 @@ fn handle(
                     | "chooseProxyLocation"
                     | "importDatabase"
                     | "exportDatabase"
+                    | "importPreset"
+                    | "exportPreset"
                     | "exportRange"
                     | "chooseMediaTools"
             ) {
@@ -533,7 +535,10 @@ fn handle(
             value["ok"] = json!(true);
             drop(serial);
             match result {
-                Ok(()) => respond_json(request, 200, value),
+                Ok(applied) => {
+                    value["applied"] = json!(applied);
+                    respond_json(request, 200, value);
+                }
                 Err(error) => respond_result(request, Err(error)),
             }
         }
@@ -787,6 +792,8 @@ mod tests {
         for command in [
             "fullscreen_default",
             "merge_duplicate_rules",
+            "import_preset",
+            "export_preset",
             "trash",
             "shortcut",
             "save_rule",
@@ -822,6 +829,8 @@ mod tests {
     #[test]
     fn browser_commands_cannot_supply_filesystem_destinations() {
         for command in [
+            "import_preset",
+            "export_preset",
             "open_project",
             "proxy_location",
             "import_database",

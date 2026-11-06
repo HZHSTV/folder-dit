@@ -651,6 +651,114 @@ impl TagStore {
         *self = next;
         Ok(count)
     }
+
+    /// Match portable trees by sibling names, never foreign IDs. Restore rule
+    /// settings while preserving local IDs, extra tags and all media metadata.
+    pub fn import_rules(&mut self, rules: &[TagRule]) -> Result<usize, String> {
+        if rules
+            .iter()
+            .any(|rule| matches!(rule.shortcut.as_deref(), Some("I" | "O")))
+        {
+            return Err("I / O 已用于视频范围标记".into());
+        }
+        if rules.len() > 4096
+            || rules.iter().any(|rule| {
+                rule.id == 0
+                    || rule.id > 9_007_199_254_740_991
+                    || rule.name.len() > 512
+                    || rule.name.chars().any(char::is_control)
+                    || rule.shortcut.as_ref().is_some_and(|key| key.len() > 32)
+            })
+        {
+            return Err("预设标签规则无效".into());
+        }
+        let parents: HashMap<_, _> = rules.iter().map(|rule| (rule.id, rule.parent)).collect();
+        for rule in rules {
+            let mut parent = rule.parent;
+            for _ in 0..64 {
+                let Some(id) = parent else { break };
+                parent = *parents.get(&id).ok_or("预设标签层级无效")?;
+            }
+            if parent.is_some() {
+                return Err("预设标签层级无效".into());
+            }
+        }
+        let mut imported = Self {
+            rules: rules.to_vec(),
+            ..Self::default()
+        };
+        imported.validate()?;
+        if imported.merge_duplicate_rules()? != 0 {
+            return Err("预设包含重复标签，请先合并再导出".into());
+        }
+        let mut next = self.clone();
+        let mut mapping = HashMap::new();
+        let mut pending: Vec<_> = rules.iter().collect();
+        let mut added = 0;
+        while !pending.is_empty() {
+            let before = pending.len();
+            let mut deferred = Vec::new();
+            for rule in pending {
+                if rule.parent.is_some_and(|id| !mapping.contains_key(&id)) {
+                    deferred.push(rule);
+                    continue;
+                }
+                let parent = rule.parent.map(|id| mapping[&id]);
+                let matches: Vec<_> = next
+                    .rules
+                    .iter()
+                    .filter(|existing| {
+                        existing.tree == rule.tree
+                            && existing.parent == parent
+                            && tag_name_key(&existing.name) == tag_name_key(&rule.name)
+                    })
+                    .collect();
+                if matches.len() > 1 {
+                    return Err("请先合并项目中的重复标签，再导入预设".into());
+                }
+                let id = if let Some(existing) = matches.first() {
+                    existing.id
+                } else {
+                    let mut new = rule.clone();
+                    new.id = 0;
+                    new.parent = parent;
+                    // Assign shortcuts together after matching the whole tree,
+                    // so restoring a preset can safely swap two bindings.
+                    new.shortcut = None;
+                    added += 1;
+                    next.upsert(new)?
+                };
+                mapping.insert(rule.id, id);
+            }
+            if deferred.len() == before {
+                return Err("预设标签层级无效".into());
+            }
+            pending = deferred;
+        }
+        for rule in rules {
+            let local = next
+                .rules
+                .iter_mut()
+                .find(|local| local.id == mapping[&rule.id])
+                .unwrap();
+            local.name = rule.name.trim().to_owned();
+            local.shortcut = rule.shortcut.clone();
+            local.order = rule.order;
+            local.ignore_short_media = rule.ignore_short_media;
+        }
+        let mut shortcuts = HashSet::new();
+        if next
+            .rules
+            .iter()
+            .filter_map(|rule| rule.shortcut.as_ref())
+            .any(|key| !shortcuts.insert(key))
+        {
+            return Err("预设快捷键与项目已有标签冲突，请先修改快捷键".into());
+        }
+        next.validate()?;
+        *self = next;
+        Ok(added)
+    }
 }
 
 fn with_database<T>(

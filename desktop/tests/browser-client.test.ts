@@ -109,6 +109,29 @@ test('awaited native actions publish their resulting session before immediate fo
   assert.equal(commands[0].expectedSelection, 1);
 });
 
+test('preset imports report cancellation separately from a completed import', async (t) => {
+  let applied: boolean | undefined;
+  let fail = false;
+  let publishedRevision = 0;
+  const client = createBrowserClient({ token: 'host-token', pollInterval: 1000, fetch: async (url, init) => {
+    if (String(url).startsWith('/api/poll')) return response({ revision: 1, state: state(1), images: [], error: null });
+    assert.equal(url, '/api/action');
+    assert.equal(JSON.parse(String(init?.body)).name, 'importPreset');
+    return fail ? response({ error: 'Invalid tag preset' }, 400) :
+      response({ ok: true, applied, state: state(1), session: sharedSession(2) });
+  } });
+  t.after(() => client.dispose());
+  client.onSession((next) => { publishedRevision = next.commandRevision; });
+  assert.equal(await client.importPreset(), false);
+  applied = false;
+  assert.equal(await client.importPreset(), false);
+  applied = true;
+  assert.equal(await client.importPreset(), true);
+  assert.equal(publishedRevision, 2);
+  fail = true;
+  await assert.rejects(client.importPreset(), /Invalid tag preset/);
+});
+
 test('pending native actions do not rebase previously invoked edits or overwrite newer polls', async (t) => {
   const actionGate = gate();
   let actionStarted = false;

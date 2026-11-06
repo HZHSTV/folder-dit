@@ -32,9 +32,11 @@ function isDescendant(id: number, ancestor: number, rules: TagRule[]): boolean {
 
 export function RulesDialog({
   state,
+  nativeAction,
   close,
 }: {
   state: AppState;
+  nativeAction: <T>(action: () => Promise<T>) => Promise<T>;
   close: () => void;
 }) {
   const { t, locale } = useI18n();
@@ -111,10 +113,23 @@ export function RulesDialog({
       open
       width={900}
       onCancel={close}
-      footer={<Button onClick={close}>{t("完成")}</Button>}
+      footer={<div className="rules-footer">
+        <Button disabled={saving || state.scanning || Boolean(state.tagError)}
+          onClick={() => { void perform(async () => {
+            if (await nativeAction(() => window.folder.importPreset())) {
+              setDraft((current) => current === draft ? blank() : current);
+            }
+          }); }}>{t("导入标签预设…")}</Button>
+        <Button disabled={saving || state.scanning || Boolean(state.tagError)}
+          onClick={() => { void perform(() => nativeAction(() => window.folder.exportPreset())); }}>{t("导出标签预设…")}</Button>
+        <Button className="rules-done" onClick={close}>{t("完成")}</Button>
+      </div>}
       styles={{ body: { maxHeight: "72vh", overflow: "auto" } }}
     >
       <p className="dialog-help">{t("分类和镜头类别使用独立标签树。选择标签进行编辑，或新增根标签和子标签。")}</p>
+      <p className="muted">{t("标签预设保存分类与镜头标签的层级、快捷键、顺序和选项。导入会更新匹配标签并添加缺少的标签，保留素材标记。")}</p>
+      {state.rules.some((rule) => rule.shortcut === "I" || rule.shortcut === "O") &&
+        <p className="muted">{t("导出保留旧版 I / O 快捷键对应的标签，但省略这两个已用于范围标记的快捷键；原项目不变。")}</p>}
       {error && <Alert type="error" showIcon title={translateBackend(error, locale)} />}
       {duplicates.length > 0 && <Alert type="warning" showIcon
         title={t("发现 {count} 组重复标签", { count: duplicates.length })}

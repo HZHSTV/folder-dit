@@ -74,6 +74,74 @@ fn duplicate_siblings_reject_new_writes_but_legacy_merges_preserve_endpoints() {
     );
 }
 
+#[test]
+fn preset_rules_remap_ids_by_hierarchy_and_reject_conflicts_atomically() {
+    let rule = |id, parent, name: &str, shortcut: Option<&str>| TagRule {
+        id,
+        parent,
+        name: name.into(),
+        tree: TagTree::Category,
+        shortcut: shortcut.map(String::from),
+        order: 0,
+        ignore_short_media: None,
+    };
+    let mut store = TagStore::default();
+    let existing = store.upsert(rule(0, None, "Existing", Some("A"))).unwrap();
+    let root = store.upsert(rule(0, None, "Nature", Some("B"))).unwrap();
+    let rules = vec![
+        rule(99, Some(1), "Birds", Some("C")),
+        rule(1, None, "nature", None),
+    ];
+    assert_eq!(store.import_rules(&rules).unwrap(), 1);
+    assert_eq!(
+        store
+            .rules
+            .iter()
+            .find(|rule| rule.name == "Birds")
+            .unwrap()
+            .parent,
+        Some(root)
+    );
+    assert_eq!(store.shortcut_target("A"), Some(existing));
+    assert_eq!(store.shortcut_target("B"), None);
+    assert_eq!(store.import_rules(&rules).unwrap(), 0);
+    let before = store.rules.clone();
+    for invalid in [
+        vec![rule(1, None, "New", Some("A"))],
+        vec![rule(1, None, "Reserved", Some("I"))],
+        vec![rule(1, None, "Reserved", Some("O"))],
+        vec![
+            rule(1, Some(2), "Cycle", None),
+            rule(2, Some(1), "Cycle2", None),
+        ],
+        vec![
+            rule(1, None, "Duplicate", None),
+            rule(2, None, " duplicate ", None),
+        ],
+        vec![
+            rule(1, None, "Valid", None),
+            rule(2, Some(88), "Orphan", None),
+        ],
+    ] {
+        assert!(store.import_rules(&invalid).is_err());
+        assert_eq!(store.rules, before);
+    }
+    let birds = store
+        .rules
+        .iter()
+        .find(|rule| rule.name == "Birds")
+        .unwrap()
+        .id;
+    let swapped = vec![
+        rule(1, None, "Existing", Some("C")),
+        rule(2, None, "Nature", Some("B")),
+        rule(3, Some(2), "Birds", Some("A")),
+    ];
+    store.import_rules(&swapped).unwrap();
+    assert_eq!(store.shortcut_target("C"), Some(existing));
+    assert_eq!(store.shortcut_target("A"), Some(birds));
+    assert_eq!(store.shortcut_target("B"), Some(root));
+}
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 static NEXT: AtomicU64 = AtomicU64::new(0);

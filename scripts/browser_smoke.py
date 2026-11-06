@@ -275,7 +275,7 @@ def verify_boundaries(host: BrowserHost, state: dict) -> None:
     for label, authenticated, headers, expected in cases:
         status, _, _ = host.request("/api/state", authenticated=authenticated, headers=headers)
         require(status == expected, f"{label}: expected {expected}, got {status}")
-    for kind in ("open_project", "proxy_location", "import_database", "export_database", "export_range", "shutdown", "shell"):
+    for kind in ("open_project", "proxy_location", "import_database", "export_database", "import_preset", "export_preset", "export_range", "shutdown", "shell"):
         status, _, body = host.request(
             "/api/command", method="POST",
             value={"projectGeneration": state["projectGeneration"], "command": {"type": kind, "path": str(host.directory)}},
