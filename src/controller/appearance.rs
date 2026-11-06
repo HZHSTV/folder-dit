@@ -51,15 +51,28 @@ impl Controller {
     }
 
     pub(crate) fn set_fullscreen(&mut self, enabled: bool) -> Result<(), String> {
-        let path = self
+        let result = self
             .model
             .appearance_path
             .as_ref()
-            .ok_or("外观配置尚未初始化")?;
-        appearance::save_fullscreen(path, enabled)?;
-        self.model.fullscreen = enabled;
-        self.model.appearance_error = None;
-        Ok(())
+            .ok_or_else(|| {
+                self.model
+                    .appearance_error
+                    .clone()
+                    .unwrap_or_else(|| "外观配置尚未初始化".into())
+            })
+            .and_then(|path| appearance::save_fullscreen(path, enabled));
+        match result {
+            Ok(()) => {
+                self.model.fullscreen = enabled;
+                self.model.appearance_error = None;
+                Ok(())
+            }
+            Err(error) => {
+                self.model.appearance_error = Some(error.clone());
+                Err(error)
+            }
+        }
     }
 
     pub(crate) fn set_language(&mut self, language: Language) -> Result<(), String> {
