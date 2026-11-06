@@ -41,6 +41,26 @@ pub(super) struct ScrubGesture {
     last_preview: Option<(std::time::Instant, f64)>,
 }
 
+fn adjacent_tape_seek(state: &Value, forward: bool) -> Option<Value> {
+    if state["preferences"]["playbackMode"] != "source_tape" {
+        return None;
+    }
+    let tape = &state["sourceTape"];
+    let segments = tape["segments"].as_array()?;
+    let current = segments
+        .iter()
+        .position(|segment| segment["index"] == state["selected"]);
+    let target = if forward {
+        current.map_or(Some(0), |index| index.checked_add(1))?
+    } else {
+        current?.checked_sub(1)?
+    };
+    let seconds = segments.get(target)?["start"].as_f64()?;
+    Some(
+        json!({"type":"source_tape_seek", "seconds":seconds, "revision":tape["revision"].as_str()?}),
+    )
+}
+
 impl Desktop {
     pub(super) fn preview_panel(&self, cx: &Context<Self>) -> impl IntoElement {
         let playing = self.state()["preview"]["playing"] == true;
@@ -231,7 +251,63 @@ impl Desktop {
                                 cx.notify();
                             })),
                     )
-                    .child(div().flex_1())
+                    .when(self.tape(), |row| {
+                        row.children(
+                            [
+                                (
+                                    false,
+                                    "tape-previous",
+                                    IconName::ChevronLeft,
+                                    self.t("Previous clip", "上一片段"),
+                                ),
+                                (
+                                    true,
+                                    "tape-next",
+                                    IconName::ChevronRight,
+                                    self.t("Next clip", "下一片段"),
+                                ),
+                            ]
+                            .into_iter()
+                            .map(|(forward, id, icon, tip)| {
+                                Button::new(id)
+                                    .ghost()
+                                    .small()
+                                    .w(px(24.))
+                                    .h(px(24.))
+                                    .p_0()
+                                    .icon(icon)
+                                    .tooltip(tip)
+                                    .disabled(adjacent_tape_seek(self.state(), forward).is_none())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(command) =
+                                            adjacent_tape_seek(this.state(), forward)
+                                        {
+                                            this.send(command);
+                                            cx.notify();
+                                        }
+                                    }))
+                            }),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(self.tape(), |label| {
+                                let count = self.state()["sourceTape"]["segments"]
+                                    .as_array()
+                                    .map_or(0, Vec::len);
+                                let skipped = self.state()["sourceTape"]["excludedCount"]
+                                    .as_u64()
+                                    .unwrap_or(0);
+                                label.child(if self.english {
+                                    format!("{count} videos · {skipped} skipped")
+                                } else {
+                                    format!("{count} 个视频 · 跳过 {skipped} 个")
+                                })
+                            }),
+                    )
                     .child(precise_time(self.timeline_duration()))
                     .when(self.precise_open, |row| {
                         row.child(Input::new(&self.inputs["time"]).small().w(px(90.)))
@@ -1156,8 +1232,35 @@ fn optional_time(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{PreviewWidth, precise_time};
+    use super::{PreviewWidth, adjacent_tape_seek, precise_time};
+    use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn tape_navigation_uses_eligible_segments_and_current_revision() {
+        let mut state = json!({
+            "preferences":{"playbackMode":"source_tape"}, "selected":7,
+            "sourceTape":{"revision":"current-tape", "segments":[
+                {"index":2,"start":0.}, {"index":7,"start":4.}, {"index":12,"start":10.}
+            ]}
+        });
+        assert_eq!(
+            adjacent_tape_seek(&state, false).unwrap(),
+            json!({"type":"source_tape_seek","seconds":0.,"revision":"current-tape"})
+        );
+        assert_eq!(adjacent_tape_seek(&state, true).unwrap()["seconds"], 10.);
+        state["selected"] = json!(2);
+        assert!(adjacent_tape_seek(&state, false).is_none());
+        state["selected"] = json!(12);
+        assert!(adjacent_tape_seek(&state, true).is_none());
+        state["selected"] = json!(5); // An image or ineligible video, outside the tape.
+        assert!(adjacent_tape_seek(&state, false).is_none());
+        assert_eq!(adjacent_tape_seek(&state, true).unwrap()["seconds"], 0.);
+        state["sourceTape"]["segments"] = json!([]);
+        assert!(adjacent_tape_seek(&state, true).is_none());
+        state["preferences"]["playbackMode"] = json!("clip");
+        assert!(adjacent_tape_seek(&state, false).is_none());
+    }
 
     #[test]
     fn timecode_rounding_carries_across_seconds_minutes_and_hours() {
