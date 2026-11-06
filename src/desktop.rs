@@ -86,6 +86,7 @@ struct Desktop {
     last_appearance: Option<WindowAppearance>,
     preview_identity: Option<(u64, usize)>,
     modal_guard: bool,
+    native_dialog_pending: bool,
     viewport: Option<gpui::Size<Pixels>>,
     row_fractions: Option<[f32; 3]>,
     column_fractions: [Option<f32>; 2],
@@ -202,6 +203,7 @@ impl Desktop {
             last_appearance: None,
             preview_identity: None,
             modal_guard: false,
+            native_dialog_pending: false,
             viewport: None,
             row_fractions: None,
             column_fractions: [None, None],
@@ -373,9 +375,31 @@ impl Desktop {
             cx.quit();
             return;
         }
-        if let Some(action) = self.host.next_dialog() {
-            self.host.show_dialog(action);
-            self.modal_guard = false;
+        if !self.native_dialog_pending
+            && let Some(dialog) = self.host.next_dialog()
+        {
+            self.native_dialog_pending = true;
+            cx.spawn_in(window, async move |this, cx| {
+                let (dialog, ready) = cx
+                    .background_executor()
+                    .spawn(async move { dialog.prepare() })
+                    .await;
+                let selected = ready.and_then(|()| {
+                    this.update_in(cx, |_, _, _| dialog.pick())
+                        .unwrap_or_else(|_| Err("应用已关闭".into()))
+                });
+                cx.background_executor()
+                    .spawn(async move {
+                        dialog.finish(selected);
+                    })
+                    .await;
+                let _ = this.update_in(cx, |this, _, cx| {
+                    this.native_dialog_pending = false;
+                    this.modal_guard = false;
+                    cx.notify();
+                });
+            })
+            .detach();
         }
         let update = self.host.take_update();
         let mut changed = update.error.is_some() || !update.images.is_empty();
@@ -571,11 +595,17 @@ impl Desktop {
             self.request_thumbnails(self.visible_indices().into_iter().skip(first).take(count));
         }
         let modal = self.panel.is_some();
-        if modal != self.modal_guard && self.send(json!({"type":"dialog","open":modal})) {
+        if !self.native_dialog_pending
+            && modal != self.modal_guard
+            && self.send(json!({"type":"dialog","open":modal}))
+        {
             self.modal_guard = modal;
         }
-        self.preview_scrub(false);
-        if self.visible[0]
+        if !self.native_dialog_pending {
+            self.preview_scrub(false);
+        }
+        if !self.native_dialog_pending
+            && self.visible[0]
             && self.initialized
             && let Some(width) = self.preview_width.pending(std::time::Instant::now())
             && self.send(json!({"type":"preview_width", "width":width}))
@@ -622,7 +652,8 @@ impl Desktop {
             }
             return;
         }
-        if self.panel.is_some()
+        if self.native_dialog_pending
+            || self.panel.is_some()
             || self.menu.is_some()
             || self
                 .inputs

@@ -200,7 +200,7 @@ The tree and list show the display name when one is set, with the source filenam
 
 Generating or clearing a display name only updates the SQLite mapping. It does not rename or move the original file. Folder hierarchy, playback, proxies, and tag assignments continue to use the actual source paths. Bulk generation saves the label changes in one database transaction.
 
-Dates use the video's parsed capture time when available, otherwise the file modification time, and finally a saved manual date. Capture times are displayed in the laptop's current system timezone, including the UTC offset and daylight-saving rules for that timestamp. A timestamp without a valid source timezone stays visible as its marked original value instead of receiving an assumed timezone. Generated names and date filters use the same local date. The manual date field appears only when no automatic date is available.
+Dates use the video's parsed capture time when available, otherwise the file modification time, and finally a saved manual date. Capture times are displayed in the laptop's current system timezone, including the UTC offset and daylight-saving rules for that timestamp. A timestamp without a valid source timezone stays visible as its marked original value instead of receiving an assumed timezone. Generated names and date filters use the same local date. The manual date field appears only when no automatic date is available. In the native window, **Reload** discards a manual-date draft and restores the current saved value after a conflicting edit.
 
 ### Keyboard controls
 

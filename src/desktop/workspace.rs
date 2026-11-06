@@ -229,6 +229,17 @@ impl Desktop {
             self.pending_date = Some(date);
         }
     }
+    pub(super) fn reload_date(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.date_synced = self
+            .selected()
+            .and_then(|item| item["manualDate"].as_str())
+            .unwrap_or("")
+            .to_owned();
+        self.date_context = self.snapshot.clone();
+        self.date_dirty = false;
+        self.pending_date = None;
+        self.set_value("date", self.date_synced.clone(), window, cx);
+    }
     pub(super) fn reveal_selection(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
         if let Some(index) = self.state()["selected"].as_u64().map(|v| v as usize)
             && let Some(position) = self.visible_indices().iter().position(|v| *v == index)

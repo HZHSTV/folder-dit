@@ -840,6 +840,9 @@ impl Desktop {
         rows
     }
     pub(super) fn request_thumbnails(&mut self, indices: impl IntoIterator<Item = usize>) {
+        if self.native_dialog_pending {
+            return;
+        }
         let wanted = indices
             .into_iter()
             .filter(|index| !self.requested.contains(index))
@@ -1228,6 +1231,21 @@ impl Desktop {
                             .label(self.t("Save", "保存"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.save_date(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("reload-date")
+                            .small()
+                            .ghost()
+                            .label(self.t("Reload", "重新载入"))
+                            .disabled(!self.date_dirty)
+                            .tooltip(self.t(
+                                "Discard draft and load the current saved date",
+                                "放弃草稿并载入当前保存的日期",
+                            ))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.reload_date(window, cx);
                                 cx.notify();
                             })),
                     ),

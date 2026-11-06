@@ -70,6 +70,41 @@ fn native_action(
     action: &NativeAction,
     dialog: rfd::FileDialog,
 ) -> Result<bool, String> {
+    let root = native_action_root(bridge);
+    let selected = prepare_native_action(bridge, action)
+        .and_then(|()| pick_native_path(action, root.as_deref(), dialog));
+    finish_native_action(bridge, action, root.as_deref(), selected)
+}
+
+type NativePath = (&'static str, Option<std::path::PathBuf>);
+
+fn native_action_root(bridge: &Bridge) -> Option<String> {
+    bridge
+        .state()
+        .and_then(|state| state["projectRoot"].as_str().map(String::from))
+}
+
+fn prepare_native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
+    bridge.command_scoped(json!({"type":"dialog", "open":true}), action.generation)?;
+    if action.name == "chooseProxyLocation" {
+        bridge.command(json!({"type":"open_proxy_dialog"}))?;
+    }
+    if action.name == "exportRange"
+        && !bridge
+            .state()
+            .is_some_and(|state| state["preview"]["canExport"] == true)
+    {
+        return Err("请先设置有效的 I / O 范围".into());
+    }
+    Ok(())
+}
+
+// This is the only part of a native action that needs the UI thread.
+fn pick_native_path(
+    action: &NativeAction,
+    root: Option<&str>,
+    dialog: rfd::FileDialog,
+) -> Result<NativePath, String> {
     let title = |chinese, english| {
         if action.language == folder::appearance::Language::English {
             english
@@ -77,96 +112,90 @@ fn native_action(
             chinese
         }
     };
-    let root = bridge
-        .state()
-        .and_then(|state| state["projectRoot"].as_str().map(String::from));
-    bridge.command_scoped(json!({"type":"dialog", "open":true}), action.generation)?;
-    let result = (|| {
-        let dialog = if let Some(root) = &root {
-            dialog.set_directory(root)
-        } else {
+    let dialog = if let Some(root) = root {
+        dialog.set_directory(root)
+    } else {
+        dialog
+    };
+    let (kind, path) = match action.name.as_str() {
+        "chooseMediaTools" => (
+            "media_tools_location",
             dialog
-        };
-        let (kind, path) = match action.name.as_str() {
-            "chooseMediaTools" => (
-                "media_tools_location",
-                dialog
-                    .set_title(title(
-                        "选择 ffmpeg（同目录需有 ffprobe 与 ffplay）",
-                        "Choose ffmpeg (ffprobe and ffplay must be in the same folder)",
-                    ))
-                    .pick_file(),
-            ),
-            "chooseProject" => (
-                "open_project",
-                dialog
-                    .set_title(title("选择项目文件夹", "Choose project folder"))
-                    .pick_folder(),
-            ),
-            "chooseProxyLocation" => {
-                bridge.command(json!({"type":"open_proxy_dialog"}))?;
-                if action.use_project {
-                    (
-                        "proxy_location",
-                        root.as_ref().map(std::path::PathBuf::from),
-                    )
-                } else {
-                    (
-                        "proxy_location",
-                        dialog
-                            .set_title(title("选择代理缓存位置", "Choose proxy cache location"))
-                            .pick_folder(),
-                    )
-                }
-            }
-            "importDatabase" => (
-                "import_database",
-                dialog
-                    .set_title(title("导入 SQLite", "Import SQLite"))
-                    .add_filter("SQLite", &["sqlite3", "sqlite", "db"])
-                    .pick_file(),
-            ),
-            "importPreset" => (
-                "import_preset",
-                dialog
-                    .set_title(title("导入标签预设", "Import tag preset"))
-                    .add_filter("JSON", &["json"])
-                    .pick_file(),
-            ),
-            "exportPreset" => (
-                "export_preset",
-                dialog
-                    .set_title(title("导出标签预设", "Export tag preset"))
-                    .add_filter("JSON", &["json"])
-                    .set_file_name("folder-dit-tags.json")
-                    .save_file(),
-            ),
-            "exportDatabase" => (
-                "export_database",
-                dialog
-                    .set_title(title("导出 SQLite", "Export SQLite"))
-                    .add_filter("SQLite", &["sqlite3"])
-                    .set_file_name("tags.sqlite3")
-                    .save_file(),
-            ),
-            "exportRange" => {
-                if !bridge
-                    .state()
-                    .is_some_and(|state| state["preview"]["canExport"] == true)
-                {
-                    return Err("请先设置有效的 I / O 范围".into());
-                }
+                .set_title(title(
+                    "选择 ffmpeg（同目录需有 ffprobe 与 ffplay）",
+                    "Choose ffmpeg (ffprobe and ffplay must be in the same folder)",
+                ))
+                .pick_file(),
+        ),
+        "chooseProject" => (
+            "open_project",
+            dialog
+                .set_title(title("选择项目文件夹", "Choose project folder"))
+                .pick_folder(),
+        ),
+        "chooseProxyLocation" => {
+            if action.use_project {
+                ("proxy_location", root.map(std::path::PathBuf::from))
+            } else {
                 (
-                    "export_range",
+                    "proxy_location",
                     dialog
-                        .set_title(title("导出选中范围", "Export selected range"))
-                        .add_filter("MP4", &["mp4"])
-                        .set_file_name("clip.mp4")
-                        .save_file(),
+                        .set_title(title("选择代理缓存位置", "Choose proxy cache location"))
+                        .pick_folder(),
                 )
             }
-            _ => return Err("未知的本地操作".into()),
-        };
+        }
+        "importDatabase" => (
+            "import_database",
+            dialog
+                .set_title(title("导入 SQLite", "Import SQLite"))
+                .add_filter("SQLite", &["sqlite3", "sqlite", "db"])
+                .pick_file(),
+        ),
+        "importPreset" => (
+            "import_preset",
+            dialog
+                .set_title(title("导入标签预设", "Import tag preset"))
+                .add_filter("JSON", &["json"])
+                .pick_file(),
+        ),
+        "exportPreset" => (
+            "export_preset",
+            dialog
+                .set_title(title("导出标签预设", "Export tag preset"))
+                .add_filter("JSON", &["json"])
+                .set_file_name("folder-dit-tags.json")
+                .save_file(),
+        ),
+        "exportDatabase" => (
+            "export_database",
+            dialog
+                .set_title(title("导出 SQLite", "Export SQLite"))
+                .add_filter("SQLite", &["sqlite3"])
+                .set_file_name("tags.sqlite3")
+                .save_file(),
+        ),
+        "exportRange" => (
+            "export_range",
+            dialog
+                .set_title(title("导出选中范围", "Export selected range"))
+                .add_filter("MP4", &["mp4"])
+                .set_file_name("clip.mp4")
+                .save_file(),
+        ),
+        _ => return Err("未知的本地操作".into()),
+    };
+    Ok((kind, path))
+}
+
+fn finish_native_action(
+    bridge: &Bridge,
+    action: &NativeAction,
+    root: Option<&str>,
+    selected: Result<NativePath, String>,
+) -> Result<bool, String> {
+    let result = (|| {
+        let (kind, path) = selected?;
         if let Some(path) = path {
             // The dialog guard already excludes collaborator edits. Serialize
             // final dispatch with snapshots so its acknowledgement/revision and
@@ -176,7 +205,7 @@ fn native_action(
             let current = bridge
                 .state()
                 .and_then(|state| state["projectRoot"].as_str().map(String::from));
-            if kind != "open_project" && current != root {
+            if kind != "open_project" && current.as_deref() != root {
                 return Err("项目已改变，请重新选择".into());
             }
             bridge.command_guarded(

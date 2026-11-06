@@ -55,6 +55,34 @@ pub(crate) struct NativeHost {
     worker: Option<JoinHandle<()>>,
 }
 
+pub(crate) struct NativeDialog {
+    bridge: Arc<Bridge>,
+    action: NativeAction,
+    root: Option<String>,
+}
+
+impl NativeDialog {
+    /// Run IPC preparation on a background executor before opening the picker.
+    pub fn prepare(mut self) -> (Self, Result<(), String>) {
+        self.root = super::native_action_root(&self.bridge);
+        let result = super::prepare_native_action(&self.bridge, &self.action);
+        (self, result)
+    }
+
+    /// Only the OS picker runs on the UI thread; it does no IPC or persistence.
+    pub fn pick(&self) -> Result<super::NativePath, String> {
+        super::pick_native_path(&self.action, self.root.as_deref(), rfd::FileDialog::new())
+    }
+
+    /// Keep the guard until the backend has acknowledged and published the result.
+    pub fn finish(self, selected: Result<super::NativePath, String>) {
+        let result =
+            super::finish_native_action(&self.bridge, &self.action, self.root.as_deref(), selected);
+        let _ = self.action.reply.send(result);
+        self.bridge.touch();
+    }
+}
+
 impl NativeHost {
     pub fn start(project: Option<PathBuf>) -> Result<Self, String> {
         let host = Host::start(project, true)?;
@@ -75,6 +103,16 @@ impl NativeHost {
                     Ok(Request::Command(value)) => {
                         let _serial = bridge.command_gate.lock().unwrap();
                         let result = http::execute_command(&bridge, &value, None);
+                        // A picker may replace the project before an already
+                        // queued view refresh reaches the backend. Such rejected
+                        // refreshes are obsolete, not failed user edits.
+                        let result = if result.is_err()
+                            && stale_view_request(&value, bridge.state().as_ref())
+                        {
+                            Ok(())
+                        } else {
+                            result
+                        };
                         if result.is_ok()
                             && matches!(
                                 value["command"]["type"].as_str(),
@@ -225,17 +263,13 @@ impl NativeHost {
             .is_none_or(|host| host.bridge.stopping.load(Ordering::Relaxed))
     }
 
-    pub fn next_dialog(&self) -> Option<NativeAction> {
-        self.host.as_ref()?.actions.as_ref()?.try_recv().ok()
-    }
-
-    /// Called only on the native UI thread; rfd owns the modal OS event loop.
-    pub fn show_dialog(&self, action: NativeAction) {
-        if let Some(host) = &self.host {
-            let result = super::native_action(&host.bridge, &action, rfd::FileDialog::new());
-            let _ = action.reply.send(result);
-            host.bridge.touch();
-        }
+    pub fn next_dialog(&self) -> Option<NativeDialog> {
+        let host = self.host.as_ref()?;
+        Some(NativeDialog {
+            bridge: Arc::clone(&host.bridge),
+            action: host.actions.as_ref()?.try_recv().ok()?,
+            root: None,
+        })
     }
 
     pub fn command(&self, command: Value, snapshot: &Value) -> Result<(), String> {
@@ -308,6 +342,16 @@ fn command_context(command: Value, snapshot: &Value) -> Value {
         "projectGeneration": snapshot["state"]["projectGeneration"],
         "expectedSelection": snapshot["state"]["selected"],
         "commandRevision": snapshot["session"]["commandRevision"]})
+}
+
+fn stale_view_request(request: &Value, state: Option<&Value>) -> bool {
+    matches!(
+        request["command"]["type"].as_str(),
+        Some("thumbnails" | "preview_width" | "dialog")
+    ) && state.is_some_and(|state| {
+        state["projectGeneration"].as_u64().is_some()
+            && request["projectGeneration"] != state["projectGeneration"]
+    })
 }
 
 fn dispatch_dialog(
@@ -405,6 +449,29 @@ fn decode_image(value: &Value) -> Option<NativeImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_obsolete_view_refreshes_are_silent_after_project_changes() {
+        let state = json!({"projectGeneration":8});
+        for kind in [
+            "thumbnails",
+            "preview_width",
+            "dialog",
+            "filters",
+            "manual_date",
+            "save_rule",
+        ] {
+            let request = json!({"command":{"type":kind}, "projectGeneration":7});
+            assert_eq!(
+                stale_view_request(&request, Some(&state)),
+                matches!(kind, "thumbnails" | "preview_width" | "dialog")
+            );
+            assert!(!stale_view_request(
+                &request,
+                Some(&json!({"projectGeneration":7}))
+            ));
+            assert!(!stale_view_request(&request, None));
+        }
+    }
     #[test]
     fn incremental_polls_preserve_state_for_images_and_session_updates() {
         let mut cached = Value::Null;
