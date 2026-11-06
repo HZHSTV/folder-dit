@@ -124,7 +124,11 @@ function Timeline({ state, send }: Pick<Props, "state" | "send">) {
           <span>{t("秒")}</span>
           <span className="muted">{t("24 fps · ← → 逐帧预览")}</span>
         </div>}>
-          <button className="timecode timecode-edit" title={t("点击时间码精确定位")}>{duration(position, true)}</button>
+          <button className="timecode timecode-edit" title={t("点击时间码精确定位")}
+            onKeyDown={(event) => {
+              // Keep native Space activation for this popover trigger.
+              if (event.code === "Space") event.stopPropagation();
+            }}>{duration(position, true)}</button>
         </Popover>
         <span
           className="buffer-caption"
