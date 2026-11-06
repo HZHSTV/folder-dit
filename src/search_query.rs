@@ -374,18 +374,16 @@ fn leaf(key: &str, value: &str) -> Result<Value, String> {
         "type" if ["all", "video", "image"].contains(&normalized.as_str()) => {
             filters["advanced"]["mediaType"] = json!(normalized)
         }
-        "audio" if ["all", "yes", "no", "with", "without"].contains(&normalized.as_str()) => {
+        "audio" if ["yes", "no"].contains(&normalized.as_str()) => {
             filters["advanced"]["audio"] = json!(match normalized.as_str() {
                 "yes" => "with",
-                "no" => "without",
-                other => other,
+                _ => "without",
             })
         }
-        "classified" if ["all", "yes", "no"].contains(&normalized.as_str()) => {
+        "classified" if ["yes", "no"].contains(&normalized.as_str()) => {
             filters["advanced"]["classification"] = json!(match normalized.as_str() {
                 "yes" => "marked",
-                "no" => "unmarked",
-                _ => "all",
+                _ => "unmarked",
             })
         }
         "resolution" => {
@@ -394,7 +392,6 @@ fn leaf(key: &str, value: &str) -> Result<Value, String> {
                 "720p" => "hd",
                 "1080p" => "full_hd",
                 "4k" => "uhd",
-                "all" => "all",
                 _ => return Err(invalid()),
             })
         }
@@ -553,10 +550,10 @@ mod tests {
             "type:video OR NOT (tag:wide fps:>=24)",
             "date:20260101..*",
             "\"OR (file:one)\"",
-            "resolution:4k classified:no audio:without codec:h264",
+            "resolution:4k classified:no audio:no codec:h264",
             "type:all OR tag:x",
             "NOT type:all",
-            "tag:x AND (audio:all OR NOT classified:all)",
+            "tag:x AND (type:all OR NOT type:all)",
             "\"\" OR tag:x",
             "NOT \"\"",
             "date:2026-01-02..2026-03-04",
@@ -573,6 +570,11 @@ mod tests {
         for input in [
             "unknown:yes",
             "type:sound",
+            "audio:all",
+            "audio:with",
+            "audio:without",
+            "classified:all",
+            "resolution:all",
             "duration:NaN",
             "fps:1h",
             "date:2026-02-30",
@@ -602,5 +604,32 @@ mod tests {
         assert_eq!(parse("audio:no").unwrap()["advanced"]["audio"], "without");
         assert_eq!(parse("tag:one tag:two").unwrap()["expression"]["op"], "and");
         assert_eq!(parse(&format(&filters)).unwrap(), filters);
+    }
+
+    #[test]
+    fn adjacent_text_keeps_the_web_phrase_grouping() {
+        for (query, equivalent) in [
+            (
+                "camera one OR camera two",
+                "\"camera one\" OR \"camera two\"",
+            ),
+            ("NOT camera one", "NOT \"camera one\""),
+            (
+                "camera \"type:video\" archive OR audio:yes",
+                "\"camera type:video archive\" OR audio:yes",
+            ),
+            (
+                "family type:video holiday audio:yes",
+                "\"family holiday\" type:video audio:yes",
+            ),
+        ] {
+            assert_eq!(parse(query).unwrap(), parse(equivalent).unwrap(), "{query}");
+        }
+        // Explicit AND separates filename predicates; plain spaces do not.
+        let filters = parse("camera AND one").unwrap();
+        let children = filters["expression"]["children"].as_array().unwrap();
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0]["filters"]["query"], "camera");
+        assert_eq!(children[1]["filters"]["query"], "one");
     }
 }
