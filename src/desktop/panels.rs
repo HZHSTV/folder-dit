@@ -61,6 +61,15 @@ fn adjacent_tape_seek(state: &Value, forward: bool) -> Option<Value> {
     )
 }
 
+fn range_markers(preview: &Value, duration: f64, offset: Option<f64>) -> [Option<f32>; 2] {
+    ["splitIn", "splitOut"].map(|key| {
+        let offset = offset.filter(|value| value.is_finite())?;
+        let seconds = preview[key].as_f64().filter(|value| value.is_finite())?;
+        (duration.is_finite() && duration > 0.)
+            .then(|| ((seconds + offset) / duration).clamp(0., 1.) as f32)
+    })
+}
+
 impl Desktop {
     pub(super) fn preview_panel(&self, cx: &Context<Self>) -> impl IntoElement {
         let playing = self.state()["preview"]["playing"] == true;
@@ -349,6 +358,16 @@ impl Desktop {
                     )
                     .child(
                         self.command_button(
+                            "clear-in",
+                            self.t("Clear In", "清除入点"),
+                            json!({"type":"clear_mark","markIn":true}),
+                            cx,
+                        )
+                        .ghost()
+                        .disabled(self.state()["preview"]["splitIn"].is_null()),
+                    )
+                    .child(
+                        self.command_button(
                             "out",
                             format!(
                                 "O · {}",
@@ -359,12 +378,28 @@ impl Desktop {
                         )
                         .disabled(!video),
                     )
-                    .child(self.command_button(
-                        "clear-range",
-                        self.t("Clear", "清除范围"),
-                        json!({"type":"clear_range"}),
-                        cx,
-                    ))
+                    .child(
+                        self.command_button(
+                            "clear-out",
+                            self.t("Clear Out", "清除出点"),
+                            json!({"type":"clear_mark","markIn":false}),
+                            cx,
+                        )
+                        .ghost()
+                        .disabled(self.state()["preview"]["splitOut"].is_null()),
+                    )
+                    .child(
+                        self.command_button(
+                            "clear-range",
+                            self.t("Clear range", "清除范围"),
+                            json!({"type":"clear_range"}),
+                            cx,
+                        )
+                        .disabled(
+                            self.state()["preview"]["splitIn"].is_null()
+                                && self.state()["preview"]["splitOut"].is_null(),
+                        ),
+                    )
                     .child(
                         self.dialog_button("export", self.t("Export…", "导出…"), "exportRange", cx)
                             .disabled(self.state()["preview"]["canExport"] != true),
@@ -454,16 +489,15 @@ impl Desktop {
             }
             let preview = &self.state()["preview"];
             if !self.tape() || active.is_some() {
-                if let (Some(start), Some(end)) =
-                    (preview["splitIn"].as_f64(), preview["splitOut"].as_f64())
-                {
+                let markers = range_markers(preview, duration, Some(offset));
+                if let [Some(start), Some(end)] = markers {
                     bar = bar.child(
                         div()
                             .absolute()
                             .bottom(px(4.))
                             .h(px(4.))
-                            .left(relative(((start + offset) / duration) as f32))
-                            .w(relative(((end - start) / duration) as f32))
+                            .left(relative(start))
+                            .w(relative((end - start).max(0.)))
                             .bg(rgb(0x8895a6)),
                     );
                 }
@@ -477,6 +511,23 @@ impl Desktop {
                                 .left(relative(((start + offset) / duration) as f32))
                                 .w(relative(((end - start) / duration) as f32))
                                 .bg(rgb(0x5d9df4)),
+                        );
+                    }
+                }
+                for (index, position) in markers.into_iter().enumerate() {
+                    if let Some(position) = position {
+                        bar = bar.child(
+                            div()
+                                .absolute()
+                                .top(px(-3.))
+                                .bottom(px(-3.))
+                                .left(relative(position))
+                                .w(px(6.))
+                                .border_t_2()
+                                .border_b_2()
+                                .border_color(rgb(0xe5e9ef))
+                                .when(index == 0, |marker| marker.border_l_2())
+                                .when(index == 1, |marker| marker.border_r_2().ml(px(-6.))),
                         );
                     }
                 }
@@ -1232,7 +1283,7 @@ fn optional_time(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{PreviewWidth, adjacent_tape_seek, precise_time};
+    use super::{PreviewWidth, adjacent_tape_seek, precise_time, range_markers};
     use serde_json::json;
     use std::time::Duration;
 
@@ -1260,6 +1311,20 @@ mod tests {
         assert!(adjacent_tape_seek(&state, true).is_none());
         state["preferences"]["playbackMode"] = json!("clip");
         assert!(adjacent_tape_seek(&state, false).is_none());
+    }
+
+    #[test]
+    fn range_endpoints_are_independent_and_offset_into_the_selected_tape_segment() {
+        let preview = json!({"splitIn":2., "splitOut":null});
+        assert_eq!(range_markers(&preview, 10., Some(0.)), [Some(0.2), None]);
+        assert_eq!(range_markers(&preview, 20., Some(4.)), [Some(0.3), None]);
+        let preview = json!({"splitIn":null, "splitOut":6.});
+        assert_eq!(range_markers(&preview, 10., Some(0.)), [None, Some(0.6)]);
+        assert_eq!(range_markers(&preview, 20., Some(4.)), [None, Some(0.5)]);
+        assert_eq!(range_markers(&preview, 20., None), [None, None]);
+        assert_eq!(range_markers(&preview, 0., Some(0.)), [None, None]);
+        let preview = json!({"splitIn":0., "splitOut":10.});
+        assert_eq!(range_markers(&preview, 10., Some(0.)), [Some(0.), Some(1.)]);
     }
 
     #[test]
