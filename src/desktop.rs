@@ -224,7 +224,7 @@ impl Desktop {
                         ("search", InputEvent::Focus) => {
                             this.refresh_search_completion(window, cx);
                         }
-                        ("search", InputEvent::Blur) => this.search_completion.reset(),
+                        ("search", InputEvent::Blur) => this.dismiss_search_completion(cx),
                         ("search", InputEvent::PressEnter { .. }) => {
                             if !this.search_is_composing(window, cx) {
                                 this.search(cx);

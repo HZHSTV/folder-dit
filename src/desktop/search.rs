@@ -19,6 +19,17 @@ pub(super) struct CompletionState {
 }
 
 impl CompletionState {
+    fn refresh(&mut self, context: CompletionContext, rules: &[Value]) -> bool {
+        if self.context.as_ref() == Some(&context) {
+            return false;
+        }
+        self.items = suggest(&context.text, context.caret, rules);
+        self.context = Some(context);
+        self.selected = 0;
+        self.scroll.scroll_to_item(0);
+        true
+    }
+
     pub(super) fn dismiss(&mut self) {
         // Retain the context so polling cannot reopen an explicitly closed popup.
         self.items.clear();
@@ -60,28 +71,22 @@ impl Desktop {
         let input = self.inputs["search"].clone();
         let focused = input.read(cx).focus_handle(cx).is_focused(window);
         let composing = focused && self.search_is_composing(window, cx);
-        if !focused || composing || self.panel.is_some() || self.menu.is_some() || !self.visible[1]
-        {
+        if composing {
             let changed = !self.search_completion.items.is_empty();
             self.search_completion.reset();
             return changed;
         }
-        let context = self.search_completion_context(cx);
-        if self.search_completion.context.as_ref() == Some(&context) {
-            return false;
+        if !focused || self.panel.is_some() || self.menu.is_some() || !self.visible[1] {
+            let changed = !self.search_completion.items.is_empty();
+            self.search_completion.dismiss();
+            return changed;
         }
-        self.search_completion.items = suggest(
-            &context.text,
-            context.caret,
-            self.state()["rules"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default(),
-        );
-        self.search_completion.context = Some(context);
-        self.search_completion.selected = 0;
-        self.search_completion.scroll.scroll_to_item(0);
-        true
+        let context = self.search_completion_context(cx);
+        let rules = &self.snapshot["state"]["rules"];
+        self.search_completion.refresh(
+            context,
+            rules.as_array().map(Vec::as_slice).unwrap_or_default(),
+        )
     }
 
     fn choose_search_completion(
@@ -282,5 +287,52 @@ impl Desktop {
                 .child(list)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CompletionContext, CompletionState};
+    use serde_json::json;
+
+    #[test]
+    fn dismissed_popup_survives_refocus_but_refreshes_for_changed_context() {
+        let context = CompletionContext {
+            text: "co".into(),
+            caret: 2,
+            project: json!(1),
+            rules: json!("a"),
+        };
+        let mut completion = CompletionState::default();
+        assert!(completion.refresh(context.clone(), &[]));
+        assert!(!completion.items.is_empty());
+        completion.dismiss();
+        // Repeated hidden polls and refocus all retain the dismissed draft.
+        completion.dismiss();
+        assert!(!completion.refresh(context.clone(), &[]));
+        assert!(completion.items.is_empty());
+        for changed in [
+            CompletionContext {
+                text: "cod".into(),
+                caret: 3,
+                ..context.clone()
+            },
+            CompletionContext {
+                caret: 1,
+                ..context.clone()
+            },
+            CompletionContext {
+                project: json!(2),
+                ..context.clone()
+            },
+            CompletionContext {
+                rules: json!("b"),
+                ..context.clone()
+            },
+        ] {
+            completion.dismiss();
+            assert!(completion.refresh(changed, &[]));
+            assert!(!completion.items.is_empty());
+        }
     }
 }

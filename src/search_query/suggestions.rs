@@ -314,6 +314,21 @@ pub(crate) fn suggest(query: &str, caret: usize, rules: &[Value]) -> Vec<Suggest
         let value_prefix = decoded_prefix(&prefix[colon + 1..]).to_lowercase();
         let raw_value = decoded_prefix(&raw[colon + 1..]).to_lowercase();
         let complete = caret == active.end && super::parse(raw).is_ok();
+        // Check the complete vocabulary before the tag popup's ten-item cap.
+        // Otherwise an exact tag behind ten partial matches steals Enter.
+        if complete
+            && if key == "tag" {
+                rules.iter().any(|rule| {
+                    rule["name"]
+                        .as_str()
+                        .is_some_and(|name| name.to_lowercase() == raw_value)
+                })
+            } else {
+                qualifier.presets.iter().any(|preset| *preset == raw_value)
+            }
+        {
+            return result;
+        }
         let candidates = if key == "tag" {
             tags(&value_prefix, rules)
         } else {
@@ -324,13 +339,6 @@ pub(crate) fn suggest(query: &str, caret: usize, rules: &[Value]) -> Vec<Suggest
                 .map(|preset| ((*preset).to_owned(), String::new()))
                 .collect()
         };
-        if complete
-            && candidates
-                .iter()
-                .any(|(value, _)| value.to_lowercase() == raw_value)
-        {
-            return result;
-        }
         for (value, context) in candidates {
             let text = format!(
                 "{key}:{}",
@@ -519,5 +527,18 @@ mod tests {
         let values = suggest("tag:", 4, &rules);
         assert_eq!(values.len(), 10);
         assert!(values[1].context.contains("Tag 1"));
+    }
+
+    #[test]
+    fn exact_tag_after_ten_partial_matches_leaves_enter_for_submission() {
+        let mut rules: Vec<_> = (0..10)
+            .map(|id| json!({"id":id,"parent":null,"name":format!("Tag 11 extra {id}")}))
+            .collect();
+        rules.push(json!({"id":10,"parent":null,"name":"Tag 11"}));
+        let incomplete = "tag:\"Tag 11";
+        assert_eq!(suggest(incomplete, incomplete.len(), &rules).len(), 10);
+        for query in ["tag:\"Tag 11\"", "tag:\"TAG 11\""] {
+            assert!(suggest(query, query.len(), &rules).is_empty());
+        }
     }
 }
