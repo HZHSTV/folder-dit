@@ -910,6 +910,46 @@ fn ipc_appearance_protocol_rejects_unknown_modes() {
 }
 
 #[test]
+fn ipc_fullscreen_publishes_save_errors_without_changing_the_last_preference() {
+    use folder::appearance;
+    let fixture = Fixture::new();
+    let path = fixture.0.join("appearance.json");
+    appearance::save_fullscreen(&path, true).unwrap();
+    let mut session = Session::default();
+    session.controller.load_appearance(Ok(path.clone()));
+    let future = r#"{"version":2,"mode":"light"}"#;
+    std::fs::write(&path, future).unwrap();
+    let error = execute(
+        &mut session,
+        json!({"type":"fullscreen_default","enabled":false}),
+    )
+    .unwrap_err();
+    assert_eq!(session.snapshot()["appearance"]["fullscreen"], true);
+    assert_eq!(session.snapshot()["appearance"]["error"], error);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), future);
+
+    // A failed write also publishes an error, and a later successful save clears it.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let error = execute(
+        &mut session,
+        json!({"type":"fullscreen_default","enabled":false}),
+    )
+    .unwrap_err();
+    assert_eq!(session.snapshot()["appearance"]["fullscreen"], true);
+    assert_eq!(session.snapshot()["appearance"]["error"], error);
+    std::fs::remove_dir(&path).unwrap();
+    execute(
+        &mut session,
+        json!({"type":"fullscreen_default","enabled":false}),
+    )
+    .unwrap();
+    assert_eq!(session.snapshot()["appearance"]["fullscreen"], false);
+    assert!(session.snapshot()["appearance"]["error"].is_null());
+    assert!(!appearance::load_config(&path).unwrap().fullscreen);
+}
+
+#[test]
 fn ipc_language_is_global_persisted_and_preserved_by_appearance_changes() {
     use folder::appearance::{self, AppearanceMode, Language};
     let fixture = Fixture::new();
