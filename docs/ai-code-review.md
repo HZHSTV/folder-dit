@@ -18,7 +18,7 @@ GitHub's current documentation says Copilot reads instructions from the PR head 
 
 GitHub supports **Lite**, **Balanced** and **Max** review effort, subject to repository and organization limits. Higher effort consumes more AI credits and may use more Actions minutes. Automatic reviews on new pushes may be enabled by personal settings or branch rulesets; those settings are independent of this file.
 
-This PR changes only repository instructions. It does not change hosted effort, billing, automatic-review triggers, approvals or branch protection. Instructions guide model behavior; they cannot guarantee incremental review, enforce a hard round cap, or install Anthropic's reviewer engine. Evaluate the result using confirmed defects, repeated or rejected findings, review rounds and regressions—not comment count alone.
+This document describes repository review guidance. It does not change hosted effort, billing, automatic-review triggers, approvals or branch protection. Instructions guide model behavior; they cannot guarantee incremental review, enforce a hard round cap, or install Anthropic's reviewer engine. Evaluate the result using confirmed defects, repeated or rejected findings, review rounds and regressions—not comment count alone.
 
 ## References
 
