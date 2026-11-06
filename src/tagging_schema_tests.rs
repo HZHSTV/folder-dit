@@ -1,4 +1,79 @@
 use super::*;
+// New writes reject duplicate siblings; legacy databases remain readable until
+// an explicit merge remaps their existing media endpoints.
+#[test]
+fn duplicate_siblings_reject_new_writes_but_legacy_merges_preserve_endpoints() {
+    let fixture = Fixture::new();
+    let rule = |id, parent, name: &str| TagRule {
+        id,
+        parent,
+        name: name.into(),
+        tree: TagTree::Category,
+        shortcut: None,
+        order: 0,
+        ignore_short_media: None,
+    };
+    let mut store = TagStore::default();
+    let root = store.upsert(rule(0, None, "Nature")).unwrap();
+    assert!(store.upsert(rule(0, None, " nature ")).is_err());
+    let child = store.upsert(rule(0, Some(root), "Nature")).unwrap();
+    let mut shot = rule(0, None, "Nature");
+    shot.tree = TagTree::Shot;
+    assert!(store.upsert(shot).is_ok());
+    let other = store.upsert(rule(0, None, "Other")).unwrap();
+    assert!(store.upsert(rule(other, None, "NATURE")).is_err());
+    store.rules.extend([
+        rule(50, None, " nature "),
+        rule(51, Some(50), "Nature"),
+        rule(52, Some(51), "Birds"),
+    ]);
+    store.marks.insert(
+        "one.mov".into(),
+        TagMark {
+            category: vec![50, 51, 52],
+            shot: vec![],
+        },
+    );
+    store.marks.insert(
+        "two.mov".into(),
+        TagMark {
+            category: vec![root, child],
+            shot: vec![],
+        },
+    );
+    store
+        .display_labels
+        .insert("one.mov".into(), "My bird".into());
+    store.save_sqlite_refresh(&fixture.database()).unwrap();
+    let media_id = store.media_records[Path::new("one.mov")].id;
+    let mut loaded = TagStore::load_sqlite(&fixture.database()).unwrap();
+    let before = loaded.rules_revision();
+    assert_eq!(loaded.merge_duplicate_rules().unwrap(), 2);
+    assert_ne!(before, loaded.rules_revision());
+    assert_eq!(
+        loaded.marks[Path::new("one.mov")].category,
+        vec![root, child, 52]
+    );
+    assert_eq!(
+        loaded
+            .rules
+            .iter()
+            .find(|rule| rule.id == 52)
+            .unwrap()
+            .parent,
+        Some(child)
+    );
+    assert_eq!(loaded.merge_duplicate_rules().unwrap(), 0);
+    loaded.save_sqlite_refresh(&fixture.database()).unwrap();
+    let loaded = TagStore::load_sqlite(&fixture.database()).unwrap();
+    assert_eq!(loaded.media_records[Path::new("one.mov")].id, media_id);
+    assert_eq!(loaded.display_label(Path::new("one.mov")), Some("My bird"));
+    assert_eq!(
+        loaded.marks[Path::new("two.mov")].category,
+        vec![root, child]
+    );
+}
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 static NEXT: AtomicU64 = AtomicU64::new(0);

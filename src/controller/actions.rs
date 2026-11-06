@@ -224,6 +224,7 @@ impl Controller {
         self.commit_tags(next);
     }
 
+    #[cfg(any(feature = "native-gui", test))]
     pub(crate) fn save_draft_rule(&mut self) {
         let mut next = self.model.tags.clone();
         let mut draft = self.model.draft_rule.clone();

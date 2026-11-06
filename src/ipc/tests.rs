@@ -71,6 +71,34 @@ fn execute(session: &mut Session, value: Value) -> Result<(), String> {
 }
 
 #[test]
+fn duplicate_merge_requires_the_reviewed_rule_revision() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    execute(&mut session, json!({"type":"save_rule","rule":{
+        "id":0,"tree":"shot","parent":null,"name":"Wide","shortcut":null,"order":0,"ignoreShortMedia":null
+    }})).unwrap();
+    let mut duplicate = session.controller.model.tags.rules[0].clone();
+    duplicate.id = 88;
+    session.controller.model.tags.rules.push(duplicate);
+    let before = session.controller.model.tags.rules.clone();
+    assert!(
+        execute(
+            &mut session,
+            json!({"type":"merge_duplicate_rules","expectedRevision":"old"})
+        )
+        .is_err()
+    );
+    assert_eq!(session.controller.model.tags.rules, before);
+    let revision = session.snapshot()["rulesRevision"].clone();
+    execute(
+        &mut session,
+        json!({"type":"merge_duplicate_rules","expectedRevision":revision}),
+    )
+    .unwrap();
+    assert_eq!(session.controller.model.tags.rules.len(), 1);
+}
+
+#[test]
 fn ipc_protocol_rejects_unknown_fields_and_invalid_ids() {
     for value in [
         json!({"id": 1, "command": {"type": "shell", "command": "anything"}}),

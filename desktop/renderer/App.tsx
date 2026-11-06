@@ -35,6 +35,7 @@ import { RulesDialog } from "./components/RulesDialog";
 import { IdleDelayInput } from "./components/IdleDelayInput";
 import { useAppearance } from "./useAppearance";
 import { useFullscreen } from "./useFullscreen";
+import { duplicateGroups } from "./tagDuplicates";
 import { createPreferenceSaver, type PreferenceCommand } from "./preferenceSaves";
 
 type LanguagePreference = "auto" | "zh-CN" | "en";
@@ -178,6 +179,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             <Dropdown open={menuOpen === "settings"} onOpenChange={(open) => setMenuOpen(open ? "settings" : null)} trigger={["click"]} menu={{
               items: [
                 { key: "preferences", label: t("偏好设置…"), disabled: !state || nativeBusy || closed },
+                { key: "rules", label: t("标签规则…"), disabled: !isHost || !tagReady },
                 { key: "video", label: t("视频处理…"), disabled: !configReady || state?.exporting },
                 { key: "proxy", label: t("代理位置…"), disabled: !isHost || !projectReady },
                 { key: "tools", label: t("FFmpeg 工具…"), disabled: !isHost || !state || nativeBusy || closed || state.exporting || state.organizing },
@@ -185,6 +187,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
               onClick: ({ key }) => {
                 setMenuOpen(null);
                 if (key === "preferences") setSettingsOpen(true);
+                if (key === "rules") setRulesOpen(true);
                 if (key === "video") { if (state) setVideoDraft(state.preferences.video); setVideoOpen(true); }
                 if (key === "proxy") void send({ type: "open_proxy_dialog" });
                 if (key === "tools") setToolsOpen(true);
@@ -220,6 +223,9 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             </Tooltip>
           </nav>
         </header>
+        {isHost && !rulesOpen && duplicateGroups(state?.rules ?? []).length > 0 && <Alert className="app-alert" type="warning"
+          title={t("项目中存在重复标签")}
+          action={<Button disabled={!tagReady} onClick={() => setRulesOpen(true)}>{t("查看并合并")}</Button>} />}
         {error && (
           <Alert
             className="app-alert"
@@ -383,7 +389,6 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
         {state && rulesOpen && (
           <RulesDialog
             state={state}
-            send={send}
             close={() => setRulesOpen(false)}
           />
         )}

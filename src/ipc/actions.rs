@@ -121,6 +121,10 @@ impl Session {
             Command::Appearance { mode } => self.controller.set_appearance(mode)?,
             Command::Language { language } => self.controller.set_language(language)?,
             Command::FullscreenDefault { enabled } => self.controller.set_fullscreen(enabled)?,
+            Command::MergeDuplicateRules { expected_revision } => {
+                self.require_tags()?;
+                self.controller.merge_duplicate_rules(&expected_revision)?;
+            }
             Command::OpenProject { path } => {
                 let path = directory(&path)?;
                 self.controller.open_project(path, repaint);
@@ -350,9 +354,19 @@ impl Session {
                     return Err("I / O 已用于视频范围标记".into());
                 }
                 let mut checked = self.controller.model.tags.clone();
-                checked.upsert(rule.clone())?;
-                self.controller.model.draft_rule = rule;
-                self.controller.save_draft_rule();
+                let id = checked.upsert(rule)?;
+                if !self.controller.commit_tags(checked) {
+                    return Err(self.controller.model.message.clone());
+                }
+                self.controller.model.draft_rule = self
+                    .controller
+                    .model
+                    .tags
+                    .rules
+                    .iter()
+                    .find(|rule| rule.id == id)
+                    .unwrap()
+                    .clone();
             }
             Command::DeleteRule { id } => {
                 self.require_tags()?;

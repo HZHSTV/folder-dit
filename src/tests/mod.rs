@@ -36,3 +36,4 @@ mod controller_actions_tests;
 mod presentation_tests;
 
 mod source_tape_tests;
+mod tag_merge_ui_tests;

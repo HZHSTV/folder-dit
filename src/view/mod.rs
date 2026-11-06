@@ -44,6 +44,12 @@ pub(crate) struct ViewState {
     pub(crate) preview_texture: Option<egui::TextureHandle>,
     pub(crate) playback_texture: Option<egui::TextureHandle>,
     pub(crate) thumbnails: std::collections::HashMap<PathBuf, egui::TextureHandle>,
+    pub(crate) tag_merge_confirmation: Option<TagMergeConfirmation>,
+}
+pub(crate) struct TagMergeConfirmation {
+    generation: u64,
+    revision: String,
+    duplicate_count: usize,
 }
 fn repaint(context: &egui::Context) -> Repaint {
     let context = context.clone();

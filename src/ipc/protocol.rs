@@ -38,6 +38,9 @@ pub(super) enum Command {
     FullscreenDefault {
         enabled: bool,
     },
+    MergeDuplicateRules {
+        expected_revision: String,
+    },
     CheckMediaTools,
     MediaToolsLocation {
         path: String,

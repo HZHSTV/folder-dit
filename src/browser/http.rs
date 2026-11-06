@@ -580,6 +580,7 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "appearance"
             | "language"
             | "fullscreen_default"
+            | "merge_duplicate_rules"
             | "select"
             | "navigate"
             | "filters"
@@ -785,6 +786,7 @@ mod tests {
         assert!(renderer_command_allowed("idle_delay"));
         for command in [
             "fullscreen_default",
+            "merge_duplicate_rules",
             "trash",
             "shortcut",
             "save_rule",
