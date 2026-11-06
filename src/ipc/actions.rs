@@ -45,15 +45,38 @@ impl Session {
             .selected_video_duration()
             .ok_or_else(|| "请先选择已读取时长的视频".into())
     }
+    pub(super) fn execute_guarded(
+        &mut self,
+        command: Command,
+        expected_generation: Option<u64>,
+        expected_selection: Option<protocol::SelectionGuard>,
+        repaint: &Repaint,
+    ) -> Result<(), String> {
+        // Validate in the controller's serial dispatch, not against the host's
+        // last published snapshot: another browser may have selected a source
+        // while this request was queued or while its HTTP body was arriving.
+        if let Some(expected) = expected_selection
+            && (expected.index != self.controller.model.selected
+                || expected.index.is_some_and(|index| {
+                    index as u128 > MAX_SAFE_ID as u128
+                        || index >= self.controller.model.items.len()
+                }))
+        {
+            return Err("所选素材已改变，请等待界面刷新后重试".into());
+        }
+        self.execute_scoped(command, expected_generation, repaint)
+    }
     pub(super) fn execute_scoped(
         &mut self,
         command: Command,
         expected_generation: Option<u64>,
         repaint: &Repaint,
     ) -> Result<(), String> {
-        if !matches!(command, Command::Appearance { .. })
-            && expected_generation
-                .is_some_and(|expected| expected > MAX_SAFE_ID || expected != self.generation)
+        if !matches!(
+            command,
+            Command::Appearance { .. } | Command::Language { .. }
+        ) && expected_generation
+            .is_some_and(|expected| expected > MAX_SAFE_ID || expected != self.generation)
         {
             return Err("项目或素材列表已更新，请等待界面刷新后重试".into());
         }
@@ -67,6 +90,7 @@ impl Session {
                     | Command::Shutdown
                     | Command::CancelOrganization
                     | Command::Appearance { .. }
+                    | Command::Language { .. }
                     | Command::Dialog { .. }
                     | Command::CloseOrganization
                     | Command::Thumbnails { .. }
@@ -92,6 +116,7 @@ impl Session {
                     .check_media_tools(Some(PathBuf::from(path)), true, repaint)?
             }
             Command::Appearance { mode } => self.controller.set_appearance(mode)?,
+            Command::Language { language } => self.controller.set_language(language)?,
             Command::OpenProject { path } => {
                 let path = directory(&path)?;
                 self.controller.open_project(path, repaint);
@@ -137,24 +162,40 @@ impl Session {
             Command::Filters {
                 query,
                 tag_query,
+                expression,
                 date_from,
                 date_to,
+                advanced,
+                expected_revision,
             } => {
-                if query.len() > 2048
-                    || tag_query.len() > 2048
-                    || date_from.len() > 8
-                    || date_to.len() > 8
-                {
-                    return Err("搜索条件过长".into());
-                }
-                self.controller.model.query = query;
-                self.controller.model.tag_query = tag_query;
-                self.controller.model.date_from_query = date_from;
-                self.controller.model.date_to_query = date_to;
+                self.controller.set_filters(
+                    crate::model::FilterCriteria {
+                        query,
+                        tag_query,
+                        date_from,
+                        date_to,
+                        advanced,
+                    },
+                    expression.map(|expression| *expression),
+                    Some(&expected_revision),
+                )?;
             }
             Command::Autoplay { enabled } => {
                 self.require_settings()?;
                 self.controller.set_autoplay(enabled);
+            }
+            Command::PlaybackMode { mode } => {
+                self.require_settings()?;
+                self.controller.set_playback_mode(mode)?;
+            }
+            Command::SourceTapeSeek { seconds, revision } => {
+                self.require_project()?;
+                self.controller
+                    .seek_source_tape(seconds, &revision, repaint)?;
+            }
+            Command::PlaybackSpeed { speed } => {
+                self.require_settings()?;
+                self.controller.set_playback_speed(speed)?;
             }
             Command::FileView { value } => {
                 self.require_settings()?;
@@ -167,6 +208,10 @@ impl Session {
             Command::IdleRender { enabled } => {
                 self.require_settings()?;
                 self.controller.set_idle_proxy_enabled(enabled);
+            }
+            Command::IdleDelay { seconds } => {
+                self.require_settings()?;
+                self.controller.set_idle_proxy_delay(seconds)?;
             }
             Command::HardwareDecode { enabled } => {
                 self.require_settings()?;
@@ -187,9 +232,23 @@ impl Session {
                 self.controller.model.preview_available_width = width;
             }
             Command::TogglePlayback => {
-                self.selected_path()?;
-                if !self.controller.selected_media_is_video() {
-                    return Err("请选择视频".into());
+                if self.controller.model.preferences.playback_mode
+                    == folder::preferences::PlaybackMode::SourceTape
+                {
+                    self.require_project()?;
+                    if self.controller.model.scanning {
+                        return Err("正在扫描，请稍候".into());
+                    }
+                    if !self.controller.model.is_playing
+                        && self.controller.model.source_tape().segments.is_empty()
+                    {
+                        return Err("源磁带中没有可播放的视频".into());
+                    }
+                } else {
+                    self.selected_path()?;
+                    if !self.controller.selected_media_is_video() {
+                        return Err("请选择视频".into());
+                    }
                 }
                 self.controller.toggle_selected_playback(repaint);
             }

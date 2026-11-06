@@ -3,12 +3,11 @@
 use crate::proxy::{CHUNK_FRAMES, IdleChunkResult, ProxyCache, ProxySize};
 use std::path::PathBuf;
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-const IDLE_THRESHOLD: Duration = Duration::from_secs(60);
 const ACTIVITY_POLL: Duration = Duration::from_millis(100);
 const FULL_CACHE_RETRY: Duration = Duration::from_secs(5);
 
@@ -51,6 +50,7 @@ impl ActiveJob {
 struct Shared {
     stopped: AtomicBool,
     foreground_busy: AtomicBool,
+    idle_seconds: AtomicU64,
     status: Mutex<IdleProxyStatus>,
     active: Mutex<Option<ActiveJob>>,
     wake: Condvar,
@@ -62,7 +62,9 @@ impl Shared {
         !self.stopped.load(Ordering::Acquire)
             && !self.foreground_busy.load(Ordering::Acquire)
             && (matches!(mode, PreparationMode::Selected)
-                || clock().is_some_and(|idle| idle >= IDLE_THRESHOLD))
+                || clock().is_some_and(|idle| {
+                    idle >= Duration::from_secs(self.idle_seconds.load(Ordering::Acquire))
+                }))
     }
 
     fn set_status(&self, status: IdleProxyStatus) {
@@ -95,8 +97,22 @@ pub struct IdleProxyWorker {
 }
 
 impl IdleProxyWorker {
+    /// Prepare project videos after the default system-input idle delay.
     pub fn start(paths: Vec<PathBuf>, cache: Arc<ProxyCache>, size: ProxySize) -> Self {
-        Self::start_with_clock(paths, cache, size, Arc::new(crate::system_idle::idle_for))
+        Self::start_with_idle_seconds(paths, cache, size, crate::preferences::DEFAULT_IDLE_SECONDS)
+    }
+
+    /// Prepare project videos after a configured system-input idle delay.
+    pub fn start_with_idle_seconds(
+        paths: Vec<PathBuf>,
+        cache: Arc<ProxyCache>,
+        size: ProxySize,
+        idle_seconds: u64,
+    ) -> Self {
+        let worker =
+            Self::start_with_clock(paths, cache, size, Arc::new(crate::system_idle::idle_for));
+        worker.set_idle_seconds(idle_seconds);
+        worker
     }
 
     /// Buffer the selected clip once from `start_chunk` to EOF, including while
@@ -141,6 +157,7 @@ impl IdleProxyWorker {
             // The UI explicitly releases the worker after installing its own
             // foreground state, so an already-idle system cannot race startup.
             foreground_busy: AtomicBool::new(true),
+            idle_seconds: AtomicU64::new(crate::preferences::DEFAULT_IDLE_SECONDS),
             status: Mutex::new(IdleProxyStatus::Waiting),
             active: Mutex::new(None),
             wake: Condvar::new(),
@@ -161,6 +178,15 @@ impl IdleProxyWorker {
             self.shared.cancel_active();
         }
         if previous != busy {
+            self.shared.wake.notify_all();
+        }
+    }
+
+    /// Wake eligibility checks after a saved delay change without losing the
+    /// current file/chunk cursor. An active job cancels if the new threshold
+    /// exceeds the observed idle time; selected-video buffering ignores it.
+    pub fn set_idle_seconds(&self, seconds: u64) {
+        if self.shared.idle_seconds.swap(seconds, Ordering::AcqRel) != seconds {
             self.shared.wake.notify_all();
         }
     }
@@ -387,12 +413,142 @@ mod tests {
     }
 
     #[test]
+    fn constructors_preserve_default_api_and_configurable_delay() {
+        let fixture = Fixture::new();
+        let cache = Arc::new(ProxyCache::new(fixture.0.join("cache")));
+        let size = ProxySize {
+            width: 160,
+            height: 90,
+        };
+        for (worker, seconds) in [
+            (
+                IdleProxyWorker::start(Vec::new(), Arc::clone(&cache), size),
+                15,
+            ),
+            (
+                IdleProxyWorker::start_with_idle_seconds(Vec::new(), Arc::clone(&cache), size, 45),
+                45,
+            ),
+        ] {
+            let at_threshold: IdleClock = Arc::new(move || Some(Duration::from_secs(seconds)));
+            let before_threshold: IdleClock =
+                Arc::new(move || Some(Duration::from_millis(seconds * 1000 - 1)));
+            // Both public constructors must retain the startup foreground guard.
+            assert!(
+                !worker
+                    .shared
+                    .allowed(&at_threshold, PreparationMode::SystemIdle)
+            );
+            worker.set_foreground_busy(false);
+            assert!(
+                !worker
+                    .shared
+                    .allowed(&before_threshold, PreparationMode::SystemIdle)
+            );
+            assert!(
+                worker
+                    .shared
+                    .allowed(&at_threshold, PreparationMode::SystemIdle)
+            );
+            stop_and_join(worker);
+        }
+        assert!(!fixture.0.join("cache").exists());
+    }
+
+    #[test]
+    fn idle_delay_checks_exact_boundaries_and_never_delays_selected_buffering() {
+        let fixture = Fixture::new();
+        let worker = IdleProxyWorker::start_with_clock(
+            Vec::new(),
+            Arc::new(ProxyCache::new(fixture.0.join("cache"))),
+            ProxySize {
+                width: 160,
+                height: 90,
+            },
+            Arc::new(|| None),
+        );
+        worker.set_foreground_busy(false);
+        for (idle, expected) in [
+            (None, false),
+            (Some(Duration::from_millis(14_999)), false),
+            (Some(Duration::from_secs(15)), true),
+        ] {
+            let clock: IdleClock = Arc::new(move || idle);
+            assert_eq!(
+                worker.shared.allowed(&clock, PreparationMode::SystemIdle),
+                expected
+            );
+        }
+        let clock: IdleClock = Arc::new(|| Some(Duration::from_secs(15)));
+        worker.set_idle_seconds(16);
+        assert!(!worker.shared.allowed(&clock, PreparationMode::SystemIdle));
+        worker.set_idle_seconds(5);
+        assert!(worker.shared.allowed(&clock, PreparationMode::SystemIdle));
+        worker.set_idle_seconds(3600);
+        let unsupported: IdleClock = Arc::new(|| None);
+        assert!(
+            worker
+                .shared
+                .allowed(&unsupported, PreparationMode::Selected)
+        );
+        worker.set_foreground_busy(true);
+        assert!(
+            !worker
+                .shared
+                .allowed(&unsupported, PreparationMode::Selected)
+        );
+        assert!(!fixture.0.join("cache").exists());
+        stop_and_join(worker);
+    }
+
+    #[test]
+    fn raising_idle_delay_cancels_encoding_and_lowering_resumes_the_same_source() {
+        let fixture = Fixture::new();
+        let Some(source) = fixture.source() else {
+            return;
+        };
+        let cache = Arc::new(ProxyCache::new(fixture.0.join("cache")));
+        let size = ProxySize {
+            width: 3840,
+            height: 2160,
+        };
+        let worker = IdleProxyWorker::start_with_clock(
+            vec![source.clone()],
+            Arc::clone(&cache),
+            size,
+            Arc::new(|| Some(Duration::from_secs(15))),
+        );
+        worker.set_foreground_busy(false);
+        let mut active = None;
+        wait_until(|| {
+            active = worker.shared.active.lock().unwrap().clone();
+            active
+                .as_ref()
+                .is_some_and(|job| job.process.lock().unwrap().is_some())
+        });
+        let active = active.unwrap();
+        worker.set_idle_seconds(16);
+        let changed_at = Instant::now();
+        wait_until(|| active.cancelled.load(Ordering::Acquire));
+        assert!(changed_at.elapsed() < Duration::from_secs(2));
+        wait_until(|| worker.status() == IdleProxyStatus::Waiting);
+        assert!(active.process.lock().unwrap().is_none());
+        worker.set_idle_seconds(15);
+        wait_until(|| worker.status() == IdleProxyStatus::Complete);
+        assert_eq!(
+            cache.completed_ranges(&source, size).unwrap(),
+            vec![(0.0, 2.5)]
+        );
+        stop_and_join(worker);
+    }
+
+    #[test]
     fn unsupported_idle_reading_and_startup_busy_never_touch_the_cache() {
         let fixture = Fixture::new();
         let cache = Arc::new(ProxyCache::new(fixture.0.join("cache")));
         for idle in [
             None,
-            Some(Duration::from_secs(59)),
+            Some(Duration::from_secs(14)),
             Some(Duration::from_secs(61)),
         ] {
             let worker = IdleProxyWorker::start_with_clock(

@@ -23,7 +23,7 @@ impl FolderApp {
         );
         let thumbnail_path = item.absolute_path.clone();
         let thumbnail_type = item.media_type;
-        let duration_pending = self.controller.pending_probes.contains(&thumbnail_path);
+        let duration_pending = self.controller.pending_probes.contains_key(&thumbnail_path);
         let duration_label = (thumbnail_type == folder::MediaType::Video).then(|| {
             format_thumbnail_duration(
                 item.metadata

@@ -90,11 +90,20 @@ impl Controller {
                 while playback.receiver.try_recv().is_ok() {}
             }
             self.model.is_playing = false;
-        } else if let Some(playback) = &self.playback {
+        } else if let Some(playback) = &self.playback
+            && !playback.control.completed.load(Ordering::Acquire)
+            && !playback.control.stop.load(Ordering::Relaxed)
+        {
             while playback.receiver.try_recv().is_ok() {}
             playback.control.resume();
             self.model.is_playing = true;
         } else {
+            // EOF/error cleanup can retain the receiver after the worker stops.
+            // Restart from the paused visible position instead of reviving its
+            // terminal state and interpreting an old EOF as fresh tape progress.
+            if let Some(playback) = self.playback.take() {
+                playback.control.stop();
+            }
             self.start_playback(
                 item.absolute_path.clone(),
                 item.metadata.as_ref().is_none_or(|data| data.has_audio),
@@ -105,6 +114,10 @@ impl Controller {
     }
     pub(crate) fn step_video_frame(&mut self, forward: bool, context: &Repaint) {
         if self.model.is_playing {
+            return;
+        }
+        if self.source_tape_active() {
+            self.step_source_tape(forward, context);
             return;
         }
         let Some(duration) = self.selected_video_duration() else {
@@ -125,24 +138,9 @@ impl Controller {
         self.model.playback_image = None;
         context.request_repaint();
     }
-    pub(crate) fn update_preview(&mut self, context: &Repaint) {
-        if self.organization_running() {
-            return;
-        }
-        let Some(item) = self
-            .model
-            .selected
-            .and_then(|index| self.model.items.get(index))
-            .cloned()
-        else {
-            self.stop_playback();
-            self.model.preview_path = None;
-            self.model.preview_image = None;
-            self.model.preview_proxy_size = None;
-            return;
-        };
-        let path = item.absolute_path.clone();
-        if self.model.preview_path.as_ref() != Some(&path) {
+    pub(crate) fn prepare_preview_source(&mut self, item: &folder::MediaItem) {
+        let path = &item.absolute_path;
+        if self.model.preview_path.as_ref() != Some(path) {
             self.stop_playback();
             self.model.preview_path = Some(path.clone());
             self.model.manual_date_input = self
@@ -167,6 +165,25 @@ impl Controller {
             self.model.autoplay_pending =
                 item.media_type == folder::MediaType::Video && self.model.preferences.autoplay;
         }
+    }
+    pub(crate) fn update_preview(&mut self, context: &Repaint) {
+        if self.organization_running() {
+            return;
+        }
+        let Some(item) = self
+            .model
+            .selected
+            .and_then(|index| self.model.items.get(index))
+            .cloned()
+        else {
+            self.stop_playback();
+            self.model.preview_path = None;
+            self.model.preview_image = None;
+            self.model.preview_proxy_size = None;
+            return;
+        };
+        let path = item.absolute_path.clone();
+        self.prepare_preview_source(&item);
         if item.media_type == folder::MediaType::Video
             && (self.proxy_cache.is_none()
                 || self.model.show_proxy_location
@@ -199,21 +216,14 @@ impl Controller {
             );
         }
         if item.media_type == folder::MediaType::Video
+            && !self.model.scanning
             && item.metadata.is_none()
             && item.probe_error.is_none()
             && self
                 .selected_at
                 .is_some_and(|at| at.elapsed() >= Duration::from_millis(200))
-            && self.pending_probes.insert(path.clone())
         {
-            let sender = self.worker_sender.clone();
-            let context = context.clone();
-            let probe_path = path.clone();
-            thread::spawn(move || {
-                let result = folder::probe_media(&probe_path);
-                let _ = sender.send(WorkerResult::Probe(probe_path, result));
-                context.request_repaint();
-            });
+            self.start_media_probes(vec![path.clone()], Vec::new(), context);
         }
         if item.media_type == folder::MediaType::Video
             && item.metadata.is_none()
@@ -312,6 +322,7 @@ impl Controller {
         let thread_control = Arc::clone(&control);
         let (sender, receiver) = mpsc::sync_channel(2);
         let offset_seconds = self.model.preview_seconds;
+        let playback_speed = self.model.preferences.playback_speed;
         let worker_path = path.clone();
         let worker_context = context.clone();
         thread::spawn(move || {
@@ -320,6 +331,7 @@ impl Controller {
                     path: worker_path,
                     offset_seconds,
                     has_audio,
+                    playback_speed,
                     proxy_size,
                     cache,
                 },
@@ -346,17 +358,20 @@ impl Controller {
         }
         self.model.is_playing = false;
     }
-    pub(crate) fn poll_playback(&mut self, _context: &Repaint) {
+    pub(crate) fn poll_playback(&mut self, context: &Repaint) {
         let Some(playback) = &self.playback else {
             return;
         };
+        let was_playing = self.model.is_playing;
         let mut latest = None;
+        let mut failed = false;
         let mut disconnected = false;
         loop {
             match playback.receiver.try_recv() {
                 Ok(PlaybackEvent::Frame(frame)) if self.model.is_playing => latest = Some(frame),
                 Ok(PlaybackEvent::Frame(_)) => {}
                 Ok(PlaybackEvent::Error(error)) => {
+                    failed = true;
                     self.model.preview_error = Some(error);
                     self.model.preview_image = None;
                     self.model.playback_image = None;
@@ -379,10 +394,14 @@ impl Controller {
             self.model.preview_seconds = frame.seconds;
         }
         if disconnected {
+            let completed = playback.control.completed.load(Ordering::Acquire);
             self.playback = None;
             self.model.is_playing = false;
             self.model.loaded_preview_seconds =
                 Some((self.model.preview_seconds * 1000.0) as u64 as f64 / 1000.0);
+            if completed && was_playing && !failed {
+                self.advance_source_tape(context);
+            }
         }
     }
 }

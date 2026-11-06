@@ -44,6 +44,7 @@ impl Fixture {
             probe_error: None,
             metadata: Some(folder::MediaMetadata {
                 duration_seconds: Some(10.0),
+                frame_rate: None,
                 width: Some(4),
                 height: Some(4),
                 video_codec: Some("h264".into()),
@@ -74,6 +75,8 @@ fn ipc_protocol_rejects_unknown_fields_and_invalid_ids() {
     for value in [
         json!({"id": 1, "command": {"type": "shell", "command": "anything"}}),
         json!({"id": 1, "command": {"type": "select", "index": -1}}),
+        json!({"id": 1, "command": {"type": "idle_delay", "seconds": 15.5}}),
+        json!({"id": 1, "command": {"type": "idle_delay", "seconds": -1}}),
         json!({"id": 1, "command": {"type": "select", "index": 0, "path": "/tmp/file"}}),
         json!({"id": 1.5, "command": {"type": "snapshot"}}),
         json!({"id": 0, "command": {"type": "snapshot"}}),
@@ -118,6 +121,10 @@ fn ipc_organization_requires_a_reviewed_plan_and_exposes_it_in_state() {
 fn ipc_organization_acknowledges_start_and_keeps_cancel_available() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
+    session.controller.model.preferences.playback_mode =
+        folder::preferences::PlaybackMode::SourceTape;
+    let tape_revision = session.controller.model.source_tape().revision;
+    let selected = session.controller.model.selected;
     let database = session.controller.model.tag_path.clone().unwrap();
     std::fs::create_dir_all(database.parent().unwrap()).unwrap();
     session
@@ -134,6 +141,9 @@ fn ipc_organization_acknowledges_start_and_keeps_cancel_available() {
     assert!(session.snapshot()["organizePlan"].is_null());
     assert_eq!(session.snapshot()["preview"]["canExport"], false);
     for command in [
+        json!({"type": "toggle_playback"}),
+        json!({"type": "step", "forward": true}),
+        json!({"type": "source_tape_seek", "seconds": 0.0, "revision": tape_revision}),
         json!({"type": "refresh"}),
         json!({"type": "select", "index": 0}),
         json!({"type": "generate_all_labels"}),
@@ -141,6 +151,9 @@ fn ipc_organization_acknowledges_start_and_keeps_cancel_available() {
     ] {
         assert!(execute(&mut session, command).unwrap_err().contains("整理"));
     }
+    assert_eq!(session.controller.model.selected, selected);
+    assert!(!session.controller.model.is_playing);
+    assert!(!session.controller.model.autoplay_pending);
     execute(&mut session, json!({"type": "snapshot"})).unwrap();
     execute(&mut session, json!({"type": "dialog", "open": false})).unwrap();
     execute(&mut session, json!({"type": "cancel_organization"})).unwrap();
@@ -277,6 +290,7 @@ fn ipc_settings_reject_invalid_authoritative_config_without_overwrite() {
         json!({"type": "autoplay", "enabled": true}),
         json!({"type": "video_acceleration", "decode": "hardware", "encode": "software"}),
         json!({"type": "idle_render", "enabled": false}),
+        json!({"type": "idle_delay", "seconds": 45}),
         json!({"type": "hardware_decode", "enabled": false}),
         json!({"type": "file_view", "value": "list"}),
         json!({"type": "copy_verification", "enabled": false}),
@@ -291,6 +305,19 @@ fn ipc_settings_persist_only_in_temporary_project() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
     assert_eq!(session.snapshot()["preferences"]["copyVerifyHash"], true);
+    assert_eq!(session.snapshot()["preferences"]["idleSeconds"], 15);
+    for seconds in [0, 4, 3601] {
+        assert!(
+            execute(
+                &mut session,
+                json!({"type": "idle_delay", "seconds": seconds})
+            )
+            .is_err()
+        );
+        assert_eq!(session.snapshot()["preferences"]["idleSeconds"], 15);
+    }
+    execute(&mut session, json!({"type": "idle_delay", "seconds": 45})).unwrap();
+    assert_eq!(session.snapshot()["preferences"]["idleSeconds"], 45);
     execute(
         &mut session,
         json!({"type": "copy_verification", "enabled": false}),
@@ -326,6 +353,7 @@ fn ipc_settings_persist_only_in_temporary_project() {
     session.controller.load_project_config();
     assert!(!session.controller.model.preferences.copy_verify_hash);
     assert!(!settings.proxy.idle_render);
+    assert_eq!(settings.proxy.idle_seconds, 45);
     assert!(settings.proxy.hardware_decode);
     assert_eq!(settings.file_view, FileView::List);
     assert_eq!(
@@ -506,16 +534,16 @@ fn ipc_snapshot_preserves_tree_order_and_invalid_duration_state() {
         .as_mut()
         .unwrap()
         .duration_seconds = Some(f64::NAN);
-    session
-        .controller
-        .pending_probes
-        .insert(fixture.0.join("source.mp4"));
+    session.controller.pending_probes.insert(
+        fixture.0.join("source.mp4"),
+        session.controller.model.scan_generation,
+    );
     let state = session.snapshot();
     assert!(state["items"][0]["duration"].is_null());
     assert_eq!(state["items"][0]["durationState"], "loading");
     assert_eq!(state["visibleIndices"], json!([0]));
     assert_eq!(state["preferences"]["fileView"], "tree");
-    execute(&mut session, json!({"type": "filters", "query": "no match", "tagQuery": "", "dateFrom": "", "dateTo": ""})).unwrap();
+    execute(&mut session, json!({"type": "filters", "query": "no match", "tagQuery": "", "dateFrom": "", "dateTo": "", "expectedRevision":state["filterRevision"]})).unwrap();
     assert_eq!(session.snapshot()["visibleIndices"], json!([]));
 }
 #[test]
@@ -586,7 +614,7 @@ fn ipc_first_snapshot_contains_persisted_appearance() {
     let first: Value = serde_json::from_slice(&output.recv().unwrap()).unwrap();
     assert_eq!(
         first["state"]["appearance"],
-        json!({"mode":"dark","error":null})
+        json!({"mode":"dark","language":"auto","error":null})
     );
     assert!(first["state"]["projectRoot"].is_null());
 }
@@ -617,7 +645,7 @@ fn ipc_appearance_is_global_and_survives_project_settings_and_restart() {
         session.controller.load_project_config();
         assert_eq!(
             session.snapshot()["appearance"],
-            json!({"mode":"dark","error":null})
+            json!({"mode":"dark","language":"auto","error":null})
         );
         assert!(!root.join("appearance.json").exists());
     }
@@ -625,7 +653,7 @@ fn ipc_appearance_is_global_and_survives_project_settings_and_restart() {
     reopened.controller.load_appearance(Ok(path));
     assert_eq!(
         reopened.snapshot()["appearance"],
-        json!({"mode":"dark","error":null})
+        json!({"mode":"dark","language":"auto","error":null})
     );
     assert!(reopened.controller.model.project_root.is_none());
 }
@@ -678,6 +706,72 @@ fn ipc_appearance_protocol_rejects_unknown_modes() {
     for mode in ["system", "Dark", "", "unknown"] {
         let request = json!({"id":1,"command":{"type":"appearance","mode":mode}});
         assert!(parse_request(&serde_json::to_vec(&request).unwrap()).is_err());
+    }
+}
+
+#[test]
+fn ipc_language_is_global_persisted_and_preserved_by_appearance_changes() {
+    use folder::appearance::{self, AppearanceMode, Language};
+    let fixture = Fixture::new();
+    let path = fixture.0.join("global/appearance.json");
+    let mut session = Session::default();
+    session.controller.load_appearance(Ok(path.clone()));
+    assert_eq!(session.snapshot()["appearance"]["language"], "auto");
+    session
+        .execute_scoped(
+            Command::Language {
+                language: Language::English,
+            },
+            Some(9999),
+            &Repaint::default(),
+        )
+        .unwrap();
+    execute(&mut session, json!({"type":"appearance","mode":"dark"})).unwrap();
+    assert_eq!(
+        session.snapshot()["appearance"],
+        json!({"mode":"dark","language":"en","error":null})
+    );
+    let saved = appearance::load_config(&path).unwrap();
+    assert_eq!(saved.mode, AppearanceMode::Dark);
+    assert_eq!(saved.language, Language::English);
+    for project in ["project-one", "project-two"] {
+        let root = fixture.0.join(project);
+        std::fs::create_dir_all(&root).unwrap();
+        session.controller.model.project_root = Some(root.clone());
+        session.controller.load_project_config();
+        assert_eq!(session.snapshot()["appearance"]["language"], "en");
+        assert!(!root.join("appearance.json").exists());
+    }
+    let mut reopened = Session::default();
+    reopened.controller.load_appearance(Ok(path.clone()));
+    assert_eq!(
+        reopened.snapshot()["appearance"],
+        json!({"mode":"dark","language":"en","error":null})
+    );
+    let invalid = r#"{"version":1,"mode":"dark","language":"invalid"}"#;
+    std::fs::write(&path, invalid).unwrap();
+    assert!(execute(&mut reopened, json!({"type":"language","language":"zh-CN"})).is_err());
+    assert_eq!(reopened.controller.model.language, Language::English);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+    assert!(reopened.controller.model.appearance_error.is_some());
+}
+
+#[test]
+fn ipc_language_rejects_unsupported_or_malformed_values() {
+    for language in [
+        json!("fr"),
+        json!("en-US"),
+        json!("zh"),
+        json!(""),
+        json!(null),
+        json!(1),
+    ] {
+        let request = json!({"id":1,"command":{"type":"language","language":language}});
+        assert!(parse_request(&serde_json::to_vec(&request).unwrap()).is_err());
+    }
+    for language in ["auto", "zh-CN", "en"] {
+        let request = json!({"id":1,"command":{"type":"language","language":language}});
+        assert!(parse_request(&serde_json::to_vec(&request).unwrap()).is_ok());
     }
 }
 
@@ -823,6 +917,100 @@ fn ipc_stale_browser_generation_cannot_select_or_trash_current_media() {
 }
 
 #[test]
+fn ipc_stale_selection_cannot_change_another_sources_metadata_or_range() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let mut other = session.controller.model.items[0].clone();
+    other.relative_path = PathBuf::from("other.mp4");
+    other.absolute_path = fixture.0.join("other.mp4");
+    std::fs::write(&other.absolute_path, b"second unchanged source").unwrap();
+    session.controller.model.items.push(other);
+    session.refresh_identity();
+    let generation = session.generation;
+    let guard = Some(protocol::SelectionGuard { index: Some(0) });
+    session.controller.model.selected = Some(1);
+    for command in [
+        Command::ManualDate {
+            value: "20261031".into(),
+        },
+        Command::Mark { mark_in: true },
+        Command::Trash,
+    ] {
+        assert!(
+            session
+                .execute_guarded(command, Some(generation), guard, &Repaint::default())
+                .unwrap_err()
+                .contains("所选素材已改变")
+        );
+    }
+    assert_eq!(session.generation, generation);
+    assert_eq!(session.controller.model.selected, Some(1));
+    assert!(session.snapshot()["items"][1]["manualDate"].is_null());
+    assert!(session.snapshot()["preview"]["splitIn"].is_null());
+    assert_eq!(
+        std::fs::read(fixture.0.join("other.mp4")).unwrap(),
+        b"second unchanged source"
+    );
+    assert!(!session.controller.model.tag_path.as_ref().unwrap().exists());
+    session
+        .execute_guarded(
+            Command::Snapshot,
+            Some(generation),
+            Some(protocol::SelectionGuard { index: Some(1) }),
+            &Repaint::default(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn ipc_selection_guard_distinguishes_no_selection_from_no_guard() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let request = parse_request(
+        br#"{"id":1,"expectedSelection":{"index":null},"command":{"type":"snapshot"}}"#,
+    )
+    .unwrap();
+    assert!(
+        session
+            .execute_guarded(
+                request.command,
+                None,
+                request.expected_selection,
+                &Repaint::default()
+            )
+            .is_err()
+    );
+    session.controller.model.selected = None;
+    session
+        .execute_guarded(
+            Command::Snapshot,
+            None,
+            Some(protocol::SelectionGuard { index: None }),
+            &Repaint::default(),
+        )
+        .unwrap();
+    session
+        .execute_guarded(Command::Snapshot, None, None, &Repaint::default())
+        .unwrap();
+    for invalid in [
+        json!({"index": -1}),
+        json!({"index": 0.5}),
+        json!({"index": 0, "path": "other.mp4"}),
+        json!(0),
+    ] {
+        assert!(
+            parse_request(
+                &serde_json::to_vec(&json!({
+                    "id": 1, "command": {"type": "snapshot"}, "expectedSelection": invalid,
+                }))
+                .unwrap()
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn ipc_modifier_shortcuts_save_and_apply_without_changing_capitalization() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
@@ -861,4 +1049,397 @@ fn ipc_modifier_shortcuts_save_and_apply_without_changing_capitalization() {
         assert!(execute(&mut session, json!({"type": "shortcut", "key": invalid})).is_err());
     }
     assert_eq!(session.controller.model.tags.marks, before);
+}
+
+#[test]
+fn ipc_playback_speed_validates_persists_and_reports_project_preference() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    assert_eq!(session.snapshot()["preferences"]["playbackSpeed"], 1.0);
+    session.controller.model.preview_seconds = 3.5;
+    execute(
+        &mut session,
+        json!({"type": "playback_speed", "speed": 0.5}),
+    )
+    .unwrap();
+    assert_eq!(session.snapshot()["preferences"]["playbackSpeed"], 0.5);
+    assert_eq!(
+        ProjectConfig::load(&fixture.0)
+            .unwrap()
+            .playback_speed
+            .multiplier(),
+        0.5
+    );
+    assert_eq!(session.controller.model.preview_seconds, 3.5);
+    for invalid in [-1.0, 0.0, 3.0, 4.5] {
+        assert!(
+            execute(
+                &mut session,
+                json!({"type": "playback_speed", "speed": invalid})
+            )
+            .is_err()
+        );
+    }
+    assert_eq!(session.snapshot()["preferences"]["playbackSpeed"], 0.5);
+    let mut no_project = Session::default();
+    assert!(
+        execute(
+            &mut no_project,
+            json!({"type": "playback_speed", "speed": 2.0})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn ipc_source_tape_seek_requires_current_revision_and_exposes_aggregate_state() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let initial = session.snapshot();
+    assert_eq!(initial["preferences"]["playbackMode"], "clip");
+    assert_eq!(initial["sourceTape"]["duration"], 10.0);
+    assert_eq!(initial["sourceTape"]["segments"][0]["index"], 0);
+    let revision = initial["sourceTape"]["revision"].as_str().unwrap();
+    assert!(
+        execute(
+            &mut session,
+            json!({"type":"source_tape_seek", "seconds": 2.0, "revision":revision})
+        )
+        .is_err()
+    );
+    execute(
+        &mut session,
+        json!({"type":"playback_mode", "mode":"source_tape"}),
+    )
+    .unwrap();
+    execute(
+        &mut session,
+        json!({"type":"source_tape_seek", "seconds": 2.5, "revision":revision}),
+    )
+    .unwrap();
+    assert_eq!(session.snapshot()["sourceTape"]["seconds"], 2.5);
+    assert!(!session.controller.model.is_playing);
+    session.controller.model.items[0]
+        .metadata
+        .as_mut()
+        .unwrap()
+        .duration_seconds = Some(8.0);
+    assert!(
+        execute(
+            &mut session,
+            json!({"type":"source_tape_seek", "seconds":1.0, "revision":revision})
+        )
+        .unwrap_err()
+        .contains("源磁带已更新")
+    );
+    assert_eq!(session.controller.model.preview_seconds, 2.5);
+    assert!(
+        parse_request(br#"{"id":1,"command":{"type":"source_tape_seek","seconds":2.0}}"#).is_err()
+    );
+    assert!(
+        parse_request(br#"{"id":1,"command":{"type":"playback_mode","mode":"unknown"}}"#).is_err()
+    );
+}
+
+#[test]
+fn ipc_source_tape_rejects_seek_after_pre_epoch_modification_change() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    session.controller.model.preferences.playback_mode =
+        folder::preferences::PlaybackMode::SourceTape;
+    session.controller.model.preview_seconds = 2.5;
+    // Keep this subsecond change representable by Windows SystemTime too.
+    session.controller.model.items[0].modified =
+        Some(SystemTime::UNIX_EPOCH - std::time::Duration::from_millis(10_007));
+    let revision = session.controller.model.source_tape().revision;
+
+    session.controller.model.items[0].modified =
+        Some(SystemTime::UNIX_EPOCH - std::time::Duration::from_millis(10_008));
+    assert!(
+        execute(
+            &mut session,
+            json!({"type":"source_tape_seek", "seconds":1.0, "revision":revision})
+        )
+        .unwrap_err()
+        .contains("源磁带已更新")
+    );
+    assert_eq!(session.controller.model.selected, Some(0));
+    assert_eq!(session.controller.model.preview_seconds, 2.5);
+    assert!(!session.controller.model.is_playing);
+    assert_ne!(session.controller.model.source_tape().revision, revision);
+}
+
+#[test]
+fn ipc_source_tape_can_start_without_selection_and_pause_after_filters_remove_every_video() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    execute(
+        &mut session,
+        json!({"type":"playback_mode", "mode":"source_tape"}),
+    )
+    .unwrap();
+    session.controller.model.selected = None;
+    session.controller.model.preview_path = None;
+    execute(&mut session, json!({"type":"toggle_playback"})).unwrap();
+    assert_eq!(session.controller.model.selected, Some(0));
+    assert!(session.controller.model.autoplay_pending);
+    session.controller.model.autoplay_pending = false;
+    session.controller.model.is_playing = true;
+    session.controller.model.query = "exclude-all-videos".into();
+    assert_eq!(session.snapshot()["sourceTape"]["duration"], 0.0);
+    assert!(session.snapshot()["sourceTape"]["seconds"].is_null());
+    execute(&mut session, json!({"type":"toggle_playback"})).unwrap();
+    assert!(!session.controller.model.is_playing);
+    assert!(execute(&mut session, json!({"type":"toggle_playback"})).is_err());
+}
+
+#[test]
+fn ipc_filters_require_a_baseline_and_reject_stale_updates_atomically() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let stale_revision = session.controller.model.filter_revision();
+    execute(
+        &mut session,
+        json!({"type":"filters", "query":"source", "tagQuery":"", "dateFrom":"", "dateTo":"", "expectedRevision":stale_revision}),
+    )
+    .unwrap();
+    let baseline = session.snapshot();
+    let proposal = json!({"type":"filters", "query":"replacement", "tagQuery":"Nature", "dateFrom":"20260101", "dateTo":"20261231", "advanced":{"durationMin":1}});
+    for guard in [
+        None,
+        Some(Value::Null),
+        Some(json!(1)),
+        Some(json!("")),
+        Some(json!(stale_revision)),
+    ] {
+        let mut command = proposal.clone();
+        if let Some(guard) = guard {
+            command["expectedRevision"] = guard;
+        }
+        let request = json!({"id":1,"command":command});
+        let result = parse_request(&serde_json::to_vec(&request).unwrap())
+            .map_err(|(_, error)| error)
+            .and_then(|request| session.execute(request.command, &Repaint::default()));
+        assert!(
+            result.is_err(),
+            "accepted an unguarded or stale filter: {request}"
+        );
+        assert_eq!(session.snapshot(), baseline);
+    }
+    let mut current = proposal;
+    current["expectedRevision"] = baseline["filterRevision"].clone();
+    execute(&mut session, current).unwrap();
+    let applied = session.snapshot();
+    assert_eq!(applied["filters"]["query"], "replacement");
+    assert_eq!(applied["filters"]["tagQuery"], "Nature");
+    assert_eq!(applied["filters"]["advanced"]["durationMin"], 1.0);
+    assert_ne!(applied["filterRevision"], baseline["filterRevision"]);
+    assert_eq!(applied["selected"], baseline["selected"]);
+}
+
+#[test]
+fn ipc_advanced_filters_defaults_and_atomic_validation_preserve_sources_and_selection() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let original = session.snapshot();
+    assert_eq!(
+        original["filters"]["advanced"],
+        json!({
+            "mediaType":"all", "durationMin":null, "durationMax":null,
+            "durationMinExclusive":false, "durationMaxExclusive":false,
+            "resolution":"all", "frameRateMin":null, "frameRateMax":null,
+            "frameRateMinExclusive":false, "frameRateMaxExclusive":false,
+            "videoCodec":"", "audio":"all", "classification":"all"
+        })
+    );
+    let revision = original["filterRevision"].as_str().unwrap();
+    assert_eq!(revision.len(), 64);
+    // Advanced filters may be omitted, but every wire edit needs its baseline.
+    execute(
+        &mut session,
+        json!({"type":"filters", "query":"source", "tagQuery":"", "dateFrom":"", "dateTo":"", "expectedRevision":revision}),
+    )
+    .unwrap();
+    let baseline = session.snapshot();
+    for advanced in [
+        json!({"durationMin":-1}),
+        json!({"durationMin":11,"durationMax":10}),
+        json!({"frameRateMin":30,"frameRateMax":24}),
+        json!({"durationMinExclusive":true}),
+        json!({"durationMin":10,"durationMax":10,"durationMaxExclusive":true}),
+        json!({"frameRateMin":24,"frameRateMax":24,"frameRateMinExclusive":true}),
+        json!({"videoCodec":"x".repeat(129)}),
+    ] {
+        assert!(execute(&mut session, json!({"type":"filters", "query":"replaced", "tagQuery":"new", "dateFrom":"20260101", "dateTo":"20261231", "advanced":advanced, "expectedRevision":baseline["filterRevision"]})).is_err());
+        let after = session.snapshot();
+        assert_eq!(after["filters"], baseline["filters"]);
+        assert_eq!(after["filterRevision"], baseline["filterRevision"]);
+    }
+    assert!(execute(&mut session, json!({"type":"filters", "query":"stale", "tagQuery":"", "dateFrom":"", "dateTo":"", "expectedRevision":revision})).unwrap_err().contains("筛选条件已在其他窗口更新"));
+    execute(&mut session, json!({"type":"filters", "query":"", "tagQuery":"", "dateFrom":"", "dateTo":"", "advanced":{"durationMin":11}, "expectedRevision":baseline["filterRevision"]})).unwrap();
+    let filtered = session.snapshot();
+    assert!(filtered["visibleIndices"].as_array().unwrap().is_empty());
+    assert_eq!(filtered["sourceTape"]["duration"], 0.0);
+    assert_ne!(
+        filtered["sourceTape"]["revision"],
+        original["sourceTape"]["revision"]
+    );
+    assert_eq!(session.controller.model.selected, Some(0));
+    assert_eq!(
+        session.controller.model.items[0].relative_path,
+        PathBuf::from("source.mp4")
+    );
+    assert_eq!(
+        std::fs::read(fixture.0.join("source.mp4")).unwrap(),
+        b"unchanged fixture source"
+    );
+    assert!(!fixture.0.join(".dit-folder/project.sqlite3").exists());
+}
+
+#[test]
+fn ipc_advanced_filters_reject_unknown_enums_fields_and_wrong_numeric_types() {
+    let revision = crate::model::AppModel::default().filter_revision();
+    for advanced in [
+        json!({"mediaType":"audio"}),
+        json!({"resolution":"4k"}),
+        json!({"audio":"unknown"}),
+        json!({"classification":"tagged"}),
+        json!({"durationMin":"10"}),
+        json!({"frameRateMax":"NaN"}),
+        json!({"unsupported":true}),
+    ] {
+        let request = json!({"id":1, "command":{"type":"filters", "query":"", "tagQuery":"", "dateFrom":"", "dateTo":"", "advanced":advanced, "expectedRevision":revision}});
+        assert!(
+            parse_request(&serde_json::to_vec(&request).unwrap()).is_err(),
+            "accepted {request}"
+        );
+    }
+}
+
+#[test]
+fn ipc_filter_expression_validates_atomically_and_omits_absent_expression() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    assert!(session.snapshot()["filters"].get("expression").is_none());
+    let revision = session.controller.model.filter_revision();
+    let expression = json!({"op":"or", "children":[
+        {"op":"filter","filters":{"query":"source"}},
+        {"op":"filter","filters":{"advanced":{"mediaType":"image"}}}
+    ]});
+    execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":expression,"expectedRevision":revision})).unwrap();
+    let baseline = session.snapshot();
+    assert_eq!(
+        baseline["filters"]["expression"],
+        serde_json::to_value(&session.controller.model.filter_expression).unwrap()
+    );
+    assert_eq!(baseline["visibleIndices"], json!([0]));
+    for invalid in [
+        json!({"op":"and","children":[]}),
+        json!({"op":"or","children":[{"op":"filter","filters":{}}]}),
+        json!({"op":"filter","filters":{"query":"x".repeat(2049)}}),
+        json!({"op":"not","expr":{"op":"filter","filters":{"advanced":{"durationMin":-1}}}}),
+        json!({"op":"not","expr":{"op":"filter","filters":{"dateFrom":"20261301"}}}),
+        json!({"op":"filter","filters":{"dateFrom":"20260102","dateTo":"20260101"}}),
+        json!({"op":"filter","filters":{"dateTo":"20260230"}}),
+    ] {
+        assert!(execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":invalid,"expectedRevision":baseline["filterRevision"]})).is_err());
+        assert_eq!(session.snapshot()["filters"], baseline["filters"]);
+        assert_eq!(
+            session.snapshot()["filterRevision"],
+            baseline["filterRevision"]
+        );
+    }
+    for changes in [
+        json!({"query":"source"}),
+        json!({"tagQuery":"Nature"}),
+        json!({"dateFrom":"20260101"}),
+        json!({"advanced":{"durationMin":0}}),
+    ] {
+        let mut command = json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":expression,"expectedRevision":baseline["filterRevision"]});
+        command
+            .as_object_mut()
+            .unwrap()
+            .extend(changes.as_object().unwrap().clone());
+        assert!(
+            execute(&mut session, command)
+                .unwrap_err()
+                .contains("普通筛选条件必须为空")
+        );
+        assert_eq!(session.snapshot()["filters"], baseline["filters"]);
+    }
+    execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expectedRevision":baseline["filterRevision"]})).unwrap();
+    assert!(session.snapshot()["filters"].get("expression").is_none());
+    assert_eq!(
+        std::fs::read(fixture.0.join("source.mp4")).unwrap(),
+        b"unchanged fixture source"
+    );
+    assert!(!fixture.0.join(".dit-folder/project.sqlite3").exists());
+}
+
+#[test]
+fn ipc_filter_expression_rejects_untyped_leaves_and_nested_criteria_expressions() {
+    let revision = crate::model::AppModel::default().filter_revision();
+    for expression in [
+        json!({"op":"tag","value":"Nature"}),
+        json!({"op":"filter","filters":{"expression":{"op":"filter","filters":{}}}}),
+        json!({"op":"filter","filters":{"advanced":{"mediaType":"invalid"}}}),
+        json!({"op":"not","children":[]}),
+        json!({"op":"or","children":[],"extra":true}),
+    ] {
+        let request = json!({"id":1,"command":{"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":expression,"expectedRevision":revision}});
+        assert!(
+            parse_request(&serde_json::to_vec(&request).unwrap()).is_err(),
+            "accepted {request}"
+        );
+    }
+}
+
+#[test]
+fn ipc_filter_expression_ingress_enforces_depth_and_node_boundaries_atomically() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let leaf = json!({"op":"filter","filters":{"query":"source"}});
+    let mut at_depth_limit = leaf.clone();
+    for _ in 0..7 {
+        at_depth_limit = json!({"op":"not","expr":at_depth_limit});
+    }
+    let at_node_limit = json!({"op":"or","children":vec![leaf.clone(); 63]});
+    for valid in [at_depth_limit.clone(), at_node_limit] {
+        let revision = session.controller.model.filter_revision();
+        execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":valid,"expectedRevision":revision})).unwrap();
+    }
+    let baseline = session.snapshot();
+    for invalid in [
+        json!({"op":"not","expr":at_depth_limit}),
+        json!({"op":"or","children":vec![leaf; 64]}),
+    ] {
+        let error = execute(&mut session, json!({"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expression":invalid,"expectedRevision":baseline["filterRevision"]})).unwrap_err();
+        assert!(error.contains("64") && error.contains("8"), "{error}");
+        let after = session.snapshot();
+        assert_eq!(after["filters"], baseline["filters"]);
+        assert_eq!(after["filterRevision"], baseline["filterRevision"]);
+    }
+}
+
+#[test]
+fn ipc_json_preparse_rejects_deep_expressions_before_typed_deserialization() {
+    let revision = crate::model::AppModel::default().filter_revision();
+    // Construct raw JSON, so the test itself never recursively builds or drops a
+    // 2,000-node Value/FilterExpression before exercising the actual IPC parser.
+    let expression = format!(
+        "{}{}{}",
+        r#"{"op":"not","expr":"#.repeat(2_000),
+        r#"{"op":"filter","filters":{}}"#,
+        "}".repeat(2_000)
+    );
+    let request = format!(
+        r#"{{"id":1,"command":{{"type":"filters","query":"","tagQuery":"","dateFrom":"","dateTo":"","expectedRevision":"{revision}","expression":{expression}}}}}"#
+    );
+    let (id, error) = parse_request(request.as_bytes()).unwrap_err();
+    assert_eq!(id, 0);
+    assert!(error.starts_with("Invalid JSON:"), "{error}");
+    assert!(error.contains("recursion limit exceeded"), "{error}");
+    let next = parse_request(br#"{"id":2,"command":{"type":"snapshot"}}"#).unwrap();
+    assert_eq!(next.id, 2);
+    assert!(matches!(next.command, Command::Snapshot));
 }

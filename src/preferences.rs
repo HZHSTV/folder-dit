@@ -6,6 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const CONFIG_FILENAME: &str = "config.json";
 const LEGACY_CONFIG_FILENAME: &str = "dit-config.json";
+pub const DEFAULT_IDLE_SECONDS: u64 = 15;
+pub const MIN_IDLE_SECONDS: u64 = 5;
+pub const MAX_IDLE_SECONDS: u64 = 3600;
 static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -13,6 +16,8 @@ static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 pub struct ProjectConfig {
     pub version: u32,
     pub autoplay: bool,
+    pub playback_speed: PlaybackSpeed,
+    pub playback_mode: PlaybackMode,
     pub file_view: FileView,
     pub copy_verify_hash: bool,
     pub video: VideoPreferences,
@@ -24,11 +29,57 @@ impl Default for ProjectConfig {
         Self {
             version: 1,
             autoplay: true,
+            playback_speed: PlaybackSpeed::default(),
+            playback_mode: PlaybackMode::default(),
             file_view: FileView::default(),
             copy_verify_hash: true,
             video: VideoPreferences::default(),
             proxy: ProxyPreferences::default(),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackMode {
+    #[default]
+    Clip,
+    SourceTape,
+}
+
+/// Validated playback speeds, represented as percentages internally so project
+/// settings retain exact equality and invalid/NaN values cannot reach timers.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(try_from = "f64", into = "f64")]
+pub struct PlaybackSpeed(u16);
+
+impl Default for PlaybackSpeed {
+    fn default() -> Self {
+        Self(100)
+    }
+}
+
+impl PlaybackSpeed {
+    pub fn multiplier(self) -> f64 {
+        f64::from(self.0) / 100.0
+    }
+}
+
+impl TryFrom<f64> for PlaybackSpeed {
+    type Error = String;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        [25, 50, 75, 100, 125, 150, 200, 400]
+            .into_iter()
+            .find(|percent| f64::from(*percent) / 100.0 == value)
+            .map(Self)
+            .ok_or_else(|| "播放速度必须为 0.25、0.5、0.75、1、1.25、1.5、2 或 4 倍".into())
+    }
+}
+
+impl From<PlaybackSpeed> for f64 {
+    fn from(value: PlaybackSpeed) -> Self {
+        value.multiplier()
     }
 }
 
@@ -75,6 +126,7 @@ pub struct ProxyPreferences {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub directory: Option<PathBuf>,
     pub idle_render: bool,
+    pub idle_seconds: u64,
     pub hardware_decode: bool,
 }
 
@@ -83,6 +135,7 @@ impl Default for ProxyPreferences {
         Self {
             directory: None,
             idle_render: true,
+            idle_seconds: DEFAULT_IDLE_SECONDS,
             hardware_decode: cfg!(target_os = "macos"),
         }
     }
@@ -223,6 +276,7 @@ impl ProjectConfig {
                 self.version
             ));
         }
+        validate_idle_seconds(self.proxy.idle_seconds)?;
         if let Some(directory) = &self.proxy.directory {
             let directory = directory
                 .to_str()
@@ -241,6 +295,13 @@ impl ProjectConfig {
         }
         Ok(())
     }
+}
+
+pub fn validate_idle_seconds(seconds: u64) -> Result<(), String> {
+    if !(MIN_IDLE_SECONDS..=MAX_IDLE_SECONDS).contains(&seconds) {
+        return Err("后台准备延迟必须为 5 到 3600 秒的整数".into());
+    }
+    Ok(())
 }
 
 fn normalized_location(path: &Path) -> Result<PathBuf, String> {
@@ -397,8 +458,11 @@ mod tests {
         let fixture = Fixture::new();
         let config = ProjectConfig::load(&fixture.0).unwrap();
         assert!(config.autoplay);
+        assert_eq!(config.playback_speed.multiplier(), 1.0);
+        assert_eq!(config.playback_mode, PlaybackMode::Clip);
         assert!(config.copy_verify_hash);
         assert!(config.proxy.idle_render);
+        assert_eq!(config.proxy.idle_seconds, 15);
         assert_eq!(config.proxy.hardware_decode, cfg!(target_os = "macos"));
         assert_eq!(config.version, 1);
         assert_eq!(config.file_view, FileView::Tree);
@@ -407,6 +471,53 @@ mod tests {
         assert_eq!(config.resolved_proxy_directory(&fixture.0), None);
         assert!(!fixture.path().exists());
         assert!(!fixture.0.join(".dit-folder").exists());
+    }
+
+    #[test]
+    fn source_tape_mode_defaults_roundtrips_and_rejects_invalid_existing_config() {
+        let fixture = Fixture::new();
+        assert_eq!(
+            ProjectConfig::load(&fixture.0).unwrap().playback_mode,
+            PlaybackMode::Clip
+        );
+        let config = ProjectConfig {
+            playback_mode: PlaybackMode::SourceTape,
+            ..ProjectConfig::default()
+        };
+        config.save(&fixture.0).unwrap();
+        assert_eq!(
+            ProjectConfig::load(&fixture.0).unwrap().playback_mode,
+            PlaybackMode::SourceTape
+        );
+        let invalid = r#"{"playback_mode":"unsupported"}"#;
+        fs::write(fixture.path(), invalid).unwrap();
+        assert!(ProjectConfig::load(&fixture.0).is_err());
+        assert_eq!(fs::read_to_string(fixture.path()).unwrap(), invalid);
+    }
+
+    #[test]
+    fn playback_speed_roundtrips_and_invalid_existing_values_are_preserved() {
+        let fixture = Fixture::new();
+        for rate in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0] {
+            let config = ProjectConfig {
+                playback_speed: PlaybackSpeed::try_from(rate).unwrap(),
+                ..ProjectConfig::default()
+            };
+            config.save(&fixture.0).unwrap();
+            assert_eq!(ProjectConfig::load(&fixture.0).unwrap(), config);
+            let json: serde_json::Value =
+                serde_json::from_slice(&fs::read(fixture.path()).unwrap()).unwrap();
+            assert_eq!(json["playback_speed"], rate);
+        }
+        for invalid in [0.0, -1.0, 3.0, 4.1, f64::NAN, f64::INFINITY] {
+            assert!(PlaybackSpeed::try_from(invalid).is_err());
+        }
+        for invalid in ["0", "-1", "3", "4.1", "null", "\"2\""] {
+            let contents = format!("{{\"playback_speed\":{invalid}}}");
+            fs::write(fixture.path(), &contents).unwrap();
+            assert!(ProjectConfig::load(&fixture.0).is_err());
+            assert_eq!(fs::read_to_string(fixture.path()).unwrap(), contents);
+        }
     }
 
     #[test]
@@ -419,6 +530,7 @@ mod tests {
             proxy: ProxyPreferences {
                 directory: Some(PathBuf::from(".folder-dit-proxies")),
                 idle_render: false,
+                idle_seconds: 45,
                 hardware_decode: false,
             },
             ..ProjectConfig::default()
@@ -431,6 +543,7 @@ mod tests {
         assert_eq!(serialized["file_view"], "list");
         assert_eq!(serialized["copy_verify_hash"], false);
         assert_eq!(serialized["proxy"]["idle_render"], false);
+        assert_eq!(serialized["proxy"]["idle_seconds"], 45);
         assert_eq!(serialized["proxy"]["hardware_decode"], false);
         assert_eq!(
             loaded.resolved_proxy_directory(&fixture.0),
@@ -457,6 +570,45 @@ mod tests {
                 ProjectConfig::load(&fixture.0).unwrap(),
                 ProjectConfig::default()
             );
+        }
+    }
+
+    #[test]
+    fn idle_delay_defaults_without_rewriting_older_configs_and_roundtrips() {
+        let fixture = Fixture::new();
+        for original in ["{}", r#"{"proxy":{"idle_render":false}}"#] {
+            fixture.write_config(original);
+            assert_eq!(
+                ProjectConfig::load(&fixture.0).unwrap().proxy.idle_seconds,
+                15
+            );
+            assert_eq!(fs::read_to_string(fixture.path()).unwrap(), original);
+        }
+        for seconds in [5, 15, 90, 3600] {
+            let mut config = ProjectConfig::default();
+            config.proxy.idle_seconds = seconds;
+            config.save(&fixture.0).unwrap();
+            assert_eq!(ProjectConfig::load(&fixture.0).unwrap(), config);
+        }
+    }
+
+    #[test]
+    fn invalid_idle_delays_preserve_authoritative_files_and_reject_saves() {
+        let fixture = Fixture::new();
+        for value in ["0", "4", "3601", "-1", "15.0", "15.5", "null", "\"15\""] {
+            let original = format!(r#"{{"proxy":{{"idle_seconds":{value}}}}}"#);
+            fixture.write_config(&original);
+            assert!(ProjectConfig::load(&fixture.0).is_err(), "accepted {value}");
+            assert!(ProjectConfig::default().save(&fixture.0).is_err());
+            assert_eq!(fs::read_to_string(fixture.path()).unwrap(), original);
+        }
+        let original = r#"{"proxy":{"idle_seconds":20}}"#;
+        fixture.write_config(original);
+        for seconds in [0, 4, 3601, u64::MAX] {
+            let mut config = ProjectConfig::default();
+            config.proxy.idle_seconds = seconds;
+            assert!(config.save(&fixture.0).is_err());
+            assert_eq!(fs::read_to_string(fixture.path()).unwrap(), original);
         }
     }
 

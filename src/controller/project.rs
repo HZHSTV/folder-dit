@@ -83,6 +83,10 @@ impl Controller {
         if self.organization_guard().is_err() {
             return;
         }
+        if let Err(error) = self.reset_filters_for_project(&path) {
+            self.model.message = error;
+            return;
+        }
         self.model.organization_report = None;
         self.model.show_organize_plan = false;
         self.model.organize_plan.clear();
@@ -190,7 +194,6 @@ impl Controller {
                                 (!identity_saved).then(|| self.model.message.clone());
                             self.stop_playback();
                             self.model.items = report.items;
-                            self.pending_probes.clear();
                             self.model.thumbnails.clear();
                             self.pending_thumbnails.clear();
                             self.failed_thumbnails.clear();
@@ -208,30 +211,7 @@ impl Controller {
                                 .filter(|item| item.media_type == folder::MediaType::Image)
                                 .map(|item| item.absolute_path.clone())
                                 .collect();
-                            self.pending_probes.extend(probe_paths.iter().cloned());
-                            let sender = self.worker_sender.clone();
-                            let context = context.clone();
-                            thread::spawn(move || {
-                                for path in probe_paths {
-                                    let result = folder::probe_media(&path);
-                                    if sender.send(WorkerResult::Probe(path, result)).is_err() {
-                                        break;
-                                    }
-                                    context.request_repaint();
-                                }
-                                for path in image_paths {
-                                    let result = image::image_dimensions(&path)
-                                        .map(|_| ())
-                                        .map_err(|error| error.to_string());
-                                    if sender
-                                        .send(WorkerResult::ImageValidation(path, result))
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                    context.request_repaint();
-                                }
-                            });
+                            self.start_media_probes(probe_paths, image_paths, context);
                             self.model.selected = self.model.items.first().map(|_| 0);
                             self.model.preview_path = None;
                             self.preview_request = None;
@@ -267,6 +247,14 @@ impl Controller {
                             }
                         }
                         Err(error) => {
+                            // Retain unfinished workers' ownership. Retry only
+                            // missing paths with no outstanding probe, including
+                            // old completions consumed while this scan was active.
+                            self.start_media_probes(
+                                self.missing_video_probe_paths(),
+                                Vec::new(),
+                                context,
+                            );
                             self.model.message = format!("扫描失败：{error}");
                         }
                     }
@@ -282,8 +270,14 @@ impl Controller {
                         Err(error) => format!("视频导出：{error}"),
                     };
                 }
-                WorkerResult::Probe(path, result) => {
-                    self.pending_probes.remove(&path);
+                WorkerResult::Probe(generation, path, result) => {
+                    if self.finish_video_probe(generation, &path, result) {
+                        self.start_media_probes(vec![path], Vec::new(), context);
+                    }
+                }
+                WorkerResult::ImageValidation(generation, path, result)
+                    if generation == self.model.scan_generation =>
+                {
                     if let Some(item) = self
                         .model
                         .items
@@ -291,20 +285,23 @@ impl Controller {
                         .find(|item| item.absolute_path == path)
                     {
                         match result {
-                            Ok(metadata) => item.metadata = Some(metadata),
-                            Err(error) => item.probe_error = Some(error.to_string()),
+                            Ok((width, height)) => {
+                                item.metadata = Some(folder::MediaMetadata {
+                                    duration_seconds: None,
+                                    frame_rate: None,
+                                    width: Some(width),
+                                    height: Some(height),
+                                    video_codec: None,
+                                    audio_codec: None,
+                                    has_audio: false,
+                                    capture_time: None,
+                                });
+                                item.probe_error = None;
+                            }
+                            Err(error) => {
+                                item.probe_error = Some(format!("图片无法读取：{error}"));
+                            }
                         }
-                    }
-                }
-                WorkerResult::ImageValidation(path, result) => {
-                    if let Some(item) = self
-                        .model
-                        .items
-                        .iter_mut()
-                        .find(|item| item.absolute_path == path)
-                        && let Err(error) = result
-                    {
-                        item.probe_error = Some(format!("图片无法读取：{error}"));
                     }
                 }
                 WorkerResult::Preview(generation, path, position, result) => {

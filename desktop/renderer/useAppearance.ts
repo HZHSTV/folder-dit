@@ -28,7 +28,7 @@ export function useAppearance(mode: AppearanceMode): ThemeConfig {
         colorPrimary: resolved === "dark" ? "#5b9dff" : "#2563eb",
         colorBgBase: resolved === "dark" ? "#111318" : "#ffffff",
         borderRadius: 7,
-        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+        fontFamily: '"Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
         fontSize: 13,
       },
     }),

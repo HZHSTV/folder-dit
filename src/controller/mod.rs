@@ -1,12 +1,15 @@
 //! Application orchestration. No egui widgets, textures, or native file dialogs.
 mod actions;
 mod appearance;
+mod filters;
 mod media_tools;
 mod navigation;
 mod organization;
 mod preview;
+mod probes;
 mod project;
 mod proxy;
+mod source_tape;
 mod tagging;
 mod thumbnails;
 
@@ -18,12 +21,11 @@ use folder::idle_proxy::{IdleProxyStatus, IdleProxyWorker};
 use folder::media_identity::{
     ScannedMediaIdentity, reconcile_media_identities, scan_media_identities,
 };
-use folder::media_tree::MediaTree;
 use folder::preferences::{FileView, ProjectConfig};
 use folder::proxy::{ProxyCache, ProxySize};
 use folder::tagging::{TagStore, TagTree};
 use folder::{AppConfig, MediaScanner, ProjectRegistry, ScanOptions};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,6 +34,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub(crate) struct Controller {
+    source_tape_supported: bool,
     pub(crate) model: AppModel,
     pub(crate) export_job: Option<VideoExportJob>,
     pub(crate) tools_job: Option<VideoExportJob>,
@@ -49,7 +52,7 @@ pub(crate) struct Controller {
     pub(crate) buffered_request: Option<(u64, u64)>,
     pub(crate) worker_sender: Sender<WorkerResult>,
     pub(crate) worker_receiver: Receiver<WorkerResult>,
-    pub(crate) pending_probes: HashSet<PathBuf>,
+    pub(crate) pending_probes: HashMap<PathBuf, u64>,
     pub(crate) pending_thumbnails: HashSet<PathBuf>,
     pub(crate) failed_thumbnails: HashSet<PathBuf>,
     thumbnail_work: thumbnails::ThumbnailWork,
@@ -62,6 +65,7 @@ impl Default for Controller {
     fn default() -> Self {
         let (worker_sender, worker_receiver) = mpsc::channel();
         Self {
+            source_tape_supported: true,
             model: AppModel::default(),
             export_job: None,
             tools_job: None,
@@ -79,7 +83,7 @@ impl Default for Controller {
             buffered_request: None,
             worker_sender,
             worker_receiver,
-            pending_probes: HashSet::new(),
+            pending_probes: HashMap::new(),
             pending_thumbnails: HashSet::new(),
             failed_thumbnails: HashSet::new(),
             thumbnail_work: thumbnails::ThumbnailWork::default(),
@@ -88,6 +92,17 @@ impl Default for Controller {
             preview_change_at: None,
             selected_at: None,
         }
+    }
+}
+
+impl Controller {
+    /// The legacy native timeline only represents the current source. Keep its
+    /// runtime behavior local without changing the project's saved browser mode.
+    #[cfg(any(feature = "native-gui", test))]
+    pub(crate) fn clip_only() -> Self {
+        let mut controller = Self::default();
+        controller.source_tape_supported = false;
+        controller
     }
 }
 
@@ -115,8 +130,12 @@ pub(crate) enum WorkerResult {
         PathBuf,
         Result<(folder::ScanReport, Vec<ScannedMediaIdentity>), String>,
     ),
-    Probe(PathBuf, Result<folder::MediaMetadata, folder::ProbeError>),
-    ImageValidation(PathBuf, Result<(), String>),
+    Probe(
+        u64,
+        PathBuf,
+        Result<folder::MediaMetadata, folder::ProbeError>,
+    ),
+    ImageValidation(u64, PathBuf, Result<(u32, u32), String>),
     Preview(
         u64,
         PathBuf,

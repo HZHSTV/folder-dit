@@ -62,6 +62,7 @@ impl Controller {
             }
         }
     }
+    #[cfg(any(feature = "native-gui", test))]
     pub(crate) fn item_matches_search(&self, item: &folder::MediaItem) -> bool {
         self.model.item_matches_search(item)
     }
@@ -112,7 +113,7 @@ impl Controller {
         item: &folder::MediaItem,
     ) -> Result<String, String> {
         self.model
-            .generated_display_label(item, self.pending_probes.contains(&item.absolute_path))
+            .generated_display_label(item, self.pending_probes.contains_key(&item.absolute_path))
     }
     pub(crate) fn rename_selected(&mut self) {
         let Some(index) = self.model.selected else {
@@ -161,7 +162,7 @@ impl Controller {
         if candidates.iter().any(|item| {
             item.media_type == folder::MediaType::Video
                 && item.metadata.is_none()
-                && self.pending_probes.contains(&item.absolute_path)
+                && self.pending_probes.contains_key(&item.absolute_path)
         }) {
             self.model.message = "正在读取已分类视频的拍摄时间，请稍后再批量生成显示名称".into();
             return;

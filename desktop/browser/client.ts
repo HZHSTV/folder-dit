@@ -1,10 +1,28 @@
-import type { AppState, Command, DesktopAPI, ImageEvent } from '../shared/protocol';
+import type { AppState, BrowserSession, Command, DesktopAPI, ImageEvent } from '../shared/protocol';
 
-interface PollResponse {
+interface SnapshotResponse {
+  stateRevision?: number;
+  state?: AppState | null;
+  session?: BrowserSession;
+}
+interface PollResponse extends SnapshotResponse {
   revision: number;
   state: AppState | null;
   images: ImageEvent[];
   error: string | null;
+  session?: BrowserSession;
+}
+type CommandResponse = SnapshotResponse;
+type VersionedSession = BrowserSession & { stateRevision?: number };
+interface PendingRepeat {
+  type: 'step' | 'navigate';
+  projectGeneration: number;
+  result: Promise<CommandResponse>;
+}
+interface PendingTapeSeek {
+  projectGeneration: number;
+  revision: string;
+  result: Promise<CommandResponse>;
 }
 interface ClientOptions {
   token: string;
@@ -13,12 +31,16 @@ interface ClientOptions {
 }
 
 /** The browser has no filesystem/process API. Every mutation goes to the
- * authenticated loopback host, then to Rust's validated controller commands. */
+ * authenticated host, then to Rust's validated controller commands. LAN guests
+ * use a separate restricted listener and never decode or generate media locally. */
 export function createBrowserClient(options: ClientOptions): DesktopAPI & { dispose(): void } {
   let state: AppState | null = null;
   let error: string | null = null;
   let revision = 0;
+  let stateRevision: number | null = null;
   let stopped = false;
+  let session: BrowserSession | null = null;
+  const sessions = new Set<(session: BrowserSession) => void>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const states = new Set<(state: AppState) => void>();
   const images = new Set<(image: ImageEvent) => void>();
@@ -48,6 +70,13 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     return result;
   }
 
+  function acceptSession(next: BrowserSession | undefined) {
+    if (!next || (session && next.commandRevision < session.commandRevision)) return;
+    const changed = JSON.stringify(next) !== JSON.stringify(session);
+    session = next;
+    if (changed) sessions.forEach((listener) => listener(next));
+  }
+
   function acceptState(next: AppState) {
     const changedProject = state?.projectGeneration !== next.projectGeneration;
     if (changedProject) {
@@ -62,20 +91,47 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     });
   }
 
+  function acceptSnapshot(next: SnapshotResponse) {
+    if (next.session && session && next.session.commandRevision < session.commandRevision) return false;
+    const version = Number.isSafeInteger(next.stateRevision) && next.stateRevision! >= 0
+      ? next.stateRevision! : null;
+    // Legacy unversioned responses are usable only until the host establishes
+    // snapshot ordering. Commands and autonomous worker updates have separate
+    // clocks: an equal command revision does not imply an equally new snapshot.
+    if (stateRevision !== null && (version === null || version < stateRevision)) return false;
+    if (version !== null) stateRevision = version;
+    acceptSession(next.session);
+    if (next.state) acceptState(next.state);
+    return true;
+  }
+
+  function acceptVersionedSession(next: VersionedSession): BrowserSession {
+    const { stateRevision: version, ...plain } = next;
+    if (!acceptSnapshot({ stateRevision: version, session: plain }) && !session) {
+      throw new Error('项目或素材列表已更新，请等待界面刷新后重试');
+    }
+    return session ?? plain;
+  }
+
   async function poll() {
     if (stopped) return;
     try {
       const batch = await request<PollResponse>(`/api/poll?after=${revision}`);
       if (stopped) return;
-      if (batch.state) acceptState(batch.state);
+      acceptSnapshot(batch);
+      // Snapshot ordering must not consume the event cursor or discard images
+      // that only polling can deliver, including in a stale-state response.
       for (const image of batch.images) {
+        // Keep future-project frames until their state arrives, but never let
+        // an obsolete project's frame replace a current cached image.
+        if (state && image.projectGeneration < state.projectGeneration) continue;
         const key = image.target === 'preview' ? 'preview' : `thumbnail:${image.index}`;
         cachedImages.delete(key);
         cachedImages.set(key, image);
         while (cachedImages.size > 256) cachedImages.delete(cachedImages.keys().next().value!);
         if (image.projectGeneration === state?.projectGeneration) images.forEach((listener) => listener(image));
       }
-      revision = batch.revision;
+      revision = Math.max(revision, batch.revision);
       if (batch.error) report(batch.error);
     } catch (cause) {
       if (!stopped) report(cause instanceof Error ? cause.message : '无法连接本地 Rust 服务');
@@ -85,20 +141,116 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
   }
 
   async function action(name: string, useProject = false): Promise<void> {
+    if (session?.role === 'guest') throw new Error('此操作只能由主机执行');
+    pendingTapeSeek = null;
+    pendingRepeat = null;
     const projectGeneration = state?.projectGeneration ?? 0;
+    const expectedSelection = state?.selected ?? null;
+    const commandRevision = session?.commandRevision ?? 0;
+    const locale = typeof document === 'undefined' ? undefined : document.documentElement.lang;
     await queue;
-    await request('/api/action', { name, useProject, projectGeneration });
+    const result = await request<CommandResponse>('/api/action', { name, useProject, projectGeneration, expectedSelection, commandRevision, locale });
+    acceptSnapshot(result);
   }
 
   // Serialize commands so quick selection/mark/seek actions preserve user order.
   let queue: Promise<void> = Promise.resolve();
+  let pendingTapeSeek: PendingTapeSeek | null = null;
+  let pendingRepeat: PendingRepeat | null = null;
   const api: DesktopAPI & { dispose(): void } = {
     command(command: Command) {
+      if (command.type === 'idle_delay') {
+        if (session?.role === 'guest') return Promise.reject(new Error('此操作只能由主机执行'));
+        if (!Number.isInteger(command.seconds) || command.seconds < 5 || command.seconds > 3600) return Promise.reject(new Error('后台准备延迟必须为 5 到 3600 秒的整数'));
+      }
+      if (command.type === 'playback_mode') {
+        if (session?.role === 'guest') return Promise.reject(new Error('此操作只能由主机执行'));
+        if (command.mode !== 'clip' && command.mode !== 'source_tape') return Promise.reject(new Error('播放模式无效'));
+      }
+      if (command.type === 'source_tape_seek' && (
+        !Number.isFinite(command.seconds) || command.seconds < 0 || typeof command.revision !== 'string' || !/^[0-9a-f]{64}$/.test(command.revision)
+      )) return Promise.reject(new Error('素材串定位参数无效，请等待界面刷新后重试'));
+      // Guest dialogs and viewport size are browser-local. They must not pause
+      // the host, clear its modal guard, or trigger a different proxy resolution.
+      if (session?.role === 'guest' && (command.type === 'dialog' || command.type === 'preview_width')) return Promise.resolve();
       const projectGeneration = state?.projectGeneration ?? 0;
-      const run = () => request<void>('/api/command', { command, projectGeneration });
-      const result = queue.then(run);
+      const expectedSelection = state?.selected ?? null;
+      const commandRevision = session?.commandRevision ?? 0;
+      const repeatType = command.type === 'step' || command.type === 'navigate' ? command.type : null;
+      const repeatPredecessor = repeatType && pendingRepeat?.type === repeatType
+        && pendingRepeat.projectGeneration === projectGeneration ? pendingRepeat : null;
+      // Thumbnail/viewport traffic is transparent; other commands end repeats.
+      const background = command.type === 'thumbnails' || command.type === 'preview_width';
+      if (!background) pendingRepeat = null;
+      // Playback, frame-step, navigation, and subsequent tape seeks may be
+      // queued before a seek's new selection arrives. Use its exact response;
+      // metadata edits retain their original scope, and newer polls must never
+      // supply a dependent command's scope.
+      const predecessor = (command.type === 'toggle_playback' || repeatType !== null || command.type === 'source_tape_seek')
+        && pendingTapeSeek?.projectGeneration === projectGeneration
+        && pendingTapeSeek.revision === state?.sourceTape?.revision
+        && (command.type !== 'source_tape_seek' || command.revision === pendingTapeSeek.revision)
+        ? pendingTapeSeek : null;
+      if (!background) pendingTapeSeek = null;
+      const run = async (): Promise<CommandResponse> => {
+        let selection = expectedSelection;
+        let revision = commandRevision;
+        if (predecessor) {
+          const previous = await predecessor.result;
+          if (!previous.state || !previous.session
+            || previous.state.projectGeneration !== projectGeneration
+            || previous.state.sourceTape?.revision !== predecessor.revision) {
+            throw new Error('源磁带已更新，请等待界面刷新后重试');
+          }
+          selection = previous.state.selected;
+          revision = previous.session.commandRevision;
+        }
+        if (repeatPredecessor) {
+          // Use only this local predecessor, never a newer collaborator poll.
+          const previous = await repeatPredecessor.result;
+          if (!previous.state || !previous.session || previous.state.projectGeneration !== projectGeneration) {
+            throw new Error('项目或素材列表已更新，请等待界面刷新后重试');
+          }
+          selection = previous.state.selected;
+          revision = previous.session.commandRevision;
+        }
+        const result = await request<CommandResponse>('/api/command', { command, projectGeneration, expectedSelection: selection, commandRevision: revision });
+        acceptSnapshot(result);
+        return result;
+      };
+      const response = queue.then(run);
+      if (repeatType) {
+        const pending = { type: repeatType, projectGeneration, result: response };
+        pendingRepeat = pending;
+        const clear = () => { if (pendingRepeat === pending) pendingRepeat = null; };
+        void response.then(clear, clear);
+      }
+      if (command.type === 'source_tape_seek') {
+        const pending = { projectGeneration, revision: command.revision, result: response };
+        pendingTapeSeek = pending;
+        const clear = () => { if (pendingTapeSeek === pending) pendingTapeSeek = null; };
+        void response.then(clear, clear);
+      }
+      const result = response.then(() => {});
       queue = result.catch(() => {});
       return result;
+    },
+    async getSession() {
+      const next = await request<VersionedSession>('/api/session');
+      return acceptVersionedSession(next);
+    },
+    async setSharing(enabled, address) {
+      pendingTapeSeek = null;
+      pendingRepeat = null;
+      if (session?.role === 'guest') throw new Error('共享只能由主机控制');
+      await queue;
+      const next = await request<VersionedSession>('/api/sharing', { enabled, address });
+      return acceptVersionedSession(next);
+    },
+    onSession(callback) {
+      sessions.add(callback);
+      if (session) callback(session);
+      return () => { sessions.delete(callback); };
     },
     chooseProject: () => action('chooseProject'),
     chooseMediaTools: () => action('chooseMediaTools'),
@@ -113,8 +265,8 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     async getState() {
       if (state) return state;
       const requestedAtRevision = revision;
-      const result = await request<{ state: AppState | null }>('/api/state');
-      if (result.state && revision === requestedAtRevision) acceptState(result.state);
+      const result = await request<SnapshotResponse>('/api/state');
+      if (result.stateRevision !== undefined || revision === requestedAtRevision) acceptSnapshot(result);
       return state;
     },
     onState(callback) {
@@ -124,7 +276,9 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     },
     onImage(callback) {
       images.add(callback);
-      cachedImages.forEach(callback);
+      cachedImages.forEach((image) => {
+        if (image.projectGeneration === state?.projectGeneration) callback(image);
+      });
       return () => { images.delete(callback); };
     },
     onError(callback) {
@@ -135,7 +289,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     dispose() {
       stopped = true;
       clearTimeout(timer);
-      states.clear(); images.clear(); errors.clear(); cachedImages.clear();
+      states.clear(); images.clear(); errors.clear(); sessions.clear(); cachedImages.clear();
     },
   };
   void poll();
