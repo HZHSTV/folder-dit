@@ -3,19 +3,17 @@
 //! child-process JSONL pipe to the existing controller.
 mod bridge;
 mod guest;
+mod host;
 mod http;
 mod process;
 mod sharing;
 
 use bridge::Bridge;
+use host::Host;
 use serde_json::json;
 use std::process::Command;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-    mpsc,
-};
-use std::time::{Duration, Instant};
+use std::sync::{atomic::Ordering, mpsc};
+use std::time::Duration;
 
 mod assets {
     include!(concat!(env!("OUT_DIR"), "/browser_assets.rs"));
@@ -31,66 +29,10 @@ pub(crate) struct NativeAction {
 }
 
 pub(crate) fn run(auto_open: bool, project: Option<std::path::PathBuf>) -> Result<(), String> {
-    if assets::ASSETS.is_empty() {
-        return Err("尚未构建浏览器界面。请先运行 npm ci && npm run build。".into());
-    }
-    let server = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-    server
-        .set_nonblocking(true)
-        .map_err(|error| error.to_string())?;
-    let address = server.local_addr().map_err(|error| error.to_string())?;
-    let origin = format!("http://{address}");
-    let token = session_token()?;
-    let bridge = Bridge::start(origin.clone(), token.clone())?;
-    if let Some(path) = project
-        && let Err(error) = bridge.command(json!({"type":"open_project", "path":path}))
-    {
-        bridge.shutdown();
-        return Err(error);
-    }
-    let shutdown = Arc::clone(&bridge);
-    if let Err(error) = ctrlc::set_handler(move || shutdown.stopping.store(true, Ordering::Relaxed))
-    {
-        bridge.shutdown();
-        return Err(error.to_string());
-    }
-    let (actions, receiver) = mpsc::sync_channel(4);
-    let http_bridge = Arc::clone(&bridge);
-    let listener = std::thread::spawn(move || http::serve(server, http_bridge, actions));
-    let main_finished = Arc::new(AtomicBool::new(false));
-    let finished = Arc::clone(&main_finished);
-    let supervised = Arc::clone(&bridge);
-    let supervisor = std::thread::spawn(move || {
-        let mut failure_cleaned = false;
-        loop {
-            let now = Instant::now();
-            let last_seen = *supervised.last_seen.lock().unwrap();
-            let disconnected = *supervised.disconnect_at.lock().unwrap();
-            if now.duration_since(last_seen) > Duration::from_secs(180)
-                || disconnected.is_some_and(|time| now >= time)
-            {
-                supervised.stopping.store(true, Ordering::Relaxed);
-            }
-            if !failure_cleaned && supervised.has_failed() {
-                supervised.shutdown();
-                failure_cleaned = true;
-            }
-            if supervised.stopping.load(Ordering::Relaxed) {
-                supervised.shutdown();
-                // rfd's native modal loop may keep the main thread blocked.
-                // Once Rust workers have stopped, shutdown must still complete.
-                for _ in 0..20 {
-                    if finished.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                std::process::exit(0);
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    });
-    let url = format!("{origin}/#token={token}");
+    let host = Host::start(project, false)?;
+    let bridge = &host.bridge;
+    let receiver = host.actions.as_ref().unwrap();
+    let url = host.url();
     println!("Folder DIT: {url}");
     if auto_open && let Err(error) = open_browser(&url) {
         eprintln!("无法自动打开浏览器：{error}。请打开上面的本地地址。");
@@ -99,7 +41,8 @@ pub(crate) fn run(auto_open: bool, project: Option<std::path::PathBuf>) -> Resul
     while !bridge.stopping.load(Ordering::Relaxed) {
         match receiver.recv_timeout(Duration::from_millis(50)) {
             Ok(action) => {
-                let result = native_action(&bridge, &action);
+                initialize_native_dialogs();
+                let result = native_action(bridge, &action, rfd::FileDialog::new());
                 let _ = action.reply.send(result);
                 bridge.touch();
             }
@@ -108,11 +51,6 @@ pub(crate) fn run(auto_open: bool, project: Option<std::path::PathBuf>) -> Resul
         }
         pump_native_events();
     }
-    bridge.stopping.store(true, Ordering::Relaxed);
-    bridge.shutdown();
-    let _ = listener.join();
-    main_finished.store(true, Ordering::Relaxed);
-    let _ = supervisor.join();
     Ok(())
 }
 
@@ -122,8 +60,11 @@ pub(super) fn session_token() -> Result<String, String> {
     Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<bool, String> {
-    initialize_native_dialogs();
+fn native_action(
+    bridge: &Bridge,
+    action: &NativeAction,
+    dialog: rfd::FileDialog,
+) -> Result<bool, String> {
     let title = |chinese, english| {
         if action.language == folder::appearance::Language::English {
             english
@@ -136,7 +77,6 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<bool, String>
         .and_then(|state| state["projectRoot"].as_str().map(String::from));
     bridge.command_scoped(json!({"type":"dialog", "open":true}), action.generation)?;
     let result = (|| {
-        let dialog = rfd::FileDialog::new();
         let dialog = if let Some(root) = &root {
             dialog.set_directory(root)
         } else {
