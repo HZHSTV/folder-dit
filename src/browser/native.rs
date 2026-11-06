@@ -116,7 +116,12 @@ impl NativeHost {
                         if result.is_ok()
                             && matches!(
                                 value["command"]["type"].as_str(),
-                                Some("filters" | "save_rule" | "manual_date")
+                                Some(
+                                    "filters"
+                                        | "save_rule"
+                                        | "manual_date"
+                                        | "merge_duplicate_rules"
+                                )
                             )
                         {
                             completed = Some(value["command"].clone());
@@ -151,7 +156,15 @@ impl NativeHost {
                         use_project,
                         context,
                         language,
-                    }) => dispatch_dialog(&bridge, &actions, name, use_project, context, language),
+                    }) => {
+                        let import_preset = name == "importPreset";
+                        dispatch_dialog(&bridge, &actions, name, use_project, context, language)
+                            .map(|applied| {
+                                if applied && import_preset {
+                                    completed = Some(json!({"type":"import_preset"}));
+                                }
+                            })
+                    }
                     Ok(Request::Sharing {
                         address,
                         generation,
@@ -361,7 +374,7 @@ fn dispatch_dialog(
     use_project: bool,
     context: Value,
     language: folder::appearance::Language,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let (reply, response) = mpsc::sync_channel(1);
     {
         let _serial = bridge.command_gate.lock().unwrap();
@@ -415,7 +428,7 @@ fn dispatch_dialog(
     }
     let result = loop {
         match response.recv_timeout(Duration::from_millis(100)) {
-            Ok(result) => break result.map(|_| ()),
+            Ok(result) => break result,
             Err(mpsc::RecvTimeoutError::Timeout) if !bridge.stopping.load(Ordering::Relaxed) => {}
             Err(_) => break Err("应用已关闭".into()),
         }

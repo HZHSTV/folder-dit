@@ -560,6 +560,18 @@ impl Desktop {
             }
         }
         for command in &update.completed {
+            if matches!(
+                command["type"].as_str(),
+                Some("import_preset" | "merge_duplicate_rules")
+            ) {
+                // Only acknowledged mutations invalidate the draft; picker cancellation
+                // and failed imports leave the user's edits intact.
+                self.rule = Value::Null;
+                self.rule_context = Value::Null;
+                self.rule_saving = None;
+                self.rule_parent_open = false;
+                changed = true;
+            }
             if command["type"] == "save_rule" && self.rule_saving.is_some() {
                 let saved = &command["rule"];
                 let rule = self.state()["rules"]
