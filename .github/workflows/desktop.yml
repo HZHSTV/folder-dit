@@ -35,7 +35,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
-      SIGN_MACOS: ${{ matrix.platform == 'macos' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_macos }}
+      SIGN_MACOS: ${{ matrix.platform == 'macos' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.sign_macos)) }}
     strategy:
       fail-fast: false
       matrix:

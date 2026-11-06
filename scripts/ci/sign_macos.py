@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Developer ID signing for opted-in manual main CI builds."""
+"""Developer ID signing for main pushes and opted-in manual main CI builds."""
 
 import argparse
 import base64
@@ -54,10 +54,10 @@ def run(arguments, timeout=120):
 
 def validate_request():
     if (sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true"
-            or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+            or os.environ.get("GITHUB_EVENT_NAME") not in ("push", "workflow_dispatch")
             or os.environ.get("GITHUB_REF") != "refs/heads/main"
             or os.environ.get("SIGN_MACOS") != "true"):
-        raise RuntimeError("Signing requires an enabled macOS CI manual build from main")
+        raise RuntimeError("Signing requires an enabled macOS CI push or manual build from main")
     missing = [name for name in SECRET_NAMES if not os.environ.get(name, "").strip()]
     if missing:
         raise RuntimeError("Missing signing secrets: " + ", ".join(missing))
