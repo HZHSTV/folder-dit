@@ -13,6 +13,7 @@ interface PollResponse extends SnapshotResponse {
   session?: BrowserSession;
 }
 type CommandResponse = SnapshotResponse;
+type NativeActionResponse = SnapshotResponse & { applied?: boolean };
 type VersionedSession = BrowserSession & { stateRevision?: number };
 interface PendingRepeat {
   type: 'step' | 'navigate';
@@ -140,7 +141,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     }
   }
 
-  async function action(name: string, useProject = false): Promise<void> {
+  async function nativeAction(name: string, useProject = false): Promise<NativeActionResponse> {
     if (session?.role === 'guest') throw new Error('此操作只能由主机执行');
     pendingTapeSeek = null;
     pendingRepeat = null;
@@ -149,8 +150,13 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     const commandRevision = session?.commandRevision ?? 0;
     const locale = typeof document === 'undefined' ? undefined : document.documentElement.lang;
     await queue;
-    const result = await request<CommandResponse>('/api/action', { name, useProject, projectGeneration, expectedSelection, commandRevision, locale });
+    const result = await request<NativeActionResponse>('/api/action', { name, useProject, projectGeneration, expectedSelection, commandRevision, locale });
     acceptSnapshot(result);
+    return result;
+  }
+
+  async function action(name: string, useProject = false): Promise<void> {
+    await nativeAction(name, useProject);
   }
 
   // Serialize commands so quick selection/mark/seek actions preserve user order.
@@ -257,6 +263,8 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     chooseProxyLocation: (useProject) => action('chooseProxyLocation', useProject),
     importDatabase: () => action('importDatabase'),
     exportDatabase: () => action('exportDatabase'),
+    importPreset: async () => (await nativeAction('importPreset')).applied === true,
+    exportPreset: () => action('exportPreset'),
     exportRange: () => action('exportRange'),
     async shutdown() {
       await action('shutdown');

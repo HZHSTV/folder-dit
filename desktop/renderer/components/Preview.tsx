@@ -1,6 +1,6 @@
 import { useI18n, translateBackend } from "../i18n";
 import { useEffect, useRef, useState } from "react";
-import { Button, Empty, InputNumber, Tooltip } from "antd";
+import { Button, Empty, InputNumber, Popover, Tooltip } from "antd";
 import {
   ExportOutlined,
   PauseOutlined,
@@ -116,7 +116,20 @@ function Timeline({ state, send }: Pick<Props, "state" | "send">) {
         />
       </div>
       <div className="time-readouts">
-        <span className="timecode">{duration(position, true)}</span>
+        <Popover trigger="click" title={t("预览时间")} content={<div className="precise-time">
+          <InputNumber size="small" aria-label={t("预览时间（秒）")} min={0}
+            max={validLength ? total : undefined} step={1 / 24} precision={3}
+            value={position} disabled={!validLength}
+            onChange={(value) => { if (value !== null) commit(value); }} />
+          <span>{t("秒")}</span>
+          <span className="muted">{t("24 fps · ← → 逐帧预览")}</span>
+        </div>}>
+          <button className="timecode timecode-edit" title={t("点击时间码精确定位")}
+            onKeyDown={(event) => {
+              // Keep native Space activation for this popover trigger.
+              if (event.code === "Space") event.stopPropagation();
+            }}>{duration(position, true)}</button>
+        </Popover>
         <span
           className="buffer-caption"
           title={t("蓝色底线表示已完成且匹配当前源文件和预览尺寸的代理片段")}
@@ -127,23 +140,6 @@ function Timeline({ state, send }: Pick<Props, "state" | "send">) {
           %
         </span>
         <span className="timecode muted">{duration(length, true)}</span>
-      </div>
-      <div className="precise-time">
-        <span>{t("预览时间")}</span>
-        <InputNumber
-          aria-label={t("预览时间（秒）")}
-          min={0}
-          max={validLength ? total : undefined}
-          step={1 / 24}
-          precision={3}
-          value={position}
-          disabled={!validLength}
-          onChange={(value) => {
-            if (value !== null) commit(value);
-          }}
-        />
-        <span>{t("秒")}</span>
-        <span className="muted">{t("24 fps · ← → 逐帧预览")}</span>
       </div>
     </div>
   );

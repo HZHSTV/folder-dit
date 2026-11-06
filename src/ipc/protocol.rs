@@ -35,6 +35,18 @@ pub(super) enum Command {
     Language {
         language: Language,
     },
+    FullscreenDefault {
+        enabled: bool,
+    },
+    MergeDuplicateRules {
+        expected_revision: String,
+    },
+    ImportPreset {
+        path: String,
+    },
+    ExportPreset {
+        path: String,
+    },
     CheckMediaTools,
     MediaToolsLocation {
         path: String,

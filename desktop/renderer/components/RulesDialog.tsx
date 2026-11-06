@@ -1,10 +1,10 @@
 import { useI18n, translateBackend } from "../i18n";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Alert, Button, Input, InputNumber, Modal, Select } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
 import type { AppState, TagRule, TagTree } from "../../shared/protocol";
-import type { Send } from "../useBackend";
 import { sortedRules, tagPath } from "../format";
+import { duplicateGroups, duplicateRule } from "../tagDuplicates";
 
 const blank = (
   tree: TagTree = "category",
@@ -32,15 +32,30 @@ function isDescendant(id: number, ancestor: number, rules: TagRule[]): boolean {
 
 export function RulesDialog({
   state,
-  send,
+  nativeAction,
   close,
 }: {
   state: AppState;
-  send: Send;
+  nativeAction: <T>(action: () => Promise<T>) => Promise<T>;
   close: () => void;
 }) {
   const { t, locale } = useI18n();
   const [draft, setDraft] = useState<TagRule>(blank());
+  const [saving, setSaving] = useState(false);
+  const busy = useRef(false);
+  const [error, setError] = useState<string | null>(null);
+  const [mergeRevision, setMergeRevision] = useState<string | null>(null);
+  const duplicates = duplicateGroups(state.rules);
+  const duplicate = duplicateRule(draft, state.rules);
+  async function perform(action: () => Promise<void>) {
+    if (busy.current) return;
+    busy.current = true;
+    setSaving(true);
+    setError(null);
+    try { await action(); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
+    finally { busy.current = false; setSaving(false); }
+  }
   const reserved = ["R", "D", "I", "O"].includes(draft.shortcut?.trim() || "");
   const shortcutValid =
     !draft.shortcut?.trim() ||
@@ -98,10 +113,28 @@ export function RulesDialog({
       open
       width={900}
       onCancel={close}
-      footer={<Button onClick={close}>{t("完成")}</Button>}
+      footer={<div className="rules-footer">
+        <Button disabled={saving || state.scanning || Boolean(state.tagError)}
+          onClick={() => { void perform(async () => {
+            if (await nativeAction(() => window.folder.importPreset())) {
+              setDraft((current) => current === draft ? blank() : current);
+            }
+          }); }}>{t("导入标签预设…")}</Button>
+        <Button disabled={saving || state.scanning || Boolean(state.tagError)}
+          onClick={() => { void perform(() => nativeAction(() => window.folder.exportPreset())); }}>{t("导出标签预设…")}</Button>
+        <Button className="rules-done" onClick={close}>{t("完成")}</Button>
+      </div>}
       styles={{ body: { maxHeight: "72vh", overflow: "auto" } }}
     >
       <p className="dialog-help">{t("分类和镜头类别使用独立标签树。选择标签进行编辑，或新增根标签和子标签。")}</p>
+      <p className="muted">{t("标签预设保存分类与镜头标签的层级、快捷键、顺序和选项。导入会更新匹配标签并添加缺少的标签，保留素材标记。")}</p>
+      {state.rules.some((rule) => rule.shortcut === "I" || rule.shortcut === "O") &&
+        <p className="muted">{t("导出保留旧版 I / O 快捷键对应的标签，但省略这两个已用于范围标记的快捷键；原项目不变。")}</p>}
+      {error && <Alert type="error" showIcon title={translateBackend(error, locale)} />}
+      {duplicates.length > 0 && <Alert type="warning" showIcon
+        title={t("发现 {count} 组重复标签", { count: duplicates.length })}
+        description={t("同一上级下的标签名称不能重复（忽略首尾空格及英文字母大小写）。")}
+        action={<Button disabled={saving} onClick={() => setMergeRevision(state.rulesRevision)}>{t("合并重复标签…")}</Button>} />}
       <div className="rules-layout">
         <div className="rules-list">
           {group("category", t("分类"))}
@@ -124,6 +157,8 @@ export function RulesDialog({
               onChange={(event) => update({ name: event.target.value })}
             />
           </label>
+          {duplicate && <Alert type="warning" title={t("该位置已存在同名标签")}
+            action={<Button size="small" onClick={() => setDraft({ ...duplicate })}>{t("编辑已有标签")}</Button>} />}
           <label>{t("上级标签")}<Select
               value={draft.parent ?? 0}
               options={[
@@ -172,29 +207,37 @@ export function RulesDialog({
             <Button
               type="primary"
               disabled={
+                saving || Boolean(duplicate) ||
                 !draft.name.trim() ||
                 reserved ||
                 !shortcutValid ||
                 Boolean(state.tagError)
               }
-              onClick={() => {
-                void send({
+              loading={saving}
+              onClick={() => { void perform(async () => {
+                const rule = {
+                  ...draft, name: draft.name.trim(), shortcut: draft.shortcut?.trim() || null,
+                };
+                await window.folder.command({
                   type: "save_rule",
-                  rule: {
-                    ...draft,
-                    name: draft.name.trim(),
-                    shortcut: draft.shortcut?.trim() || null,
-                  },
+                  rule,
                 });
-              }}
+                const latest = await window.folder.getState();
+                if (latest?.projectGeneration === state.projectGeneration) {
+                  const saved = latest.rules.find((entry) => entry.id === rule.id) ??
+                    duplicateRule(rule, latest.rules);
+                  if (saved) setDraft((current) => current === draft ? { ...saved } : current);
+                }
+              }); }}
             >{t("保存标签")}</Button>
             {draft.id !== 0 && (
               <Button
                 danger
-                onClick={() => {
-                  void send({ type: "delete_rule", id: draft.id });
+                disabled={saving}
+                onClick={() => { void perform(async () => {
+                  await window.folder.command({ type: "delete_rule", id: draft.id });
                   setDraft(blank(draft.tree));
-                }}
+                }); }}
               >{t("删除此标签及子级")}</Button>
             )}
           </div>
@@ -206,6 +249,17 @@ export function RulesDialog({
       <p className="rules-status" role="status">
         {translateBackend(state.message, locale)}
       </p>
+      <Modal title={t("合并重复标签")} open={mergeRevision !== null}
+        onCancel={() => { if (!saving) setMergeRevision(null); }}
+        okText={t("合并")} cancelText={t("取消")} confirmLoading={saving}
+        onOk={() => { void perform(async () => {
+          await window.folder.command({ type: "merge_duplicate_rules", expectedRevision: mergeRevision! });
+          setDraft(blank()); setMergeRevision(null);
+        }); }}>
+        <p>{t("同名标签将保留最早创建的标签及其快捷键和设置。子标签及素材标记会合并保留；合并后产生的重复子标签也会处理。")}</p>
+        <ul>{duplicates.map((group) => <li key={group[0]!.id}>{tagPath(group[0]!.id, state.rules)} × {group.length}</li>)}</ul>
+        {error && <Alert type="error" title={translateBackend(error, locale)} />}
+      </Modal>
     </Modal>
   );
 }

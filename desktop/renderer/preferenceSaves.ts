@@ -1,7 +1,7 @@
 import type { Command } from "../shared/protocol";
 
 export type PreferenceCommand = Extract<Command, {
-  type: "language" | "appearance" | "autoplay" | "idle_render" | "idle_delay";
+  type: "language" | "appearance" | "fullscreen_default" | "autoplay" | "idle_render" | "idle_delay";
 }>;
 export type SavePreference = (command: PreferenceCommand) => Promise<boolean>;
 

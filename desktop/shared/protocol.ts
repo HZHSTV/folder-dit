@@ -88,7 +88,8 @@ export interface OrganizeMove {
 }
 export interface AppState {
   mediaTools: { checking: boolean; error: string | null; platform: string };
-  appearance: { mode: AppearanceMode; language: Language; error: string | null };
+  appearance: { mode: AppearanceMode; language: Language; fullscreen: boolean; error: string | null };
+  rulesRevision: string;
   /** Host: absolute project root. Guest: display name only, never a filesystem destination. */
   projectRoot: string | null;
   projectGeneration: number;
@@ -125,6 +126,8 @@ export type Command =
   | { type: 'check_media_tools' }
   | { type: 'appearance'; mode: AppearanceMode }
   | { type: 'language'; language: Language }
+  | { type: 'fullscreen_default'; enabled: boolean }
+  | { type: 'merge_duplicate_rules'; expectedRevision: string }
   | { type: 'refresh' }
   | { type: 'prepare_organization' }
   | { type: 'execute_organization' }
@@ -171,6 +174,8 @@ export type BackendCommand = Command
   | { type: 'proxy_location'; path: string }
   | { type: 'import_database'; path: string }
   | { type: 'export_database'; path: string }
+  | { type: 'import_preset'; path: string }
+  | { type: 'export_preset'; path: string }
   | { type: 'export_range'; path: string }
   | { type: 'snapshot' }
   | { type: 'shutdown' };
@@ -202,6 +207,9 @@ export interface DesktopAPI {
   chooseProxyLocation(useProject: boolean): Promise<void>;
   importDatabase(): Promise<void>;
   exportDatabase(): Promise<void>;
+  /** True only when the native picker selected a file and the import succeeded. */
+  importPreset(): Promise<boolean>;
+  exportPreset(): Promise<void>;
   exportRange(): Promise<void>;
   shutdown(): Promise<void>;
   getState(): Promise<AppState | null>;

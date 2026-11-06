@@ -7,13 +7,13 @@ const BROWSER_USAGE: &str = "用法：folder browser [--no-open] [--project <项
 
 fn print_usage() {
     println!(
-        "Folder DIT\n\n用法:\n  folder                     在默认浏览器打开本地界面\n  folder browser [--no-open] [--project <项目目录>]\n                             启动本地浏览器界面，可直接打开项目\n  folder gui                 打开旧版原生界面（需 native-gui 功能）\n  folder init <项目目录>   注册项目并扫描素材\n  folder scan <项目目录>   重新扫描并输出素材列表\n  folder projects            显示已注册项目\n  folder ipc                 启动本地 JSONL IPC 服务\n  folder help                显示帮助\n"
+        "Folder DIT\n\n用法:\n  folder                     打开 GPUI 原生桌面界面（macOS/Windows）\n  folder desktop [--project <项目目录>]\n                             启动原生桌面界面，可直接打开项目\n  folder browser [--no-open] [--project <项目目录>]\n                             启动本地浏览器界面，可直接打开项目\n  folder gui                 打开旧版原生界面（需 native-gui 功能）\n  folder init <项目目录>   注册项目并扫描素材\n  folder scan <项目目录>   重新扫描并输出素材列表\n  folder projects            显示已注册项目\n  folder ipc                 启动本地 JSONL IPC 服务\n  folder help                显示帮助\n"
     );
 }
 
 pub(crate) fn run() {
     if env::args().len() == 1 {
-        if let Err(error) = crate::browser::run(true, None) {
+        if let Err(error) = run_desktop(None) {
             eprintln!("启动界面失败：{error}");
             std::process::exit(1);
         }
@@ -24,6 +24,18 @@ pub(crate) fn run() {
     let command = args.next().unwrap_or_else(|| "help".to_string());
 
     let result = match command.as_str() {
+        "desktop" => parse_browser_options(args).and_then(|options| {
+            if !options.auto_open {
+                return Err("desktop 不支持 --no-open；请使用 browser --no-open".into());
+            }
+            run_desktop(
+                options
+                    .project
+                    .as_deref()
+                    .map(canonical_project_path)
+                    .transpose()?,
+            )
+        }),
         "browser" => parse_browser_options(args).and_then(|options| {
             let project = options
                 .project
@@ -63,6 +75,23 @@ pub(crate) fn run() {
         eprintln!();
         print_usage();
         std::process::exit(1);
+    }
+}
+
+fn run_desktop(project: Option<PathBuf>) -> Result<(), String> {
+    #[cfg(all(
+        feature = "gpui-desktop",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    {
+        crate::desktop::run(project)
+    }
+    #[cfg(not(all(
+        feature = "gpui-desktop",
+        any(target_os = "macos", target_os = "windows")
+    )))]
+    {
+        crate::browser::run(true, project)
     }
 }
 

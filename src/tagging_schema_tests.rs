@@ -1,4 +1,147 @@
 use super::*;
+// New writes reject duplicate siblings; legacy databases remain readable until
+// an explicit merge remaps their existing media endpoints.
+#[test]
+fn duplicate_siblings_reject_new_writes_but_legacy_merges_preserve_endpoints() {
+    let fixture = Fixture::new();
+    let rule = |id, parent, name: &str| TagRule {
+        id,
+        parent,
+        name: name.into(),
+        tree: TagTree::Category,
+        shortcut: None,
+        order: 0,
+        ignore_short_media: None,
+    };
+    let mut store = TagStore::default();
+    let root = store.upsert(rule(0, None, "Nature")).unwrap();
+    assert!(store.upsert(rule(0, None, " nature ")).is_err());
+    let child = store.upsert(rule(0, Some(root), "Nature")).unwrap();
+    let mut shot = rule(0, None, "Nature");
+    shot.tree = TagTree::Shot;
+    assert!(store.upsert(shot).is_ok());
+    let other = store.upsert(rule(0, None, "Other")).unwrap();
+    assert!(store.upsert(rule(other, None, "NATURE")).is_err());
+    store.rules.extend([
+        rule(50, None, " nature "),
+        rule(51, Some(50), "Nature"),
+        rule(52, Some(51), "Birds"),
+    ]);
+    store.marks.insert(
+        "one.mov".into(),
+        TagMark {
+            category: vec![50, 51, 52],
+            shot: vec![],
+        },
+    );
+    store.marks.insert(
+        "two.mov".into(),
+        TagMark {
+            category: vec![root, child],
+            shot: vec![],
+        },
+    );
+    store
+        .display_labels
+        .insert("one.mov".into(), "My bird".into());
+    store.save_sqlite_refresh(&fixture.database()).unwrap();
+    let media_id = store.media_records[Path::new("one.mov")].id;
+    let mut loaded = TagStore::load_sqlite(&fixture.database()).unwrap();
+    let before = loaded.rules_revision();
+    assert_eq!(loaded.merge_duplicate_rules().unwrap(), 2);
+    assert_ne!(before, loaded.rules_revision());
+    assert_eq!(
+        loaded.marks[Path::new("one.mov")].category,
+        vec![root, child, 52]
+    );
+    assert_eq!(
+        loaded
+            .rules
+            .iter()
+            .find(|rule| rule.id == 52)
+            .unwrap()
+            .parent,
+        Some(child)
+    );
+    assert_eq!(loaded.merge_duplicate_rules().unwrap(), 0);
+    loaded.save_sqlite_refresh(&fixture.database()).unwrap();
+    let loaded = TagStore::load_sqlite(&fixture.database()).unwrap();
+    assert_eq!(loaded.media_records[Path::new("one.mov")].id, media_id);
+    assert_eq!(loaded.display_label(Path::new("one.mov")), Some("My bird"));
+    assert_eq!(
+        loaded.marks[Path::new("two.mov")].category,
+        vec![root, child]
+    );
+}
+
+#[test]
+fn preset_rules_remap_ids_by_hierarchy_and_reject_conflicts_atomically() {
+    let rule = |id, parent, name: &str, shortcut: Option<&str>| TagRule {
+        id,
+        parent,
+        name: name.into(),
+        tree: TagTree::Category,
+        shortcut: shortcut.map(String::from),
+        order: 0,
+        ignore_short_media: None,
+    };
+    let mut store = TagStore::default();
+    let existing = store.upsert(rule(0, None, "Existing", Some("A"))).unwrap();
+    let root = store.upsert(rule(0, None, "Nature", Some("B"))).unwrap();
+    let rules = vec![
+        rule(99, Some(1), "Birds", Some("C")),
+        rule(1, None, "nature", None),
+    ];
+    assert_eq!(store.import_rules(&rules).unwrap(), 1);
+    assert_eq!(
+        store
+            .rules
+            .iter()
+            .find(|rule| rule.name == "Birds")
+            .unwrap()
+            .parent,
+        Some(root)
+    );
+    assert_eq!(store.shortcut_target("A"), Some(existing));
+    assert_eq!(store.shortcut_target("B"), None);
+    assert_eq!(store.import_rules(&rules).unwrap(), 0);
+    let before = store.rules.clone();
+    for invalid in [
+        vec![rule(1, None, "New", Some("A"))],
+        vec![rule(1, None, "Reserved", Some("I"))],
+        vec![rule(1, None, "Reserved", Some("O"))],
+        vec![
+            rule(1, Some(2), "Cycle", None),
+            rule(2, Some(1), "Cycle2", None),
+        ],
+        vec![
+            rule(1, None, "Duplicate", None),
+            rule(2, None, " duplicate ", None),
+        ],
+        vec![
+            rule(1, None, "Valid", None),
+            rule(2, Some(88), "Orphan", None),
+        ],
+    ] {
+        assert!(store.import_rules(&invalid).is_err());
+        assert_eq!(store.rules, before);
+    }
+    let birds = store
+        .rules
+        .iter()
+        .find(|rule| rule.name == "Birds")
+        .unwrap()
+        .id;
+    let swapped = vec![
+        rule(1, None, "Existing", Some("C")),
+        rule(2, None, "Nature", Some("B")),
+        rule(3, Some(2), "Birds", Some("A")),
+    ];
+    store.import_rules(&swapped).unwrap();
+    assert_eq!(store.shortcut_target("C"), Some(existing));
+    assert_eq!(store.shortcut_target("A"), Some(birds));
+    assert_eq!(store.shortcut_target("B"), Some(root));
+}
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 static NEXT: AtomicU64 = AtomicU64::new(0);

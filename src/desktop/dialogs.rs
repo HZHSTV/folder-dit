@@ -1,0 +1,673 @@
+use super::*;
+
+fn dialog_body() -> Div {
+    div().v_flex().min_w_0().p_2().gap_4()
+}
+
+fn dialog_row() -> Div {
+    div().h_flex().items_center().flex_wrap().py_1().gap_3()
+}
+
+fn dialog_action(id: impl Into<ElementId>) -> Button {
+    Button::new(id).h(px(36.)).px_4()
+}
+
+fn dialog_field(label: &'static str, input: impl IntoElement) -> Div {
+    div().v_flex().gap_2().child(label).child(input)
+}
+
+impl Desktop {
+    fn dialog_command_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        command: Value,
+        cx: &Context<Self>,
+    ) -> Button {
+        self.command_button(id, label, command, cx)
+            .h(px(36.))
+            .px_4()
+    }
+
+    fn dialog_file_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        name: &'static str,
+        cx: &Context<Self>,
+    ) -> Button {
+        self.dialog_button(id, label, name, cx).h(px(36.)).px_4()
+    }
+
+    pub(super) fn overlay(&self, window: &mut Window, cx: &Context<Self>) -> impl IntoElement {
+        let title = match self.panel {
+            Some(Panel::Settings) => self.t("Preferences", "偏好设置"),
+            Some(Panel::Tags) => self.t("Tag rules and shortcuts", "标签规则与快捷键"),
+            Some(Panel::Sharing) => self.t("Local-network collaboration", "局域网协作"),
+            Some(Panel::Video) => self.t("Video processing", "视频处理"),
+            Some(Panel::Tools) => self.t("FFmpeg video tools", "FFmpeg 视频工具"),
+            Some(Panel::Proxy) => self.t("Proxy location", "代理位置"),
+            Some(Panel::Organize) => {
+                self.t("Organize by category and shot", "按分类与镜头整理目录")
+            }
+            _ => self.t("Confirm", "确认"),
+        };
+        let content = match self.panel {
+            Some(Panel::Settings) => self.settings(cx).into_any_element(),
+            Some(Panel::Tags) => self.rules(cx).into_any_element(),
+            Some(Panel::Sharing) => self.sharing(cx).into_any_element(),
+            Some(Panel::Video) => self.video_settings(cx).into_any_element(),
+            Some(Panel::Tools) => self.tools(cx).into_any_element(),
+            Some(Panel::Proxy) => self.proxy(cx).into_any_element(),
+            Some(Panel::Organize) => self.organization(cx).into_any_element(),
+            _ => self.confirmation(cx).into_any_element(),
+        };
+        let _ = window;
+        div()
+            .absolute()
+            .occlude()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::black().opacity(0.55))
+            .child(
+                div()
+                    .id("dialog")
+                    .occlude()
+                    .v_flex()
+                    .w(px(
+                        if matches!(self.panel, Some(Panel::Tags | Panel::Organize)) {
+                            900.
+                        } else {
+                            560.
+                        },
+                    ))
+                    .max_w(relative(0.95))
+                    .max_h(relative(0.9))
+                    .p_6()
+                    .gap_5()
+                    .bg(cx.theme().background)
+                    .rounded_lg()
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .h_flex()
+                            .flex_none()
+                            .justify_between()
+                            .items_center()
+                            .child(div().text_lg().font_weight(FontWeight::BOLD).child(title))
+                            .child(
+                                dialog_action("close-dialog")
+                                    .w(px(36.))
+                                    .px_0()
+                                    .label("×")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_panel();
+                                        this.confirm = None;
+                                        this.focus.focus(window);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("dialog-content")
+                            .overflow_y_scroll()
+                            .min_h_0()
+                            .child(content)
+                            .when_some(self.error.clone(), |content, error| {
+                                content
+                                    .child(div().p_3().text_color(cx.theme().danger).child(error))
+                            }),
+                    )
+                    .child(
+                        dialog_row().flex_none().justify_end().when(self.panel == Some(Panel::Video), |footer| {
+                            footer.child(dialog_action("save-video").min_w(px(80.)).primary().label(self.t("Save", "保存"))
+                                .disabled(self.state()["exporting"] == true)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let command = json!({"type":"video_acceleration", "decode":this.video_draft["decode"], "encode":this.video_draft["encode"]});
+                                    match this.host.command(command, &this.video_context) {
+                                        Ok(()) => this.panel = None,
+                                        Err(error) => this.error = Some(error),
+                                    }
+                                    cx.notify();
+                                })))
+                        }).child(
+                            dialog_action("done-dialog")
+                                .min_w(px(80.))
+                                .label(self.t("Done", "完成"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_panel();
+                                    this.focus.focus(window);
+                                    cx.notify();
+                                })),
+                        ),
+                    ),
+            )
+    }
+
+    fn settings(&self, cx: &Context<Self>) -> impl IntoElement {
+        let mut content = dialog_body();
+        let mut appearance = div()
+            .h_flex()
+            .items_center()
+            .px_3()
+            .py_1()
+            .gap_3()
+            .child(div().w(px(88.)).child(self.t("Appearance", "外观")));
+        for (mode, label) in [
+            ("auto", self.t("System", "跟随系统")),
+            ("light", self.t("Light", "浅色")),
+            ("dark", self.t("Dark", "深色")),
+        ] {
+            appearance = appearance.child(
+                self.dialog_command_button(
+                    SharedString::from(format!("appearance-{mode}")),
+                    label,
+                    json!({"type":"appearance","mode":mode}),
+                    cx,
+                )
+                .h(px(36.))
+                .px_4()
+                .selected(self.state()["appearance"]["mode"] == mode),
+            );
+        }
+        content = content.child(appearance);
+        let mut language = div()
+            .h_flex()
+            .items_center()
+            .px_3()
+            .py_1()
+            .gap_3()
+            .child(div().w(px(88.)).child(self.t("Language", "语言")));
+        for (value, label) in [
+            ("auto", self.t("System", "跟随系统")),
+            ("en", "English"),
+            ("zh-CN", "简体中文"),
+        ] {
+            language = language.child(
+                self.dialog_command_button(
+                    SharedString::from(format!("language-{value}")),
+                    label,
+                    json!({"type":"language","language":value}),
+                    cx,
+                )
+                .h(px(36.))
+                .px_4()
+                .selected(self.state()["appearance"]["language"] == value),
+            );
+        }
+        content = content.child(language);
+        for (id, title, current, kind) in [
+            (
+                "fullscreen-default",
+                self.t("Use fullscreen by default", "默认使用全屏"),
+                self.state()["appearance"]["fullscreen"] == true,
+                "fullscreen_default",
+            ),
+            (
+                "autoplay",
+                self.t("Autoplay videos", "自动播放视频"),
+                self.state()["preferences"]["autoplay"] == true,
+                "autoplay",
+            ),
+            (
+                "idle-render",
+                self.t("Prepare other videos while idle", "闲时准备其他视频代理"),
+                self.state()["preferences"]["idleRender"] == true,
+                "idle_render",
+            ),
+            (
+                "verify-copy",
+                self.t(
+                    "Verify copied files with hashes",
+                    "复制后校验文件内容（哈希）",
+                ),
+                self.state()["preferences"]["copyVerifyHash"] == true,
+                "copy_verification",
+            ),
+        ] {
+            content = content.child(
+                self.dialog_command_button(
+                    id,
+                    format!("{}  {title}", if current { "☑" } else { "☐" }),
+                    json!({"type":kind,"enabled":!current}),
+                    cx,
+                )
+                .w_full()
+                .h(px(40.))
+                .px_3()
+                .justify_start(),
+            );
+        }
+        content.child(
+            div()
+                .h_flex()
+                .px_3()
+                .py_1()
+                .gap_4()
+                .items_center()
+                .child(self.t("Idle delay (5–3600 seconds)", "闲时等待（5–3600 秒）"))
+                .child(Input::new(&self.inputs["idle"]).h(px(36.)).w(px(100.))),
+        )
+    }
+    fn video_settings(&self, cx: &Context<Self>) -> impl IntoElement {
+        let mut content = dialog_body();
+        for (field, title) in [
+            ("decode", self.t("Decode", "解码")),
+            ("encode", self.t("Encode", "编码")),
+        ] {
+            let mut row = dialog_row().px_3().child(div().w(px(88.)).child(title));
+            for (mode, label) in [
+                ("software", self.t("Software", "软件")),
+                ("hardware", self.t("Hardware", "硬件")),
+            ] {
+                row = row.child(
+                    dialog_action(SharedString::from(format!("{field}-{mode}")))
+                        .small()
+                        .label(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.video_draft[field] = json!(mode);
+                            cx.notify();
+                        }))
+                        .selected(self.video_draft[field] == mode),
+                );
+            }
+            content = content.child(row);
+        }
+        content
+    }
+    fn tools(&self, cx: &Context<Self>) -> impl IntoElement {
+        dialog_body()
+            .child(self.t(
+                "Video preview, export and audio playback require FFmpeg, ffprobe and ffplay.",
+                "视频预览、导出和音频播放需要 FFmpeg、ffprobe 与 ffplay。",
+            ))
+            .child(
+                self.state()["mediaTools"]["error"]
+                    .as_str()
+                    .unwrap_or(self.t("Video tools are ready.", "视频工具已就绪。"))
+                    .to_owned(),
+            )
+            .child(
+                dialog_row()
+                    .child(self.dialog_file_button(
+                        "tools",
+                        self.t("Choose ffmpeg…", "选择 ffmpeg…"),
+                        "chooseMediaTools",
+                        cx,
+                    ))
+                    .child(self.dialog_command_button(
+                        "check-tools",
+                        self.t("Recheck", "重新检测"),
+                        json!({"type":"check_media_tools"}),
+                        cx,
+                    )),
+            )
+    }
+    fn proxy(&self, cx: &Context<Self>) -> impl IntoElement {
+        dialog_body()
+            .child(self.t(
+                "Choose a local folder for proxy video files.",
+                "选择本地文件夹保存代理视频。",
+            ))
+            .child(
+                dialog_row()
+                    .child(
+                        dialog_action("project-proxy")
+                            .label(self.t("Use project folder", "使用项目文件夹"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dialog("chooseProxyLocation", true);
+                                cx.notify();
+                            })),
+                    )
+                    .child(self.dialog_file_button(
+                        "custom-proxy",
+                        self.t("Choose folder…", "选择文件夹…"),
+                        "chooseProxyLocation",
+                        cx,
+                    )),
+            )
+    }
+    fn organization(&self, cx: &Context<Self>) -> impl IntoElement {
+        let mut content = dialog_body().child(self.t(
+            "Review physical file moves before executing. Existing files are never overwritten.",
+            "执行前请检查实际文件移动计划；不会覆盖已有文件。",
+        ));
+        for entry in self.state()["organizePlan"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            content = content.child(
+                div()
+                    .h_flex()
+                    .flex_wrap()
+                    .px_3()
+                    .py_2()
+                    .gap_3()
+                    .child(entry["source"].as_str().unwrap_or("").to_owned())
+                    .child("→")
+                    .child(entry["destination"].as_str().unwrap_or("").to_owned())
+                    .child(entry["error"].as_str().unwrap_or("").to_owned()),
+            );
+        }
+        let enabled = self.state()["preferences"]["copyVerifyHash"] == true;
+        content
+            .child(
+                self.dialog_command_button(
+                    "verify-organization",
+                    format!(
+                        "{} {}",
+                        if enabled { "☑" } else { "☐" },
+                        self.t(
+                            "Verify copied file contents (hash)",
+                            "复制后校验文件内容（哈希）"
+                        )
+                    ),
+                    json!({"type":"copy_verification","enabled":!enabled}),
+                    cx,
+                )
+                .justify_start()
+                .h(px(40.)),
+            )
+            .child(
+                dialog_row()
+                    .child(self.dialog_command_button(
+                        "refresh-plan",
+                        self.t("Regenerate plan", "重新生成计划"),
+                        json!({"type":"prepare_organization"}),
+                        cx,
+                    ))
+                    .child(
+                        self.dialog_command_button(
+                            "execute-plan",
+                            self.t("Execute movable items", "执行可移动项"),
+                            json!({"type":"execute_organization"}),
+                            cx,
+                        )
+                        .disabled(
+                            self.state()["organizing"] == true
+                                || self.state()["organizePlan"]
+                                    .as_array()
+                                    .is_none_or(|plan| plan.is_empty()),
+                        ),
+                    )
+                    .child(self.dialog_command_button(
+                        "cancel-plan",
+                        self.t("Cancel", "取消"),
+                        json!({"type":"cancel_organization"}),
+                        cx,
+                    )),
+            )
+    }
+    pub(super) fn close_panel(&mut self) {
+        if self.panel == Some(Panel::Organize) {
+            self.send(json!({"type":"close_organization"}));
+        }
+        if self.panel == Some(Panel::Proxy) {
+            self.send(json!({"type":"close_proxy_dialog"}));
+        }
+        self.panel = None;
+    }
+
+    fn sharing(&self, cx: &Context<Self>) -> impl IntoElement {
+        let session = &self.snapshot["session"];
+        let mut content=dialog_body().child(self.t("Friends open the invitation in a browser on your trusted local network. Keep this app running.","朋友可在可信局域网内使用浏览器打开邀请链接，请保持此应用运行。"));
+        if session["sharing"] == true {
+            let url = session["inviteUrl"].as_str().unwrap_or("").to_owned();
+            content = content.child(url.clone()).child(
+                dialog_row()
+                    .child(
+                        dialog_action("copy-invite")
+                            .small()
+                            .label(self.t("Copy invitation", "复制邀请链接"))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))
+                            }),
+                    )
+                    .child(
+                        dialog_action("stop-sharing")
+                            .small()
+                            .label(self.t("Stop sharing", "停止共享"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Err(error) = this.host.sharing(None, &this.snapshot) {
+                                    this.error = Some(error);
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            );
+        } else {
+            for (index, address) in session["addresses"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .enumerate()
+            {
+                let address = address.to_owned();
+                content = content.child(
+                    dialog_action(("share", index))
+                        .justify_start()
+                        .label(format!(
+                            "{} {address}",
+                            self.t("Share on", "在此地址开启共享")
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Err(error) =
+                                this.host.sharing(Some(address.clone()), &this.snapshot)
+                            {
+                                this.error = Some(error);
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+        content
+    }
+
+    fn rules(&self, cx: &Context<Self>) -> impl IntoElement {
+        let mut list = div()
+            .id("rules-list")
+            .v_flex()
+            .w(relative(0.44))
+            .flex_shrink_0()
+            .max_h(px(500.))
+            .overflow_y_scroll()
+            .p_2()
+            .gap_2();
+        for (tree, title) in [
+            ("category", self.t("Categories", "分类")),
+            ("shot", self.t("Shot tags", "镜头类别")),
+        ] {
+            list=list.child(dialog_row().px_2().justify_between().child(title)
+                .child(dialog_action(SharedString::from(format!("new-{tree}"))).w(px(36.)).px_0().label("+").on_click(cx.listener(move |this,_,window,cx|{
+                    this.edit_rule(json!({"id":0,"tree":tree,"parent":null,"name":"","shortcut":null,"order":0,"ignoreShortMedia":null}),window,cx);
+                }))));
+            for rule in self.state()["rules"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|rule| rule["tree"] == tree)
+            {
+                let selected = rule["id"] == self.rule["id"];
+                let rule = rule.clone();
+                let id = rule["id"].as_u64().unwrap_or(0);
+                list = list.child(
+                    dialog_action(("rule", id))
+                        .small()
+                        .w_full()
+                        .justify_start()
+                        .label(self.tag_path(id))
+                        .selected(selected)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.edit_rule(rule.clone(), window, cx)
+                        })),
+                );
+            }
+        }
+        let mut editor = div().v_flex().flex_1().min_w_0().p_3().gap_3();
+        if self.rule.is_object() {
+            let tree = self.rule["tree"].as_str().unwrap_or("category");
+            editor = editor
+                .child(self.t("Tree", "所属树"))
+                .child(dialog_row().px_3().child(self.t(
+                    if tree == "category" {
+                        "Category"
+                    } else {
+                        "Shot type"
+                    },
+                    if tree == "category" {
+                        "分类"
+                    } else {
+                        "镜头类别"
+                    },
+                )))
+                .child(self.t("Parent tag", "上级标签"))
+                .child(
+                    dialog_action("parent-selector")
+                        .w_full()
+                        .justify_start()
+                        .label(
+                            self.rule["parent"]
+                                .as_u64()
+                                .map(|id| self.tag_path(id))
+                                .unwrap_or_else(|| self.t("Root tag", "根标签").into()),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.rule_parent_open = !this.rule_parent_open;
+                            cx.notify();
+                        })),
+                );
+            if self.rule_parent_open {
+                let mut parents = div()
+                    .id("parents")
+                    .v_flex()
+                    .max_h(px(200.))
+                    .overflow_y_scroll()
+                    .p_2()
+                    .gap_2()
+                    .child(
+                        dialog_action("root-parent")
+                            .small()
+                            .w_full()
+                            .justify_start()
+                            .label(self.t("Root tag", "根标签"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.rule["parent"] = Value::Null;
+                                this.rule_parent_open = false;
+                                cx.notify();
+                            })),
+                    );
+                for rule in self.state()["rules"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| r["tree"] == self.rule["tree"])
+                {
+                    let id = rule["id"].as_u64().unwrap_or(0);
+                    if id == self.rule["id"].as_u64().unwrap_or(0) {
+                        continue;
+                    }
+                    parents = parents.child(
+                        dialog_action(("parent", id))
+                            .small()
+                            .w_full()
+                            .justify_start()
+                            .label(self.tag_path(id))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.rule["parent"] = json!(id);
+                                this.rule_parent_open = false;
+                                cx.notify();
+                            })),
+                    );
+                }
+                editor = editor.child(parents);
+            }
+            editor=editor.child(dialog_field(self.t("Name", "名称"), Input::new(&self.inputs["name"]).h(px(36.))))
+                .child(dialog_field(self.t("Shortcut", "快捷键"), Input::new(&self.inputs["shortcut"]).h(px(36.))))
+                .child(dialog_field(self.t("Sort order", "排序顺序"), Input::new(&self.inputs["order"]).h(px(36.))))
+                .child(dialog_row()
+                    .child(dialog_action("save-rule").disabled(self.rule_saving.is_some()).primary().label(self.t("Save tag", "保存标签")).on_click(cx.listener(|this,_,_,cx|{
+                        let mut rule=this.rule.clone();
+                        rule["name"]=json!(this.value("name",cx));
+                        let shortcut=this.value("shortcut",cx);
+                        rule["shortcut"]=if shortcut.trim().is_empty(){Value::Null}else{json!(shortcut)};
+                        let Ok(order)=this.value("order",cx).parse::<i32>() else {this.error=Some(this.t("Enter a whole-number sort order.","排序顺序须为整数。").into());cx.notify();return;};
+                        rule["order"]=json!(order);
+                        if let Err(error)=this.host.command(json!({"type":"save_rule","rule":rule}),&this.rule_context){this.error=Some(error);}else{this.rule_saving=Some(rule);}
+                        cx.notify();
+                    })))
+                    .child(dialog_action("child-rule").label(self.t("Add child", "添加子标签")).disabled(self.rule["id"]==0).on_click(cx.listener(|this,_,window,cx|{
+                        this.edit_rule(json!({"id":0,"tree":this.rule["tree"],"parent":this.rule["id"],"name":"","shortcut":null,"order":0,"ignoreShortMedia":null}),window,cx);
+                    }))))
+                .child(dialog_action("delete-rule").label(self.t("Delete tag and children…", "删除标签及子标签…")).disabled(self.rule["id"]==0).on_click(cx.listener(|this,_,_,cx|{
+                    this.confirm=Some((this.t("Delete this tag and its children, including media assignments?", "删除此标签、子标签及对应素材标记？").into(),json!({"type":"delete_rule","id":this.rule["id"]}),this.rule_context.clone()));this.panel=Some(Panel::Confirm);cx.notify();
+                })));
+        }
+        dialog_body().child(div().h_flex().items_start().gap_6().child(list).child(editor))
+            .child(dialog_row()
+                .child(self.dialog_file_button("import-preset",self.t("Import tag preset…", "导入标签预设…"),"importPreset",cx))
+                .child(self.dialog_file_button("export-preset",self.t("Export tag preset…", "导出标签预设…"),"exportPreset",cx))
+                .child(dialog_action("merge-tags").disabled(!self.has_duplicate_rules()).small().label(self.t("Merge duplicate tags…", "合并重复标签…")).on_click(cx.listener(|this,_,_,cx|{
+                    this.confirm=Some((this.t("Merge duplicate sibling tags and preserve their media assignments?", "合并同级重复标签并保留素材标记？").into(),json!({"type":"merge_duplicate_rules","expectedRevision":this.state()["rulesRevision"]}),this.snapshot.clone()));this.panel=Some(Panel::Confirm);cx.notify();
+                }))))
+            .child(self.t("Presets contain tags and shortcuts only. Legacy I/O shortcuts are omitted on export.","预设仅包含标签与快捷键，导出时会略去旧版 I/O 快捷键。"))
+    }
+
+    pub(super) fn edit_rule(&mut self, rule: Value, window: &mut Window, cx: &mut Context<Self>) {
+        for (key, value) in [
+            ("name", rule["name"].as_str().unwrap_or("").to_owned()),
+            (
+                "shortcut",
+                rule["shortcut"].as_str().unwrap_or("").to_owned(),
+            ),
+            ("order", rule["order"].to_string()),
+        ] {
+            self.set_value(key, value, window, cx);
+        }
+        self.rule_parent_open = false;
+        self.rule = rule;
+        self.rule_context = self.snapshot.clone();
+        cx.notify();
+    }
+
+    fn confirmation(&self, cx: &Context<Self>) -> impl IntoElement {
+        dialog_body()
+            .child(
+                self.confirm
+                    .as_ref()
+                    .map(|(message, _, _)| message.clone())
+                    .unwrap_or_default(),
+            )
+            .child(
+                dialog_row()
+                    .child(
+                        dialog_action("confirm")
+                            .primary()
+                            .label(self.t("Confirm", "确认"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some((_, command, snapshot)) = this.confirm.take()
+                                    && let Err(error) = this.host.command(command, &snapshot)
+                                {
+                                    this.error = Some(error);
+                                }
+                                this.panel = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        dialog_action("cancel")
+                            .label(self.t("Cancel", "取消"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm = None;
+                                this.panel = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+}

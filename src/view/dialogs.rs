@@ -31,13 +31,25 @@ impl FolderApp {
 
     pub(crate) fn show_tag_rules(&mut self, context: &egui::Context) {
         if !self.controller.model.show_rules {
+            self.view.tag_merge_confirmation = None;
             return;
         }
         if self.controller.model.project_root.is_none() || self.controller.model.tag_path.is_none()
         {
             self.controller.model.show_rules = false;
+            self.view.tag_merge_confirmation = None;
             self.controller.model.message = "请先打开项目，再创建或编辑标签规则".into();
             return;
+        }
+        if self
+            .view
+            .tag_merge_confirmation
+            .as_ref()
+            .is_some_and(|confirmation| {
+                confirmation.generation != self.controller.model.scan_generation
+            })
+        {
+            self.view.tag_merge_confirmation = None;
         }
         let mut open = self.controller.model.show_rules;
         egui::Window::new("标签规则与快捷键")
@@ -45,8 +57,25 @@ impl FolderApp {
             .default_size([900.0, 640.0])
             .resizable(true)
             .show(context, |ui| {
+                if self.view.tag_merge_confirmation.is_some() { ui.disable(); }
                 ui.label("分类和镜头类别使用独立标签树。选择左侧标签可编辑；新增根标签或子标签后，在右侧填写并保存。");
                 ui.label("快捷键支持 A–Z、0–9 和 Ctrl / Alt / Shift / Cmd 组合。R 用于生成显示名称，D 用于删除，不能分配给标签。");
+                let mut names = std::collections::HashSet::new();
+                let duplicate_count = self.controller.model.tags.rules.iter().filter(|rule| {
+                    !names.insert((rule.tree, rule.parent, folder::tagging::tag_name_key(&rule.name)))
+                }).count();
+                if duplicate_count > 0 {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(egui::Color32::YELLOW, format!("发现 {duplicate_count} 个同级重复标签"));
+                        if ui.button("查看并合并").clicked() {
+                            self.view.tag_merge_confirmation = Some(TagMergeConfirmation {
+                                generation: self.controller.model.scan_generation,
+                                revision: self.controller.model.tags.rules_revision(),
+                                duplicate_count,
+                            });
+                        }
+                    });
+                }
                 ui.add_space(8.0);
                 ui.columns(2, |columns| {
                     columns[0].set_min_width(390.0);
@@ -144,6 +173,39 @@ impl FolderApp {
                 });
             });
         self.controller.model.show_rules = open;
+        if !open {
+            self.view.tag_merge_confirmation = None;
+        }
+        self.show_tag_merge_confirmation(context);
+    }
+
+    fn show_tag_merge_confirmation(&mut self, context: &egui::Context) {
+        let Some(confirmation) = &self.view.tag_merge_confirmation else {
+            return;
+        };
+        let response = egui::Modal::new(egui::Id::new("tag-merge-confirmation"))
+            .show(context, |ui| {
+                ui.set_width(420.0);
+                ui.heading("合并重复标签");
+                ui.label(format!("当前有 {} 个同级重复标签（忽略首尾空白及英文字母大小写）。", confirmation.duplicate_count));
+                ui.label("最早创建的标签将保留 ID、快捷键和设置；其余重复标签的子标签和素材标记将转移到该标签，合并后重复的子标签也会递归处理。");
+                ui.label("源文件和显示名称保持不变。合并成功后将清空当前编辑草稿。");
+                ui.horizontal(|ui| {
+                    if ui.button("取消").clicked() { ui.close(); }
+                    ui.button("确认合并").clicked()
+                }).inner
+            });
+        let confirmed = response.inner;
+        if confirmed || response.should_close() {
+            let confirmation = self.view.tag_merge_confirmation.take().unwrap();
+            if confirmed
+                && let Err(error) = self
+                    .controller
+                    .merge_duplicate_rules(&confirmation.revision)
+            {
+                self.controller.model.message = error;
+            }
+        }
     }
     pub(crate) fn show_organize_plan(&mut self, context: &egui::Context) {
         if !self.controller.model.show_organize_plan {

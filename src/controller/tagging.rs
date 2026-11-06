@@ -1,6 +1,21 @@
 use super::*;
 
 impl Controller {
+    pub(crate) fn merge_duplicate_rules(&mut self, expected: &str) -> Result<(), String> {
+        self.organization_guard()?;
+        if expected != self.model.tags.rules_revision() {
+            return Err("标签规则已更新，请重新查看后再合并".into());
+        }
+        let mut next = self.model.tags.clone();
+        next.merge_duplicate_rules()?;
+        if !self.commit_tags(next) {
+            return Err(self.model.message.clone());
+        }
+        self.model.draft_rule = empty_rule(TagTree::Category, None);
+        self.model.message = "重复标签已合并，子标签和素材标记已保留".into();
+        Ok(())
+    }
+
     pub(crate) fn load_tags(&mut self) {
         if self.organization_guard().is_err() {
             return;

@@ -28,13 +28,15 @@ pub enum Language {
     English,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppearanceConfig {
     version: u32,
     pub mode: AppearanceMode,
     #[serde(default)]
     pub language: Language,
+    #[serde(default)]
+    pub fullscreen: bool,
 }
 
 impl Default for AppearanceConfig {
@@ -43,6 +45,7 @@ impl Default for AppearanceConfig {
             version: 1,
             mode: AppearanceMode::default(),
             language: Language::default(),
+            fullscreen: false,
         }
     }
 }
@@ -107,6 +110,12 @@ pub fn save(path: &Path, mode: AppearanceMode) -> Result<(), String> {
 pub fn save_language(path: &Path, language: Language) -> Result<(), String> {
     let mut config = load_config(path)?;
     config.language = language;
+    save_config(path, &config)
+}
+
+pub fn save_fullscreen(path: &Path, enabled: bool) -> Result<(), String> {
+    let mut config = load_config(path)?;
+    config.fullscreen = enabled;
     save_config(path, &config)
 }
 
@@ -203,7 +212,7 @@ mod tests {
                 serde_json::from_slice(&fs::read(fixture.path()).unwrap()).unwrap();
             assert_eq!(
                 json,
-                serde_json::json!({"version":1,"mode":wire,"language":"auto"})
+                serde_json::json!({"version":1,"mode":wire,"language":"auto","fullscreen":false})
             );
             assert_eq!(
                 fs::read_dir(fixture.path().parent().unwrap())
@@ -288,5 +297,27 @@ mod tests {
         ] {
             assert!(override_path(path.as_os_str()).is_err());
         }
+    }
+
+    #[test]
+    fn fullscreen_defaults_off_and_all_preferences_preserve_each_other() {
+        let fixture = Fixture::new();
+        assert!(!load_config(&fixture.path()).unwrap().fullscreen);
+        save_fullscreen(&fixture.path(), true).unwrap();
+        save(&fixture.path(), AppearanceMode::Dark).unwrap();
+        save_language(&fixture.path(), Language::English).unwrap();
+        assert!(load_config(&fixture.path()).unwrap().fullscreen);
+        save_fullscreen(&fixture.path(), false).unwrap();
+        let config = load_config(&fixture.path()).unwrap();
+        assert_eq!(config.mode, AppearanceMode::Dark);
+        assert_eq!(config.language, Language::English);
+        fs::write(
+            fixture.path(),
+            r#"{"version":1,"mode":"auto","fullscreen":"yes"}"#,
+        )
+        .unwrap();
+        let original = fs::read(fixture.path()).unwrap();
+        assert!(save_fullscreen(&fixture.path(), true).is_err());
+        assert_eq!(fs::read(fixture.path()).unwrap(), original);
     }
 }

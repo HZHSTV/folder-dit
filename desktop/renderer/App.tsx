@@ -8,6 +8,7 @@ import {
   Modal,
   Select,
   Spin,
+  Tooltip,
 } from "antd";
 import zhCN from "antd/locale/zh_CN";
 import enUS from "antd/locale/en_US";
@@ -20,6 +21,8 @@ import {
   CheckOutlined,
   FolderOpenOutlined,
   PoweroffOutlined,
+  FullscreenOutlined,
+  FullscreenExitOutlined,
 } from "@ant-design/icons";
 import { useBackend } from "./useBackend";
 import { useKeyboard } from "./useKeyboard";
@@ -31,9 +34,12 @@ import { SessionDialog, useBrowserSession } from "./components/SessionDialog";
 import { RulesDialog } from "./components/RulesDialog";
 import { IdleDelayInput } from "./components/IdleDelayInput";
 import { useAppearance } from "./useAppearance";
+import { useFullscreen } from "./useFullscreen";
+import { duplicateGroups } from "./tagDuplicates";
 import { createPreferenceSaver, type PreferenceCommand } from "./preferenceSaves";
 
 type LanguagePreference = "auto" | "zh-CN" | "en";
+type AppMenu = "file" | "project" | "settings" | "workspace";
 export function App() {
   const [language, setLanguage] = useState<LanguagePreference>(() => {
     const saved = sessionStorage.getItem("folder-dit-language");
@@ -67,11 +73,19 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   } = useBackend();
   const [rulesOpen, setRulesOpen] = useState(false);
   const [nativeBusy, setNativeBusy] = useState(false);
-  const [menuOpen, setMenuOpen] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState<AppMenu | null>(null);
+  function changeMenu(menu: AppMenu, open: boolean) {
+    // Closing a previous dropdown must not dismiss the newly hovered menu.
+    setMenuOpen((current) => open ? menu : current === menu ? null : current);
+  }
+  function hoverMenu(menu: AppMenu) {
+    setMenuOpen((current) => current === null ? null : menu);
+  }
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sharingOpen, setSharingOpen] = useState(false);
   const session = useBrowserSession(run);
   const isHost = session?.role === "host";
+  const fullscreen = useFullscreen(isHost ? state?.appearance.fullscreen : undefined);
   const [preferenceSaving, setPreferenceSaving] = useState(false);
   const [savePreference] = useState(() => createPreferenceSaver(
     (command) => window.folder.command(command), setPreferenceSaving,
@@ -109,13 +123,16 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
     setRulesOpen(false);
     setVideoOpen(false);
   }, [state?.projectGeneration]);
-  async function native(action: () => Promise<void>) {
+  async function nativeAction<T>(action: () => Promise<T>): Promise<T> {
     setNativeBusy(true);
     try {
-      await run(action);
+      return await action();
     } finally {
       setNativeBusy(false);
     }
+  }
+  async function native(action: () => Promise<void>) {
+    await run(() => nativeAction(action));
   }
   const projectReady = Boolean(state?.projectRoot && !nativeBusy && !closed && !state.organizing);
   const tagReady = projectReady && !state?.tagError;
@@ -138,7 +155,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             <strong title={state?.projectRoot || undefined}>{projectName || t("尚未打开项目")}</strong>
           </div>
           <nav className="app-menu" aria-label={t("应用菜单")}>
-            <Dropdown open={menuOpen === "file"} onOpenChange={(open) => setMenuOpen(open ? "file" : null)} trigger={["click"]} menu={{
+            <Dropdown open={menuOpen === "file"} onOpenChange={(open) => changeMenu("file", open)} trigger={["click"]} menu={{
               items: [
                 { key: "open", label: t("选择项目文件夹…"), disabled: !isHost || nativeBusy || closed || state?.organizing },
                 { key: "refresh", label: t("刷新扫描"), disabled: !isHost || !projectReady || state?.scanning },
@@ -156,8 +173,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 if (key === "export") void native(() => window.folder.exportDatabase());
                 if (key === "close") void run(async () => { await window.folder.shutdown(); setClosed(true); });
               },
-            }}><Button type="text">{t("文件")}</Button></Dropdown>
-            <Dropdown open={menuOpen === "project"} onOpenChange={(open) => setMenuOpen(open ? "project" : null)} trigger={["click"]} menu={{
+            }}><Button type="text" onMouseEnter={() => hoverMenu("file")}>{t("文件")}</Button></Dropdown>
+            <Dropdown open={menuOpen === "project"} onOpenChange={(open) => changeMenu("project", open)} trigger={["click"]} menu={{
               items: [
                 { key: "rules", label: t("标签规则…"), disabled: !isHost || !tagReady },
                 { key: "labels", label: t("批量生成名称"), disabled: !isHost || !tagReady || state?.scanning },
@@ -169,10 +186,11 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 if (key === "labels") void send({ type: "generate_all_labels" });
                 if (key === "organize") void send({ type: "prepare_organization" });
               },
-            }}><Button type="text">{t("项目")}</Button></Dropdown>
-            <Dropdown open={menuOpen === "settings"} onOpenChange={(open) => setMenuOpen(open ? "settings" : null)} trigger={["click"]} menu={{
+            }}><Button type="text" onMouseEnter={() => hoverMenu("project")}>{t("项目")}</Button></Dropdown>
+            <Dropdown open={menuOpen === "settings"} onOpenChange={(open) => changeMenu("settings", open)} trigger={["click"]} menu={{
               items: [
                 { key: "preferences", label: t("偏好设置…"), disabled: !state || nativeBusy || closed },
+                { key: "rules", label: t("标签规则…"), disabled: !isHost || !tagReady },
                 { key: "video", label: t("视频处理…"), disabled: !configReady || state?.exporting },
                 { key: "proxy", label: t("代理位置…"), disabled: !isHost || !projectReady },
                 { key: "tools", label: t("FFmpeg 工具…"), disabled: !isHost || !state || nativeBusy || closed || state.exporting || state.organizing },
@@ -180,12 +198,13 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
               onClick: ({ key }) => {
                 setMenuOpen(null);
                 if (key === "preferences") setSettingsOpen(true);
+                if (key === "rules") setRulesOpen(true);
                 if (key === "video") { if (state) setVideoDraft(state.preferences.video); setVideoOpen(true); }
                 if (key === "proxy") void send({ type: "open_proxy_dialog" });
                 if (key === "tools") setToolsOpen(true);
               },
-            }}><Button type="text">{t("设置")}</Button></Dropdown>
-            <Dropdown open={menuOpen === "workspace"} onOpenChange={(open) => setMenuOpen(open ? "workspace" : null)} trigger={["click"]} menu={{
+            }}><Button type="text" onMouseEnter={() => hoverMenu("settings")}>{t("设置")}</Button></Dropdown>
+            <Dropdown open={menuOpen === "workspace"} onOpenChange={(open) => changeMenu("workspace", open)} trigger={["click"]} menu={{
               items: [
                 { key: "preset:balanced", label: t("均衡布局") },
                 { key: "preset:preview", label: t("预览优先") },
@@ -203,12 +222,21 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 else if (key.startsWith("panel:")) togglePanel(key.slice(6) as WorkspacePanel);
                 else applyPreset("balanced");
               },
-            }}><Button type="text" disabled={!state?.projectRoot || closed}>{t("工作区")}</Button></Dropdown>
+            }}><Button type="text" onMouseEnter={() => { if (state?.projectRoot && !closed) hoverMenu("workspace"); }} disabled={!state?.projectRoot || closed}>{t("工作区")}</Button></Dropdown>
             <Button type={session?.sharing ? "primary" : "text"} disabled={!session || closed || nativeBusy} onClick={() => setSharingOpen(true)}>
               {isHost ? session?.sharing ? t("正在共享") : t("局域网协作") : t("协作成员")}
             </Button>
+            <Tooltip title={fullscreen.supported ? (fullscreen.active ? t("退出全屏") : t("全屏")) : t("此浏览器不支持全屏，请使用浏览器的全屏菜单")}>
+              <Button type="text" aria-label={fullscreen.active ? t("退出全屏") : t("全屏")}
+                data-fullscreen-toggle
+                disabled={!fullscreen.supported} icon={fullscreen.active ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+                onClick={() => { void fullscreen.toggle(); }} />
+            </Tooltip>
           </nav>
         </header>
+        {isHost && !rulesOpen && duplicateGroups(state?.rules ?? []).length > 0 && <Alert className="app-alert" type="warning"
+          title={t("项目中存在重复标签")}
+          action={<Button disabled={!tagReady} onClick={() => setRulesOpen(true)}>{t("查看并合并")}</Button>} />}
         {error && (
           <Alert
             className="app-alert"
@@ -353,6 +381,11 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 options={[{ value: "auto", label: t("跟随系统") }, { value: "light", label: t("浅色") }, { value: "dark", label: t("深色") }]}
                 onChange={(mode) => { setAppearanceOpen(false); sendPreference({ type: "appearance", mode }); }} />
             </label>
+            <Checkbox disabled={preferenceSaving || Boolean(state?.appearance.error)} checked={state?.appearance.fullscreen ?? false}
+              onChange={(event) => { sendPreference({ type: "fullscreen_default", enabled: event.target.checked }); }}>
+              {t("默认使用全屏")}
+            </Checkbox>
+            <p className="muted">{t("浏览器可能在首次点击或按键后才允许全屏。按 Esc 可退出。")}</p>
             <Checkbox disabled={!configReady || preferenceSaving} checked={state?.preferences.autoplay ?? true} onChange={(event) => { sendPreference({ type: "autoplay", enabled: event.target.checked }); }}>{t("自动播放视频")}</Checkbox>
             <Checkbox disabled={!configReady || preferenceSaving} checked={state?.preferences.idleRender ?? true} onChange={(event) => { sendPreference({ type: "idle_render", enabled: event.target.checked }); }}>{t("闲时准备代理")}</Checkbox>
             <label className="setting-row"><span>{t("后台准备延迟（秒）")}</span>
@@ -367,7 +400,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
         {state && rulesOpen && (
           <RulesDialog
             state={state}
-            send={send}
+            nativeAction={nativeAction}
             close={() => setRulesOpen(false)}
           />
         )}
