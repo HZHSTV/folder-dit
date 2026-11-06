@@ -207,7 +207,8 @@ export interface DesktopAPI {
   chooseProxyLocation(useProject: boolean): Promise<void>;
   importDatabase(): Promise<void>;
   exportDatabase(): Promise<void>;
-  importPreset(): Promise<void>;
+  /** True only when the native picker selected a file and the import succeeded. */
+  importPreset(): Promise<boolean>;
   exportPreset(): Promise<void>;
   exportRange(): Promise<void>;
   shutdown(): Promise<void>;

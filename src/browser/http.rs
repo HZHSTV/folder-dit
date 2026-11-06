@@ -535,7 +535,10 @@ fn handle(
             value["ok"] = json!(true);
             drop(serial);
             match result {
-                Ok(()) => respond_json(request, 200, value),
+                Ok(applied) => {
+                    value["applied"] = json!(applied);
+                    respond_json(request, 200, value);
+                }
                 Err(error) => respond_result(request, Err(error)),
             }
         }

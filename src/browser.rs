@@ -27,7 +27,7 @@ pub(crate) struct NativeAction {
     pub(crate) use_project: bool,
     pub(crate) generation: Option<u64>,
     pub(crate) selection: Option<serde_json::Value>,
-    pub(crate) reply: mpsc::SyncSender<Result<(), String>>,
+    pub(crate) reply: mpsc::SyncSender<Result<bool, String>>,
 }
 
 pub(crate) fn run(auto_open: bool, project: Option<std::path::PathBuf>) -> Result<(), String> {
@@ -122,7 +122,7 @@ pub(super) fn session_token() -> Result<String, String> {
     Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
+fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<bool, String> {
     initialize_native_dialogs();
     let title = |chinese, english| {
         if action.language == folder::appearance::Language::English {
@@ -239,8 +239,9 @@ fn native_action(bridge: &Bridge, action: &NativeAction) -> Result<(), String> {
                 action.generation,
                 action.selection.clone(),
             )?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     })();
     let _ = bridge.command(json!({"type":"dialog", "open":false}));
     result

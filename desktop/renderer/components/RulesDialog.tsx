@@ -36,7 +36,7 @@ export function RulesDialog({
   close,
 }: {
   state: AppState;
-  nativeAction: (action: () => Promise<void>) => Promise<void>;
+  nativeAction: <T>(action: () => Promise<T>) => Promise<T>;
   close: () => void;
 }) {
   const { t, locale } = useI18n();
@@ -115,7 +115,11 @@ export function RulesDialog({
       onCancel={close}
       footer={<div className="rules-footer">
         <Button disabled={saving || state.scanning || Boolean(state.tagError)}
-          onClick={() => { void perform(async () => { await nativeAction(() => window.folder.importPreset()); setDraft(blank()); }); }}>{t("导入标签预设…")}</Button>
+          onClick={() => { void perform(async () => {
+            if (await nativeAction(() => window.folder.importPreset())) {
+              setDraft((current) => current === draft ? blank() : current);
+            }
+          }); }}>{t("导入标签预设…")}</Button>
         <Button disabled={saving || state.scanning || Boolean(state.tagError)}
           onClick={() => { void perform(() => nativeAction(() => window.folder.exportPreset())); }}>{t("导出标签预设…")}</Button>
         <Button className="rules-done" onClick={close}>{t("完成")}</Button>

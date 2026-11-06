@@ -115,10 +115,10 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
     setRulesOpen(false);
     setVideoOpen(false);
   }, [state?.projectGeneration]);
-  async function nativeAction(action: () => Promise<void>) {
+  async function nativeAction<T>(action: () => Promise<T>): Promise<T> {
     setNativeBusy(true);
     try {
-      await action();
+      return await action();
     } finally {
       setNativeBusy(false);
     }
