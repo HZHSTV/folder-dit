@@ -241,7 +241,7 @@ impl Desktop {
                 .justify_start(),
             );
         }
-        content = content.child(
+        content.child(
             div()
                 .h_flex()
                 .px_3()
@@ -250,33 +250,6 @@ impl Desktop {
                 .items_center()
                 .child(self.t("Idle delay (5–3600 seconds)", "闲时等待（5–3600 秒）"))
                 .child(Input::new(&self.inputs["idle"]).h(px(36.)).w(px(100.))),
-        );
-        content.child(
-            div()
-                .h_flex()
-                .px_3()
-                .py_1()
-                .gap_3()
-                .child(
-                    self.dialog_file_button(
-                        "settings-import-preset",
-                        self.t("Import tag preset…", "导入标签预设…"),
-                        "importPreset",
-                        cx,
-                    )
-                    .h(px(36.))
-                    .px_4(),
-                )
-                .child(
-                    self.dialog_file_button(
-                        "settings-export-preset",
-                        self.t("Export tag preset…", "导出标签预设…"),
-                        "exportPreset",
-                        cx,
-                    )
-                    .h(px(36.))
-                    .px_4(),
-                ),
         )
     }
     fn video_settings(&self, cx: &Context<Self>) -> impl IntoElement {

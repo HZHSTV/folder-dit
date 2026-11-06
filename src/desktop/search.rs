@@ -105,6 +105,7 @@ impl Desktop {
             return;
         };
         self.inputs["search"].update(cx, |input, cx| {
+            // EntityInputHandler replaces UTF-16 ranges; the rope's caret offset below is UTF-8.
             input.replace_text_in_range(
                 Some(0..expected.text.encode_utf16().count()),
                 &item.value,
