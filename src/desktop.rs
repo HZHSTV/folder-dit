@@ -1,0 +1,742 @@
+//! GPUI host view. Domain actions use the same session as the guest website.
+mod dialogs;
+mod icons;
+mod menus;
+mod panels;
+mod workspace;
+
+use crate::browser::native::NativeHost;
+use gpui::{prelude::*, *};
+use gpui_component::{
+    button::*,
+    input::{Input, InputEvent, InputState},
+    *,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Panel {
+    Settings,
+    Tags,
+    Sharing,
+    Confirm,
+    Video,
+    Tools,
+    Proxy,
+    Organize,
+}
+
+struct Desktop {
+    host: NativeHost,
+    snapshot: Value,
+    preview: Option<Arc<RenderImage>>,
+    thumbnails: HashMap<usize, Arc<RenderImage>>,
+    requested: HashSet<usize>,
+    inputs: HashMap<&'static str, Entity<InputState>>,
+    timeline_bounds: Bounds<Pixels>,
+    timeline_gesture: Option<panels::ScrubGesture>,
+    scrub_sequence: u64,
+    scrub_seconds: Option<f64>,
+    subscriptions: Vec<Subscription>,
+    task: Option<Task<()>>,
+    focus: FocusHandle,
+    panel: Option<Panel>,
+    confirm: Option<(String, Value, Value)>,
+    rule: Value,
+    rule_context: Value,
+    error: Option<String>,
+    filter_baseline: Option<String>,
+    search_synced: String,
+    pending_search: Option<(String, Value)>,
+    thumbnail_order: VecDeque<usize>,
+    initialized: bool,
+    range_open: bool,
+    theme_mode: String,
+    english: bool,
+    menu: Option<&'static str>,
+    #[cfg(target_os = "macos")]
+    platform_menu_state: Option<(bool, [bool; 5])>,
+    layout_epoch: u64,
+    preset: usize,
+    visible: [bool; 5],
+    metadata_open: bool,
+    tree_collapsed: HashSet<String>,
+    strip_scroll: ScrollHandle,
+    library_scroll: UniformListScrollHandle,
+    date_context: Value,
+    date_synced: String,
+    date_dirty: bool,
+    pending_date: Option<String>,
+    pending_idle: Option<u64>,
+    video_draft: Value,
+    video_context: Value,
+    rule_saving: Option<Value>,
+    rule_parent_open: bool,
+    precise_open: bool,
+    last_appearance: Option<WindowAppearance>,
+    preview_identity: Option<(u64, usize)>,
+    modal_guard: bool,
+    viewport: Option<gpui::Size<Pixels>>,
+    row_fractions: Option<[f32; 3]>,
+    column_fractions: [Option<f32>; 2],
+}
+
+actions!(folder_desktop, [Quit]);
+
+fn date_save_matches(pending: &Option<String>, current: &str, command: &Value) -> bool {
+    pending.as_deref() == Some(current) && command["value"].as_str() == Some(current)
+}
+
+pub(crate) fn run(project: Option<PathBuf>) -> Result<(), String> {
+    let host = NativeHost::start(project)?;
+    let startup_error = Arc::new(Mutex::new(None));
+    let error_slot = Arc::clone(&startup_error);
+    Application::new()
+        .with_assets(icons::DesktopAssets)
+        .run(move |cx| {
+            gpui_component::init(cx);
+            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            menus::init_platform_menus(cx);
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
+            let result = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(960.), px(640.))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Folder DIT".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    let view = cx.new(|cx| Desktop::new(host, window, cx));
+                    cx.new(|cx| Root::new(view, window, cx))
+                },
+            );
+            if let Err(error) = result {
+                *error_slot.lock().unwrap() = Some(format!("Cannot open Folder DIT: {error}"));
+                cx.quit();
+            }
+            cx.activate(true);
+        });
+    startup_error.lock().unwrap().take().map_or(Ok(()), Err)
+}
+
+impl Desktop {
+    fn new(host: NativeHost, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let inputs = [
+            "search", "time", "date", "name", "shortcut", "order", "idle",
+        ]
+        .into_iter()
+        .map(|key| (key, cx.new(|cx| InputState::new(window, cx))))
+        .collect::<HashMap<_, _>>();
+        let focus = cx.focus_handle();
+        focus.focus(window);
+        let mut view = Self {
+            host,
+            snapshot: Value::Null,
+            preview: None,
+            thumbnails: HashMap::new(),
+            requested: HashSet::new(),
+            inputs,
+            timeline_bounds: Bounds::default(),
+            timeline_gesture: None,
+            scrub_sequence: 0,
+            scrub_seconds: None,
+            subscriptions: Vec::new(),
+            task: None,
+            focus,
+            panel: None,
+            confirm: None,
+            rule: Value::Null,
+            rule_context: Value::Null,
+            error: None,
+            filter_baseline: None,
+            search_synced: String::new(),
+            pending_search: None,
+            thumbnail_order: VecDeque::new(),
+            initialized: false,
+            range_open: false,
+            theme_mode: String::new(),
+            english: true,
+            menu: None,
+            #[cfg(target_os = "macos")]
+            platform_menu_state: None,
+            layout_epoch: 0,
+            preset: 0,
+            visible: [true; 5],
+            metadata_open: false,
+            tree_collapsed: HashSet::new(),
+            strip_scroll: ScrollHandle::new(),
+            library_scroll: UniformListScrollHandle::new(),
+            date_context: Value::Null,
+            date_synced: String::new(),
+            date_dirty: false,
+            pending_date: None,
+            pending_idle: None,
+            video_draft: Value::Null,
+            video_context: Value::Null,
+            rule_saving: None,
+            rule_parent_open: false,
+            precise_open: false,
+            last_appearance: None,
+            preview_identity: None,
+            modal_guard: false,
+            viewport: None,
+            row_fractions: None,
+            column_fractions: [None, None],
+        };
+        for key in ["search", "time", "date", "idle"] {
+            view.subscriptions.push(cx.subscribe_in(
+                &view.inputs[key],
+                window,
+                move |this, _, event, _, cx| {
+                    match (key, event) {
+                        ("search", InputEvent::Change) => {
+                            if this.filter_baseline.is_none()
+                                && this.value("search", cx) != this.search_synced
+                            {
+                                this.filter_baseline =
+                                    this.state()["filterRevision"].as_str().map(str::to_owned);
+                            }
+                        }
+                        ("search", InputEvent::PressEnter { .. }) => this.search(cx),
+                        ("time", InputEvent::PressEnter { .. }) => {
+                            if let Ok(seconds) = this.value("time", cx).parse::<f64>() {
+                                this.seek(seconds);
+                            }
+                        }
+                        ("date", InputEvent::Change) => {
+                            if !this.date_dirty && this.value("date", cx) != this.date_synced {
+                                this.date_context = this.snapshot.clone();
+                                this.date_dirty = true;
+                            }
+                        }
+                        ("date", InputEvent::PressEnter { .. }) => this.save_date(cx),
+                        ("idle", InputEvent::PressEnter { .. } | InputEvent::Blur) => {
+                            if let Ok(seconds) = this.value("idle", cx).parse::<u64>()
+                                && this.state()["preferences"]["idleSeconds"] != seconds
+                                && this.pending_idle != Some(seconds)
+                                && this.send(json!({"type":"idle_delay","seconds":seconds}))
+                            {
+                                this.pending_idle = Some(seconds);
+                            }
+                        }
+                        _ => {}
+                    }
+                    cx.notify();
+                },
+            ));
+        }
+        view.task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(40))
+                    .await;
+                if this
+                    .update_in(cx, |this, window, cx| this.poll(window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        view
+    }
+
+    fn state(&self) -> &Value {
+        &self.snapshot["state"]
+    }
+    fn t(&self, english: &'static str, chinese: &'static str) -> &'static str {
+        if self.english { english } else { chinese }
+    }
+    fn value(&self, key: &str, cx: &App) -> String {
+        self.inputs[key].read(cx).value().to_string()
+    }
+    fn set_value(
+        &self,
+        key: &str,
+        value: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inputs[key].update(cx, |input, cx| input.set_value(value, window, cx));
+    }
+    fn send(&mut self, command: Value) -> bool {
+        if let Err(error) = self.host.command(command, &self.snapshot) {
+            self.error = Some(error);
+            return false;
+        }
+        true
+    }
+    fn dialog(&mut self, name: &str, use_project: bool) {
+        let language = if self.english {
+            folder::appearance::Language::English
+        } else {
+            folder::appearance::Language::SimplifiedChinese
+        };
+        if let Err(error) = self
+            .host
+            .dialog(name, use_project, &self.snapshot, language)
+        {
+            self.error = Some(error);
+        }
+    }
+    fn selected(&self) -> Option<&Value> {
+        let index = self.state()["selected"].as_u64()? as usize;
+        self.state()["items"]
+            .as_array()?
+            .iter()
+            .find(|item| item["index"] == index)
+    }
+    fn tape(&self) -> bool {
+        self.state()["preferences"]["playbackMode"] == "source_tape"
+    }
+    fn timeline_duration(&self) -> f64 {
+        if self.tape() {
+            self.state()["sourceTape"]["duration"].as_f64()
+        } else {
+            self.state()["preview"]["duration"].as_f64()
+        }
+        .unwrap_or(0.)
+    }
+    fn seek(&mut self, seconds: f64) {
+        if self.tape() {
+            self.send(json!({"type":"source_tape_seek","seconds":seconds,"revision":self.state()["sourceTape"]["revision"]}));
+        } else {
+            self.send(json!({"type":"seek","seconds":seconds}));
+        }
+    }
+    fn command_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        command: Value,
+        cx: &Context<Self>,
+    ) -> Button {
+        Button::new(id)
+            .small()
+            .text_size(px(12.))
+            .label(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.send(command.clone());
+                cx.notify();
+            }))
+    }
+    fn dialog_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        name: &'static str,
+        cx: &Context<Self>,
+    ) -> Button {
+        Button::new(id)
+            .small()
+            .text_size(px(12.))
+            .label(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.dialog(name, false);
+                cx.notify();
+            }))
+    }
+    fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.host.stopped() {
+            cx.quit();
+            return;
+        }
+        if let Some(action) = self.host.next_dialog() {
+            self.host.show_dialog(action);
+            self.modal_guard = false;
+        }
+        let update = self.host.take_update();
+        let mut changed = update.error.is_some() || !update.images.is_empty();
+        for command in &update.completed {
+            if command["type"] == "manual_date"
+                && date_save_matches(&self.pending_date, &self.value("date", cx), command)
+            {
+                self.date_dirty = false;
+                self.pending_date = None;
+            }
+            if command["type"] == "filters"
+                && self.pending_search.as_ref().is_some_and(|(text, pending)| {
+                    *text == self.value("search", cx) && pending == command
+                })
+            {
+                self.filter_baseline = None;
+                self.pending_search = None;
+            }
+        }
+        if let Some(error) = update.error {
+            self.rule_saving = None;
+            self.pending_idle = None;
+            self.error = Some(error);
+        }
+        if let Some(snapshot) = update.snapshot.filter(|snapshot| {
+            snapshot["stateRevision"] != self.snapshot["stateRevision"]
+                || snapshot["session"] != self.snapshot["session"]
+        }) {
+            changed = true;
+            let filters_changed =
+                self.state()["filterRevision"] != snapshot["state"]["filterRevision"];
+            let old_identity = (
+                self.state()["projectGeneration"].clone(),
+                self.state()["selected"].clone(),
+            );
+            let generation_changed =
+                self.state()["projectGeneration"] != snapshot["state"]["projectGeneration"];
+            if generation_changed
+                || self.state()["sourceTape"]["revision"]
+                    != snapshot["state"]["sourceTape"]["revision"]
+            {
+                self.timeline_gesture = None;
+                self.scrub_seconds = None;
+            }
+            self.snapshot = snapshot;
+            if self
+                .pending_idle
+                .is_some_and(|seconds| self.state()["preferences"]["idleSeconds"] == seconds)
+            {
+                self.pending_idle = None;
+            }
+            if generation_changed {
+                self.filter_baseline = None;
+            }
+            if (filters_changed || generation_changed) && self.filter_baseline.is_none() {
+                self.search_synced = crate::search_query::format(&self.state()["filters"]);
+                self.set_value("search", self.search_synced.clone(), window, cx);
+            }
+            if generation_changed {
+                self.thumbnails.clear();
+                self.thumbnail_order.clear();
+                self.requested.clear();
+                self.tree_collapsed.clear();
+                self.rule = Value::Null;
+                self.panel = None;
+                self.filter_baseline = None;
+                self.pending_search = None;
+            }
+            if old_identity
+                != (
+                    self.state()["projectGeneration"].clone(),
+                    self.state()["selected"].clone(),
+                )
+            {
+                if self.preview_identity
+                    != self.state()["projectGeneration"]
+                        .as_u64()
+                        .zip(self.state()["selected"].as_u64().map(|v| v as usize))
+                {
+                    self.preview = None;
+                }
+                self.date_dirty = false;
+                self.pending_date = None;
+                self.reveal_selection(window, cx);
+            }
+            if !self.date_dirty {
+                self.date_synced = self
+                    .selected()
+                    .and_then(|item| item["manualDate"].as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                if self.value("date", cx) != self.date_synced {
+                    self.set_value("date", self.date_synced.clone(), window, cx);
+                }
+                self.date_context = self.snapshot.clone();
+            }
+            let language = self.state()["appearance"]["language"]
+                .as_str()
+                .unwrap_or("auto");
+            let previous_english = self.english;
+            self.english = language == "en"
+                || (language == "auto"
+                    && !sys_locale::get_locale()
+                        .unwrap_or_default()
+                        .to_lowercase()
+                        .starts_with("zh"));
+            if previous_english != self.english {
+                self.update_placeholders(window, cx);
+            }
+            let mode = self.state()["appearance"]["mode"]
+                .as_str()
+                .unwrap_or("auto")
+                .to_owned();
+            if mode != self.theme_mode {
+                match mode.as_str() {
+                    "dark" => Theme::change(ThemeMode::Dark, Some(window), cx),
+                    "light" => Theme::change(ThemeMode::Light, Some(window), cx),
+                    _ => Theme::sync_system_appearance(Some(window), cx),
+                };
+                self.theme_mode = mode;
+                workspace::apply_theme(cx);
+            }
+            if self.panel.is_none() && self.state()["proxyLocationNeeded"] == true {
+                self.panel = Some(Panel::Proxy);
+            }
+            if !self.initialized && self.state().is_object() {
+                self.initialized = true;
+                self.update_placeholders(window, cx);
+                if self.state()["appearance"]["fullscreen"] == true && !window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+            }
+        }
+        for command in &update.completed {
+            if command["type"] == "save_rule" && self.rule_saving.is_some() {
+                let saved = &command["rule"];
+                let rule = self.state()["rules"]
+                    .as_array()
+                    .and_then(|rules| {
+                        rules.iter().find(|r| {
+                            r["tree"] == saved["tree"]
+                                && r["parent"] == saved["parent"]
+                                && r["name"].as_str().map(str::trim)
+                                    == saved["name"].as_str().map(str::trim)
+                        })
+                    })
+                    .cloned();
+                self.rule_saving = None;
+                if let Some(rule) = rule {
+                    self.edit_rule(rule, window, cx);
+                }
+            }
+        }
+        if self.theme_mode == "auto" && self.last_appearance != Some(window.appearance()) {
+            Theme::sync_system_appearance(Some(window), cx);
+            workspace::apply_theme(cx);
+            changed = true;
+        }
+        self.last_appearance = Some(window.appearance());
+        for frame in update.images {
+            if self.state()["projectGeneration"] != frame.generation {
+                continue;
+            }
+            let image = frame
+                .pixels
+                .map(|pixels| Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])));
+            if frame.preview {
+                if self.state()["selected"] == frame.index {
+                    self.preview_identity = Some((frame.generation, frame.index));
+                    self.preview = image;
+                }
+            } else if let Some(image) = image {
+                self.thumbnails.insert(frame.index, image);
+                self.thumbnail_order.retain(|index| *index != frame.index);
+                self.thumbnail_order.push_back(frame.index);
+                while self.thumbnail_order.len() > 128 {
+                    if let Some(old) = self.thumbnail_order.pop_front() {
+                        self.thumbnails.remove(&old);
+                        self.requested.remove(&old);
+                    }
+                }
+            }
+        }
+        if self.visible[2] {
+            let first = (-self.strip_scroll.offset().x.as_f32() / 140.)
+                .floor()
+                .max(0.) as usize;
+            let count = (self.strip_scroll.bounds().size.width.as_f32() / 140.)
+                .ceil()
+                .max(1.) as usize
+                + 2;
+            self.request_thumbnails(self.visible_indices().into_iter().skip(first).take(count));
+        }
+        let modal = self.panel.is_some();
+        if modal != self.modal_guard && self.send(json!({"type":"dialog","open":modal})) {
+            self.modal_guard = modal;
+        }
+        self.preview_scrub(false);
+        if changed {
+            cx.notify();
+        }
+    }
+    fn search(&mut self, cx: &App) {
+        let text = self.value("search", cx);
+        let mut command = match crate::search_query::parse(&text) {
+            Ok(command) => command,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        command["type"] = json!("filters");
+        command["expectedRevision"] = self
+            .filter_baseline
+            .as_ref()
+            .map(|value| json!(value))
+            .unwrap_or_else(|| self.state()["filterRevision"].clone());
+        self.pending_search = Some((text, command.clone()));
+        self.send(command);
+    }
+    fn keyboard(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        if key.key == "escape" {
+            self.timeline_gesture = None;
+            self.scrub_seconds = None;
+            cx.notify();
+            if self.panel.is_some() || self.menu.is_some() {
+                self.close_panel();
+                self.menu = None;
+                self.focus.focus(window);
+                cx.notify();
+            } else if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+            return;
+        }
+        if self.panel.is_some()
+            || self.menu.is_some()
+            || self
+                .inputs
+                .values()
+                .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
+        {
+            return;
+        }
+        let plain = !key.modifiers.control
+            && !key.modifiers.alt
+            && !key.modifiers.platform
+            && !key.modifiers.shift;
+        let command = match key.key.as_str() {
+            "space" if plain && !event.is_held => json!({"type":"toggle_playback"}),
+            "left" | "right" if plain && self.state()["preview"]["playing"] != true => {
+                json!({"type":"step","forward":key.key=="right"})
+            }
+            "i" | "o" if plain && !event.is_held => json!({"type":"mark","markIn":key.key=="i"}),
+            "d" if plain && !event.is_held => json!({"type":"trash"}),
+            "up" | "down" if plain => json!({"type":"navigate","forward":key.key=="down"}),
+            "r" if plain && !event.is_held => json!({"type":"generate_label"}),
+            _ if !event.is_held && key.key.len() == 1 => {
+                let mut shortcut = String::new();
+                if key.modifiers.control {
+                    shortcut.push_str("Ctrl+");
+                }
+                if key.modifiers.alt {
+                    shortcut.push_str("Alt+");
+                }
+                if key.modifiers.shift {
+                    shortcut.push_str("Shift+");
+                }
+                if key.modifiers.platform {
+                    shortcut.push_str("Cmd+");
+                }
+                shortcut.push_str(&key.key.to_ascii_uppercase());
+                json!({"type":"shortcut","key":shortcut})
+            }
+            _ => return,
+        };
+        self.send(command);
+        cx.stop_propagation();
+    }
+}
+
+impl Render for Desktop {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_platform_menus(cx);
+        if self.viewport != Some(window.viewport_size()) {
+            self.viewport = Some(window.viewport_size());
+            self.layout_epoch += 1;
+        }
+        let mut root = div()
+            .id("workspace")
+            .relative()
+            .v_flex()
+            .size_full()
+            .overflow_hidden()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .text_size(px(13.))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::keyboard))
+            .when(self.panel.is_none(), |root| {
+                root.on_action(cx.listener(Self::on_menu_command))
+            })
+            .child(self.toolbar(window, cx))
+            .when(
+                self.has_duplicate_rules() && self.panel != Some(Panel::Tags),
+                |root| {
+                    root.child(
+                        div()
+                            .h_flex()
+                            .flex_none()
+                            .px_3()
+                            .py_1()
+                            .gap_3()
+                            .child(self.t("This project has duplicate tags", "项目中存在重复标签"))
+                            .child(
+                                Button::new("review-duplicates")
+                                    .small()
+                                    .label(self.t("Review and merge", "查看并合并"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_panel(Panel::Tags, window, cx)
+                                    })),
+                            ),
+                    )
+                },
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.workspace(window, cx)),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .flex_none()
+                    .h(px(24.))
+                    .px_3()
+                    .justify_between()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .text_size(px(10.))
+                    .child(self.state()["message"].as_str().unwrap_or("").to_owned())
+                    .child(
+                        self.state()["proxyStatus"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_owned(),
+                    ),
+            );
+        if let Some(error) = &self.error {
+            root = root.child(
+                div()
+                    .h_flex()
+                    .flex_none()
+                    .p_2()
+                    .gap_2()
+                    .bg(cx.theme().danger)
+                    .child(error.clone())
+                    .child(
+                        Button::new("dismiss")
+                            .small()
+                            .label("×")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.error = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        if self.menu.is_some() {
+            root = root.child(self.menu_overlay(window, cx));
+        }
+        if self.panel.is_some() {
+            root = root.child(self.overlay(window, cx));
+        }
+        root
+    }
+}

@@ -1,0 +1,1102 @@
+use super::*;
+
+pub(super) struct ScrubGesture {
+    id: u64,
+    snapshot: Value,
+    duration: f64,
+    tape: bool,
+    last_preview: Option<(std::time::Instant, f64)>,
+}
+
+impl Desktop {
+    pub(super) fn preview_panel(&self, cx: &Context<Self>) -> impl IntoElement {
+        let playing = self.state()["preview"]["playing"] == true;
+        let video = self
+            .selected()
+            .is_some_and(|item| item["mediaType"] == "video");
+        let seconds = self
+            .scrub_seconds
+            .or_else(|| {
+                if self.tape() {
+                    self.state()["sourceTape"]["seconds"].as_f64()
+                } else {
+                    self.state()["preview"]["seconds"].as_f64()
+                }
+            })
+            .unwrap_or(0.);
+        let mut image = div()
+            .id("preview-stage")
+            .flex_1()
+            .min_h_0()
+            .mx_3()
+            .mt_2()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(0x090b10))
+            .border_1()
+            .border_color(rgb(0x303b4d))
+            .rounded_md()
+            .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.focus.focus(window);
+                    if video {
+                        this.send(json!({"type":"toggle_playback"}));
+                    }
+                    cx.notify();
+                }),
+            );
+        if let Some(preview) = &self.preview {
+            image = image.child(
+                img(Arc::clone(preview))
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            );
+        } else {
+            image = image.child(
+                div()
+                    .text_color(rgb(0x8b95a8))
+                    .child(self.t("Select media to preview", "选择素材以预览")),
+            );
+        }
+        let speed = self.state()["preferences"]["playbackSpeed"]
+            .as_f64()
+            .unwrap_or(1.);
+        let speeds = [0.25, 0.5, 0.75, 1., 1.25, 1.5, 2., 4.];
+        let speed_index = speeds.iter().position(|value| *value == speed).unwrap_or(3);
+        let transport =
+            |id: &'static str, icon: icons::TransportIcon, tip: &'static str, command: Value| {
+                Button::new(id)
+                    .ghost()
+                    .small()
+                    .w(px(28.))
+                    .h(px(28.))
+                    .p_0()
+                    .icon(Icon::new(icon).size(px(17.)))
+                    .tooltip(tip)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.send(command.clone());
+                        cx.notify();
+                    }))
+            };
+        let controls = div().h_flex().flex_none().justify_center().items_center()
+            .px_3().pb_1().gap_2().flex_wrap()
+            .child(div().h_flex().items_center().gap(px(6.))
+                .child(transport("back-frame", icons::TransportIcon::PreviousFrame,
+                    self.t("Previous preview frame (←)", "上一预览帧（←）"), json!({"type":"step","forward":false})).disabled(playing || !video))
+                .child(transport("slower", icons::TransportIcon::Slower,
+                    self.t("Slower playback", "减慢播放速度"), json!({"type":"playback_speed","speed":speeds[speed_index.saturating_sub(1)]})).disabled(speed_index == 0 || self.state()["exporting"] == true))
+                .child(transport("play", if playing { icons::TransportIcon::Pause } else { icons::TransportIcon::Play },
+                    if playing { self.t("Pause (Space)", "暂停（空格）") } else { self.t("Play (Space)", "播放（空格）") },
+                    json!({"type":"toggle_playback"})).icon(Icon::new(if playing { icons::TransportIcon::Pause } else { icons::TransportIcon::Play }).size(px(23.))).disabled(!video))
+                .child(transport("faster", icons::TransportIcon::Faster,
+                    self.t("Faster playback", "加快播放速度"), json!({"type":"playback_speed","speed":speeds[(speed_index+1).min(7)]})).disabled(speed_index == 7 || self.state()["exporting"] == true))
+                .child(transport("next-frame", icons::TransportIcon::NextFrame,
+                    self.t("Next preview frame (→)", "下一预览帧（→）"), json!({"type":"step","forward":true})).disabled(playing || !video)))
+            .child(self.command_button("speed", format!("{speed}×"), json!({"type":"playback_speed","speed":1.}), cx)
+                .ghost().tooltip(self.t("Reset speed to 1×", "恢复正常速度（1×）")));
+        let heading = self
+            .heading(self.t("Preview", "预览区"), cx)
+            .child(
+                self.command_button(
+                    "clip-mode",
+                    "▣",
+                    json!({"type":"playback_mode","mode":"clip"}),
+                    cx,
+                )
+                .selected(!self.tape()),
+            )
+            .child(
+                self.command_button(
+                    "tape-mode",
+                    "▥",
+                    json!({"type":"playback_mode","mode":"source_tape"}),
+                    cx,
+                )
+                .selected(self.tape()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(10.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        self.selected()
+                            .and_then(|item| {
+                                item["displayLabel"].as_str().or(item["name"].as_str())
+                            })
+                            .unwrap_or("")
+                            .to_owned(),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(9.))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.t("Local processing", "本地处理")),
+            );
+        let mut panel = div()
+            .v_flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(heading)
+            .child(image)
+            .child(div().flex_none().px_3().child(self.timeline(cx)))
+            .child(
+                div()
+                    .h_flex()
+                    .flex_none()
+                    .px_3()
+                    .pb_1()
+                    .gap_2()
+                    .items_center()
+                    .text_size(px(10.))
+                    .child(
+                        Button::new("precise-time")
+                            .ghost()
+                            .small()
+                            .text_size(px(10.))
+                            .label(precise_time(seconds))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.precise_open = !this.precise_open;
+                                if this.precise_open {
+                                    let seconds = if this.tape() {
+                                        this.state()["sourceTape"]["seconds"].as_f64()
+                                    } else {
+                                        this.state()["preview"]["seconds"].as_f64()
+                                    }
+                                    .unwrap_or(0.);
+                                    this.set_value("time", format!("{seconds:.3}"), window, cx);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(precise_time(self.timeline_duration()))
+                    .when(self.precise_open, |row| {
+                        row.child(Input::new(&self.inputs["time"]).small().w(px(90.)))
+                    }),
+            )
+            .child(controls)
+            .child(
+                Button::new("range")
+                    .ghost()
+                    .small()
+                    .justify_start()
+                    .label(format!(
+                        "{} {}   I / O",
+                        if self.range_open { "▾" } else { "▸" },
+                        self.t("Range and export", "片段范围与导出")
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.range_open = !this.range_open;
+                        cx.notify();
+                    })),
+            );
+        if self.range_open {
+            panel = panel.child(
+                div()
+                    .h_flex()
+                    .flex_none()
+                    .px_3()
+                    .pb_2()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        self.command_button(
+                            "in",
+                            format!("I · {}", optional_time(&self.state()["preview"]["splitIn"])),
+                            json!({"type":"mark","markIn":true}),
+                            cx,
+                        )
+                        .disabled(!video),
+                    )
+                    .child(
+                        self.command_button(
+                            "out",
+                            format!(
+                                "O · {}",
+                                optional_time(&self.state()["preview"]["splitOut"])
+                            ),
+                            json!({"type":"mark","markIn":false}),
+                            cx,
+                        )
+                        .disabled(!video),
+                    )
+                    .child(self.command_button(
+                        "clear-range",
+                        self.t("Clear", "清除范围"),
+                        json!({"type":"clear_range"}),
+                        cx,
+                    ))
+                    .child(
+                        self.dialog_button("export", self.t("Export…", "导出…"), "exportRange", cx)
+                            .disabled(self.state()["preview"]["canExport"] != true),
+                    )
+                    .child(
+                        self.command_button(
+                            "cancel-export",
+                            self.t("Cancel export", "取消导出"),
+                            json!({"type":"cancel_export"}),
+                            cx,
+                        )
+                        .disabled(self.state()["exporting"] != true),
+                    ),
+            );
+        }
+        panel
+    }
+
+    fn timeline(&self, cx: &Context<Self>) -> impl IntoElement {
+        let duration = self.timeline_duration();
+        let mut bar = div()
+            .relative()
+            .h(px(if self.tape() { 36. } else { 14. }))
+            .w_full()
+            .bg(cx.theme().secondary);
+        let active = self.state()["sourceTape"]["segments"]
+            .as_array()
+            .and_then(|segments| {
+                segments
+                    .iter()
+                    .find(|s| s["index"] == self.state()["selected"])
+            });
+        let offset = if self.tape() {
+            active.and_then(|s| s["start"].as_f64()).unwrap_or(0.)
+        } else {
+            0.
+        };
+        if duration > 0. {
+            if self.tape() {
+                for (position, segment) in self.state()["sourceTape"]["segments"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    let start = segment["start"].as_f64().unwrap_or(0.);
+                    let length = segment["duration"].as_f64().unwrap_or(0.);
+                    let item = segment["index"]
+                        .as_u64()
+                        .map(|index| &self.state()["items"][index as usize]);
+                    let name = item
+                        .and_then(|item| item["displayLabel"].as_str().or(item["name"].as_str()))
+                        .unwrap_or("");
+                    bar = bar.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom(px(5.))
+                            .left(relative((start / duration) as f32))
+                            .w(relative((length / duration) as f32))
+                            .overflow_hidden()
+                            .border_r_2()
+                            .border_color(cx.theme().muted_foreground)
+                            .border_t_1()
+                            .bg(if segment["index"] == self.state()["selected"] {
+                                cx.theme().accent
+                            } else if position % 2 == 0 {
+                                cx.theme().secondary
+                            } else {
+                                cx.theme().background
+                            })
+                            .px_1()
+                            .py_1()
+                            .flex()
+                            .items_center()
+                            .text_size(px(10.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(format!("{} · {name}", position + 1)),
+                            ),
+                    );
+                }
+            }
+            let preview = &self.state()["preview"];
+            if !self.tape() || active.is_some() {
+                if let (Some(start), Some(end)) =
+                    (preview["splitIn"].as_f64(), preview["splitOut"].as_f64())
+                {
+                    bar = bar.child(
+                        div()
+                            .absolute()
+                            .bottom(px(4.))
+                            .h(px(4.))
+                            .left(relative(((start + offset) / duration) as f32))
+                            .w(relative(((end - start) / duration) as f32))
+                            .bg(rgb(0x8895a6)),
+                    );
+                }
+                for range in preview["bufferedRanges"].as_array().into_iter().flatten() {
+                    if let (Some(start), Some(end)) = (range[0].as_f64(), range[1].as_f64()) {
+                        bar = bar.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .h(px(3.))
+                                .left(relative(((start + offset) / duration) as f32))
+                                .w(relative(((end - start) / duration) as f32))
+                                .bg(rgb(0x5d9df4)),
+                        );
+                    }
+                }
+            }
+            let seconds = self.scrub_seconds.or_else(|| {
+                if self.tape() {
+                    self.state()["sourceTape"]["seconds"].as_f64()
+                } else {
+                    preview["seconds"].as_f64()
+                }
+            });
+            if let Some(seconds) = seconds {
+                bar = bar.child(
+                    div()
+                        .absolute()
+                        .top(px(-3.))
+                        .bottom(px(-3.))
+                        .w(px(2.))
+                        .left(relative((seconds / duration).clamp(0., 1.) as f32))
+                        .bg(rgb(0xe76a76)),
+                );
+            }
+        }
+        let entity = cx.entity();
+        div()
+            .id("timeline")
+            .relative()
+            .h(px(if self.tape() { 46. } else { 30. }))
+            .w_full()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.focus.focus(window);
+                    this.scrub_sequence = this.scrub_sequence.wrapping_add(1);
+                    this.timeline_gesture = Some(ScrubGesture {
+                        id: this.scrub_sequence,
+                        snapshot: this.snapshot.clone(),
+                        duration: this.timeline_duration(),
+                        tape: this.tape(),
+                        last_preview: None,
+                    });
+                    this.scrub_at(event.position);
+                    this.preview_scrub(false);
+                    cx.notify();
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.timeline_gesture.is_some() {
+                    this.scrub_at(event.position);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                    this.finish_scrub(event.position);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                    this.finish_scrub(event.position);
+                    cx.notify();
+                }),
+            )
+            .child(bar)
+            .child(
+                canvas(
+                    move |bounds, _, cx| entity.update(cx, |this, _| this.timeline_bounds = bounds),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+    }
+
+    fn scrub_at(&mut self, point: Point<Pixels>) {
+        if let Some(gesture) = &self.timeline_gesture
+            && self.timeline_bounds.size.width > px(0.)
+            && gesture.duration > 0.
+        {
+            let fraction =
+                (point.x - self.timeline_bounds.left()) / self.timeline_bounds.size.width;
+            self.scrub_seconds = Some(f64::from(fraction.clamp(0., 1.)) * gesture.duration);
+        }
+    }
+    fn finish_scrub(&mut self, point: Point<Pixels>) {
+        self.scrub_at(point);
+        self.preview_scrub(true);
+        self.timeline_gesture = None;
+        self.scrub_seconds = None;
+    }
+    pub(super) fn preview_scrub(&mut self, final_position: bool) {
+        if let Some(gesture) = &mut self.timeline_gesture
+            && let Some(seconds) = self.scrub_seconds
+        {
+            if gesture.last_preview.is_some_and(|(time, previous)| {
+                previous == seconds
+                    || (!final_position && time.elapsed() < Duration::from_millis(120))
+            }) {
+                return;
+            }
+            let command = if gesture.tape {
+                json!({"type":"source_tape_seek", "seconds":seconds, "revision":gesture.snapshot["state"]["sourceTape"]["revision"]})
+            } else {
+                json!({"type":"seek", "seconds":seconds})
+            };
+            if let Err(error) = self.host.scrub(gesture.id, command, &gesture.snapshot) {
+                self.error = Some(error);
+            } else {
+                gesture.last_preview = Some((std::time::Instant::now(), seconds));
+            }
+        }
+    }
+
+    pub(super) fn library(&self, cx: &Context<Self>) -> impl IntoElement {
+        let rows = self.library_rows();
+        let count = self.visible_indices().len();
+        div()
+            .v_flex()
+            .size_full()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                self.heading(self.t("Media library", "素材管理"), cx).child(
+                    div()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(11.))
+                        .child(format!(
+                            "{count} / {}",
+                            self.state()["items"].as_array().map_or(0, Vec::len)
+                        )),
+                ),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .flex_none()
+                    .px_3()
+                    .pt_2()
+                    .gap_2()
+                    .child(
+                        self.command_button(
+                            "tree",
+                            self.t("Directory tree", "目录树"),
+                            json!({"type":"file_view","value":"tree"}),
+                            cx,
+                        )
+                        .selected(self.state()["preferences"]["fileView"] != "list"),
+                    )
+                    .child(
+                        self.command_button(
+                            "list",
+                            self.t("List", "列表"),
+                            json!({"type":"file_view","value":"list"}),
+                            cx,
+                        )
+                        .selected(self.state()["preferences"]["fileView"] == "list"),
+                    ),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .flex_none()
+                    .p_3()
+                    .gap_2()
+                    .child(Input::new(&self.inputs["search"]).small())
+                    .child(
+                        Button::new("search")
+                            .small()
+                            .icon(IconName::Search)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.search(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("clear-search")
+                            .ghost()
+                            .small()
+                            .label("×")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.set_value("search", "", window, cx);
+                                this.filter_baseline = None;
+                                this.search(cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .pb_2()
+                    .text_size(px(10.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.t(
+                        "type:video  tag:\"Category\"  duration:>10s  AND / OR / NOT",
+                        "type:video  tag:\"分类\"  duration:>10s  AND / OR / NOT",
+                    )),
+            )
+            .child(
+                div().flex_1().min_h_0().w_full().child(
+                    uniform_list(
+                        "media-list",
+                        rows.len(),
+                        cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                            this.request_thumbnails(
+                                range
+                                    .clone()
+                                    .filter_map(|row| rows.get(row).and_then(|row| row.1)),
+                            );
+                            range
+                                .filter_map(|row| rows.get(row))
+                                .map(|(path, index, depth)| {
+                                    if let Some(index) = index {
+                                        this.media_row(*index, *depth, false, cx).into_any_element()
+                                    } else {
+                                        let path = path.clone();
+                                        let closed = this.tree_collapsed.contains(&path);
+                                        let label =
+                                            path.rsplit('/').next().unwrap_or("").to_owned();
+                                        div()
+                                            .id(SharedString::from(format!("folder-{path}")))
+                                            .h(px(58.))
+                                            .h_flex()
+                                            .pl(px(12. + *depth as f32 * 12.))
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!(
+                                                "{}  {label}",
+                                                if closed { "▸" } else { "▾" }
+                                            ))
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    if !this.tree_collapsed.remove(&path) {
+                                                        this.tree_collapsed.insert(path.clone());
+                                                    }
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .into_any_element()
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                        }),
+                    )
+                    .track_scroll(self.library_scroll.clone())
+                    .size_full(),
+                ),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .h(px(22.))
+                    .flex_none()
+                    .px_3()
+                    .justify_end()
+                    .text_size(px(10.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.t("↑ ↓ Switch media", "↑ ↓ 切换素材")),
+            )
+    }
+    pub(super) fn visible_indices(&self) -> Vec<usize> {
+        self.state()["visibleIndices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .map(|v| v as usize)
+            .collect()
+    }
+    pub(super) fn library_rows(&self) -> Vec<(String, Option<usize>, usize)> {
+        let mut rows = Vec::new();
+        let mut folders = HashSet::new();
+        let tree = self.state()["preferences"]["fileView"] != "list";
+        for index in self.visible_indices() {
+            let path = self.state()["items"][index]["path"].as_str().unwrap_or("");
+            let parts = workspace::path_components(&self.state()["items"][index]);
+            let mut hidden = false;
+            if tree {
+                for depth in 0..parts.len().saturating_sub(1) {
+                    let folder = parts[..=depth].join("/");
+                    if folders.insert(folder.clone()) {
+                        rows.push((folder.clone(), None, depth));
+                    }
+                    if self.tree_collapsed.contains(&folder) {
+                        hidden = true;
+                        break;
+                    }
+                }
+            }
+            if !hidden {
+                rows.push((
+                    path.to_owned(),
+                    Some(index),
+                    if tree {
+                        parts.len().saturating_sub(1)
+                    } else {
+                        0
+                    },
+                ));
+            }
+        }
+        rows
+    }
+    pub(super) fn request_thumbnails(&mut self, indices: impl IntoIterator<Item = usize>) {
+        let wanted = indices
+            .into_iter()
+            .filter(|index| !self.requested.contains(index))
+            .take(64)
+            .collect::<Vec<_>>();
+        if !wanted.is_empty() && self.send(json!({"type":"thumbnails","indices":wanted})) {
+            self.requested.extend(wanted);
+        }
+    }
+    fn media_row(
+        &self,
+        index: usize,
+        depth: usize,
+        strip: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let item = &self.state()["items"][index];
+        let selected = self.state()["selected"] == index;
+        let mut thumb = div()
+            .relative()
+            .flex_none()
+            .w(if strip { px(126.) } else { px(72.) })
+            .h(if strip { px(52.) } else { px(42.) })
+            .bg(rgb(0x0e1219))
+            .rounded_sm()
+            .overflow_hidden();
+        if let Some(image) = self.thumbnails.get(&index) {
+            thumb = thumb.child(
+                img(Arc::clone(image))
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            );
+        }
+        if item["mediaType"] == "video" {
+            thumb = thumb.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .right_0()
+                    .px_1()
+                    .text_size(px(9.))
+                    .bg(gpui::black().opacity(0.7))
+                    .text_color(gpui::white())
+                    .child(if item["durationState"] == "loading" {
+                        "…".into()
+                    } else {
+                        optional_time(&item["duration"])
+                    }),
+            );
+        }
+        let label = item["displayLabel"]
+            .as_str()
+            .or(item["name"].as_str())
+            .unwrap_or("")
+            .to_owned();
+        let mut row = div()
+            .id((if strip { "strip-item" } else { "media" }, index))
+            .flex()
+            .items_start()
+            .gap_1()
+            .p_1()
+            .pl(px(4. + depth as f32 * 12.))
+            .border_1()
+            .border_color(if selected {
+                cx.theme().primary
+            } else {
+                gpui::transparent_black()
+            })
+            .bg(if selected {
+                cx.theme().accent
+            } else {
+                cx.theme().background
+            })
+            .cursor_pointer();
+        row = if strip {
+            row.flex_col().w(px(136.)).h(px(88.))
+        } else {
+            row.flex_row().items_center().h(px(58.)).w_full()
+        };
+        row.child(thumb)
+            .child(
+                div()
+                    .v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(if strip { 10. } else { 12. }))
+                    .child(div().truncate().child(label))
+                    .when(!strip, |row| {
+                        row.child(
+                            div()
+                                .truncate()
+                                .text_size(px(10.))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(item["path"].as_str().unwrap_or("").to_owned()),
+                        )
+                    }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.focus.focus(window);
+                    this.send(json!({"type":"select","index":index}));
+                    cx.notify();
+                }),
+            )
+    }
+    pub(super) fn filmstrip(&self, cx: &Context<Self>) -> impl IntoElement {
+        let indices = self.visible_indices();
+        let count = indices.len();
+        let selected = self.state()["selected"].as_u64().map(|v| v as usize);
+        let position = indices
+            .iter()
+            .position(|v| Some(*v) == selected)
+            .map(|v| v + 1)
+            .unwrap_or(0);
+        let scroll = self.strip_scroll.clone();
+        div()
+            .v_flex()
+            .size_full()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                self.heading(self.t("Media strip", "素材串"), cx)
+                    .h(px(28.))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .child(format!("{position} / {count}")),
+                    )
+                    .child(self.command_button(
+                        "strip-prev",
+                        "‹",
+                        json!({"type":"navigate","forward":false}),
+                        cx,
+                    ))
+                    .child(self.command_button(
+                        "strip-next",
+                        "›",
+                        json!({"type":"navigate","forward":true}),
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .id("strip-scroll")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_x_scroll()
+                    .track_scroll(&scroll)
+                    .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+                    .child(
+                        div()
+                            .relative()
+                            .w(px((count * 140) as f32))
+                            .h_full()
+                            .min_h(px(82.))
+                            .children({
+                                let first = (-self.strip_scroll.offset().x.as_f32() / 140.)
+                                    .floor()
+                                    .max(0.) as usize;
+                                let visible = (self.strip_scroll.bounds().size.width.as_f32()
+                                    / 140.)
+                                    .ceil()
+                                    .max(1.) as usize
+                                    + 2;
+                                indices
+                                    .into_iter()
+                                    .enumerate()
+                                    .skip(first)
+                                    .take(visible)
+                                    .map(|(position, index)| {
+                                        div()
+                                            .absolute()
+                                            .top(px(4.))
+                                            .left(px(position as f32 * 140. + 8.))
+                                            .child(self.media_row(index, 0, true, cx))
+                                    })
+                                    .collect::<Vec<_>>()
+                            }),
+                    ),
+            )
+    }
+
+    pub(super) fn tags(&self, cx: &Context<Self>) -> impl IntoElement {
+        let mut content = div()
+            .id("tag-groups")
+            .h_flex()
+            .items_start()
+            .flex_1()
+            .min_h_0()
+            .p_3()
+            .gap_4()
+            .overflow_y_scroll();
+        for (tree, title) in [
+            ("category", self.t("Category", "分类")),
+            ("shot", self.t("Shot type", "镜头类别")),
+        ] {
+            let assigned = self
+                .selected()
+                .and_then(|item| item[tree].as_array())
+                .and_then(|ids| ids.last())
+                .and_then(Value::as_u64);
+            let mut group = div()
+                .v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_2()
+                .child(
+                    div()
+                        .h_flex()
+                        .justify_between()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(
+                            self.command_button(
+                                SharedString::from(format!("clear-{tree}")),
+                                self.t("Clear", "清除"),
+                                json!({"type":"clear_tag","tree":tree}),
+                                cx,
+                            )
+                            .ghost()
+                            .disabled(assigned.is_none()),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(
+                            assigned
+                                .map(|id| self.tag_path(id))
+                                .unwrap_or_else(|| self.t("Unmarked", "未标记").into()),
+                        ),
+                );
+            let mut choices = div().h_flex().items_start().flex_wrap().gap_1();
+            let mut any = false;
+            for rule in self.state()["rules"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|rule| rule["tree"] == tree)
+            {
+                any = true;
+                let id = rule["id"].as_u64().unwrap_or(0);
+                let name = rule["name"].as_str().unwrap_or("");
+                let shortcut = rule["shortcut"].as_str().unwrap_or("");
+                choices = choices.child(
+                    self.command_button(
+                        ("tag", id),
+                        format!("{name}  {shortcut}"),
+                        json!({"type":"apply_tag","id":id}),
+                        cx,
+                    )
+                    .w(px(130.))
+                    .justify_start()
+                    .selected(assigned == Some(id))
+                    .disabled(self.selected().is_none())
+                    .tooltip(self.tag_path(id)),
+                );
+            }
+            if !any {
+                group = group.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(self.t("Add tags in Tag rules", "在“标签规则”中添加标签")),
+                );
+            }
+            content = content.child(group.child(choices));
+        }
+        div()
+            .v_flex()
+            .size_full()
+            .min_h_0()
+            .child(self.heading(self.t("Classification", "分类操作区"), cx))
+            .child(content)
+    }
+    pub(super) fn metadata(&self, cx: &Context<Self>) -> impl IntoElement {
+        let item = self.selected();
+        let mut content = div()
+            .id("metadata-scroll")
+            .v_flex()
+            .flex_1()
+            .min_h_0()
+            .p_3()
+            .gap_2()
+            .overflow_y_scroll()
+            .child(
+                Button::new("metadata-toggle")
+                    .ghost()
+                    .small()
+                    .justify_start()
+                    .label(format!(
+                        "{} {}",
+                        if self.metadata_open { "▾" } else { "▸" },
+                        self.t(
+                            "Media information and capture settings",
+                            "素材信息与拍摄参数"
+                        )
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.metadata_open = !this.metadata_open;
+                        cx.notify();
+                    })),
+            );
+        if self.metadata_open {
+            for (key, label) in [
+                ("displayLabel", self.t("Display name", "显示名称")),
+                ("bytes", self.t("Size (bytes)", "大小（字节）")),
+                ("duration", self.t("Duration (s)", "时长（秒）")),
+                ("videoCodec", self.t("Video codec", "视频编码")),
+                ("frameRate", self.t("Frame rate", "帧率")),
+                ("captureTime", self.t("Capture time", "拍摄时间")),
+            ] {
+                let value = item.map(|item| &item[key]).unwrap_or(&Value::Null);
+                content = content.child(
+                    div()
+                        .h_flex()
+                        .gap_3()
+                        .text_size(px(11.))
+                        .child(div().w(px(120.)).child(label))
+                        .child(
+                            value
+                                .as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| value.to_string()),
+                        ),
+                );
+            }
+        }
+        content = content
+            .child(
+                div()
+                    .h_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(self.t("Disk file", "磁盘文件")),
+                    )
+                    .child(
+                        div().flex_1().truncate().text_size(px(11.)).child(
+                            item.and_then(|item| item["path"].as_str())
+                                .unwrap_or("—")
+                                .to_owned(),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .child(
+                        self.command_button(
+                            "generate-label",
+                            self.t("Generate name  R", "生成名称  R"),
+                            json!({"type":"generate_label"}),
+                            cx,
+                        )
+                        .flex_1()
+                        .disabled(item.is_none()),
+                    )
+                    .child(
+                        self.command_button(
+                            "clear-label",
+                            self.t("Clear display name", "清除显示名称"),
+                            json!({"type":"clear_label"}),
+                            cx,
+                        )
+                        .flex_1()
+                        .disabled(item.is_none()),
+                    ),
+            );
+        if item.is_some_and(|item| item["automaticDate"].is_null()) {
+            content = content.child(
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .child(self.t("Manual date", "手动日期"))
+                    .child(Input::new(&self.inputs["date"]).small())
+                    .child(
+                        Button::new("save-date")
+                            .small()
+                            .label(self.t("Save", "保存"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_date(cx);
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        content = content.child(
+            Button::new("trash")
+                .small()
+                .label(self.t("Move to Trash…", "移到废纸篓…"))
+                .disabled(item.is_none())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.send(json!({"type":"trash"}));
+                    cx.notify();
+                })),
+        );
+        div()
+            .v_flex()
+            .size_full()
+            .min_h_0()
+            .child(self.heading(self.t("Media information", "素材信息"), cx))
+            .child(content)
+    }
+}
+fn timecode(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds < 0. {
+        return "--:--".into();
+    }
+    let whole = seconds as u64;
+    if whole >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            whole / 3600,
+            (whole / 60) % 60,
+            whole % 60
+        )
+    } else {
+        format!("{:02}:{:02}", whole / 60, whole % 60)
+    }
+}
+fn precise_time(seconds: f64) -> String {
+    format!(
+        "{}.{:03}",
+        timecode(seconds),
+        ((seconds.max(0.) % 1.) * 1000.).round() as u64
+    )
+}
+fn optional_time(value: &Value) -> String {
+    value
+        .as_f64()
+        .map(timecode)
+        .unwrap_or_else(|| "--:--".into())
+}

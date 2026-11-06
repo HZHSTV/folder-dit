@@ -5,6 +5,11 @@ mod bridge;
 mod guest;
 mod host;
 mod http;
+#[cfg(all(
+    feature = "gpui-desktop",
+    any(target_os = "macos", target_os = "windows")
+))]
+pub(crate) mod native;
 mod process;
 mod sharing;
 

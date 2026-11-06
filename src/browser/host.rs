@@ -15,6 +15,11 @@ use std::{
 pub(super) struct Host {
     pub bridge: Arc<Bridge>,
     pub actions: Option<mpsc::Receiver<NativeAction>>,
+    #[cfg(all(
+        feature = "gpui-desktop",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    pub sender: mpsc::SyncSender<NativeAction>,
     listener: Option<JoinHandle<()>>,
     supervisor: Option<JoinHandle<()>>,
     finished: Arc<AtomicBool>,
@@ -43,6 +48,11 @@ impl Host {
             return Err(error.to_string());
         }
         let (actions, receiver) = mpsc::sync_channel(4);
+        #[cfg(all(
+            feature = "gpui-desktop",
+            any(target_os = "macos", target_os = "windows")
+        ))]
+        let sender = actions.clone();
         let http_bridge = Arc::clone(&bridge);
         let listener = std::thread::spawn(move || http::serve(server, http_bridge, actions));
         let finished = Arc::new(AtomicBool::new(false));
@@ -80,6 +90,11 @@ impl Host {
         Ok(Self {
             bridge,
             actions: Some(receiver),
+            #[cfg(all(
+                feature = "gpui-desktop",
+                any(target_os = "macos", target_os = "windows")
+            ))]
+            sender,
             listener: Some(listener),
             supervisor: Some(supervisor),
             finished,

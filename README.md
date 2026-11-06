@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Folder DIT is a desktop application for browsing, tagging, and assigning display names to local photo and video collections. Its React, TypeScript, and Ant Design interface opens in your default browser. A Rust host serves the owner interface on the local loopback address and connects to the existing Rust controller and media services through a child process. Optional local-network sharing lets colleagues join the same workspace in their browsers. The original egui interface and a small command-line interface remain available. The browser interface supports Simplified Chinese and English. The original egui interface and command-line diagnostics remain primarily in Simplified Chinese.
+Folder DIT is a desktop application for browsing, tagging, and assigning display names to local photo and video collections. On macOS and Windows it opens a native Rust/GPUI window, preserving the web workspace’s five-panel arrangement, menus, colors, and compact controls. The React, TypeScript, and Ant Design browser interface remains available for guests and as an owner fallback. A Rust host serves the owner interface on the local loopback address and connects to the existing Rust controller and media services through a child process. Optional local-network sharing lets colleagues join the same workspace in their browsers. The original egui interface and a small command-line interface remain available. The GPUI and browser interfaces support Simplified Chinese and English. The original egui interface and command-line diagnostics remain primarily in Simplified Chinese.
 
 The Cargo package and executable are named `folder`.
 
@@ -14,29 +14,41 @@ Prerequisites:
 - Node.js 22.12 or newer with npm to build the browser interface; Node.js is not required to run the built application.
 - Xcode Command Line Tools, including a C compiler for the bundled SQLite dependency.
 - FFmpeg tools for video features: `ffprobe` reads metadata, `ffmpeg` generates previews and proxy chunks, and `ffplay` plays audio.
-- A desktop session with a browser and native folder/file dialogs.
+- A graphical desktop session with GPU support and native folder/file dialogs; a browser for the optional browser view and LAN guests.
 
 If needed, install Apple's build tools with `xcode-select --install`. With Homebrew installed, `brew install ffmpeg` installs the media tools; confirm that `ffmpeg`, `ffprobe`, and `ffplay` are on your `PATH`.
 
-From the repository root, install the frontend dependencies and launch the browser interface:
+From the repository root, install the frontend dependencies and launch the native interface:
 
 ```sh
 npm install
 npm run dev
 ```
 
-`npm run dev` builds the TypeScript/React interface and Rust executable, then automatically opens the interface in your default browser. The Rust host serves compiled local files; this command does not provide hot reload, so rerun it after source changes. The initial screen waits for a project folder and does not automatically scan a directory. The first build downloads dependencies and compiles bundled SQLite. Use **文件 → 关闭应用** (File → Close app) to stop the local host and its media workers. For terminal launches, keep the command running while using the browser tab; Ctrl+C in that terminal also stops the app.
+`npm run dev` builds the TypeScript/React interface and Rust executable, then opens the native GPUI interface on macOS/Windows (the browser interface on other platforms). The Rust host serves compiled local files; this command does not provide hot reload, so rerun it after source changes. The initial screen waits for a project folder and does not automatically scan a directory. The first build downloads dependencies and compiles bundled SQLite. Use **文件 → 关闭应用** (File → Close app) to stop the local host and its media workers. For terminal launches, keep the command running while using the application; Ctrl+C in that terminal also stops the app.
 
-To build without launching, then open the built browser interface:
+To build without launching, then open the built native interface:
 
 ```sh
 npm run build
 npm start
 ```
 
-The frontend assets are embedded in the Rust executable at build time, so the built executable does not need the source checkout or Node.js. The application uses your installed browser and does not bundle Electron or Chromium. The local host and media processing stay on this computer; no cloud backend is used.
+The frontend assets are embedded in the Rust executable at build time, so the built executable does not need the source checkout or Node.js. GPUI renders native controls through the GPU; the desktop window does not embed a browser, WebView, Electron, Chromium, or runtime Node.js. The browser fallback uses your installed browser. The local host and media processing stay on this computer; no cloud backend is used.
 
-The Rust executable opens the browser interface by default. The original egui interface remains available through the optional `native-gui` feature:
+The default `gpui-desktop` feature enables GPUI 0.2.2 on macOS/Windows; its component versions are pinned for Rust 1.91 compatibility. macOS builds embed Metal shader source and compile it with the system Metal runtime, so a separate Xcode Metal toolchain download is not required. Linux and `--no-default-features` builds keep the browser host.
+
+Open the same owner session in a browser using **File → Open browser view**, or launch browser-only mode explicitly:
+
+```sh
+npm start -- browser
+cargo run --locked -- browser --no-open
+cargo run --locked -- desktop --project "/path/to/media"
+```
+
+The native window owns the session lifetime: minimizing it, closing a companion browser tab, or disconnecting guests does not stop the host. Closing the native window stops the host, revokes invitations, and cleans up media workers. Sharing is still off by default; enable **LAN collaboration** and send friends the invitation URL. They need only a browser on the trusted LAN.
+
+The original egui interface remains available through the optional `native-gui` feature:
 
 ```sh
 cargo run --locked --features native-gui -- gui
@@ -76,15 +88,17 @@ Pushes to `main` automatically sign, notarize, and package the macOS app using t
 4. Apply tags to the selected file using its tag buttons or assigned shortcuts. Search by source filename/path or display name, applied tag, or an inclusive `YYYYMMDD` date range.
 5. Use **生成名称 (R)** (Generate name) for the selected categorized file, or **批量生成名称** (Generate names in bulk) for all categorized files in the project. Bulk generation skips uncategorized files and is not limited to the current search results. These actions save display names in SQLite without changing files on disk.
 
-The browser workspace places a compact preview at upper left and media management at upper right, with a full-width media strip beneath them. Classification controls sit below the preview; additional metadata is collapsed by default on the right. Source paths and display labels remain separate. The top **文件** (File), **项目** (Project), **工作区** (Workspace), and **设置** (Settings) menus hold project operations, layout controls, and infrequently changed settings.
+The native and browser workspaces place a compact preview at upper left and media management at upper right, with a full-width media strip beneath them. Classification controls sit below the preview; additional metadata is collapsed by default on the right. Source paths and display labels remain separate. The top **文件** (File), **项目** (Project), **工作区** (Workspace), and **设置** (Settings) menus hold project operations, layout controls, and infrequently changed settings.
 
-Drag the dividers to resize the upper and lower panels, or adjust row heights around the media strip. Use **工作区** (Workspace) to choose **均衡布局** (Balanced), **预览优先** (Preview focused), or **分类优先** (Classification focused), show or hide individual panels, and restore the default layout. A focused divider supports arrow keys, larger steps with Shift, and Home/End for its size limits. Layout choices apply only to this browser while the page remains open; they reset on reload and do not change collaborators’ layouts. Narrow windows stack the visible panels instead of showing draggable dividers.
+On macOS, the native app places these menus in the system menu bar. Windows and the browser view keep them inside the window. Click a menu to open it, then move the pointer across the other headings to switch menus without another click.
 
-Use **设置 → 偏好设置 → 语言 / Language** (Settings → Preferences → Language) to choose **跟随浏览器** (Follow browser), **简体中文**, or **English**. Follow browser is the default: it uses the first supported Chinese/English language in the browser preferences and falls back to English. The host saves its choice globally across projects and launches; collaborators can choose a language for their own browser session independently. Native dialog titles follow the resolved host-browser language; operating-system controls and external diagnostics retain their own language.
+Drag the dividers to resize the upper and lower panels, or adjust row heights around the media strip. Use **工作区** (Workspace) to choose **均衡布局** (Balanced), **预览优先** (Preview focused), or **分类优先** (Classification focused), show or hide individual panels, and restore the default layout. Layout choices stay local to this window and reset when it closes. In the browser, a focused divider also supports arrow keys, larger steps with Shift, and Home/End; narrow browser windows stack the visible panels.
+
+Use **设置 → 偏好设置 → 语言 / Language** (Settings → Preferences → Language) to choose **跟随浏览器** (Follow browser), **简体中文**, or **English**. In the native window, Auto uses the system locale. In the browser, Follow browser is the default: it uses the first supported Chinese/English language in the browser preferences and falls back to English. The host saves its choice globally across projects and launches; collaborators can choose a language for their own browser session independently. Native dialog titles follow the resolved host-browser language; operating-system controls and external diagnostics retain their own language.
 
 Use **设置 → 偏好设置 → 外观** (Settings → Preferences → Appearance) to choose **跟随系统** (Auto), **浅色** (Light), or **深色** (Dark). Auto is the default and follows changes to the browser/system color scheme while the app is open. The choice is a personal preference shared across projects and remembered after restarting the app.
 
-The player keeps transport and speed controls on one compact row. Click the current timecode for precise time entry; range marks and export stay under the collapsible range controls. The fullscreen button at the top right expands the entire workspace and requests that the browser hide its address bar. Enable **Settings → Preferences → Use fullscreen by default** to remember this preference across launches. If the browser requires a user gesture, the saved default is applied on the first click or key press, without a notification bar. Press Esc or click **Exit fullscreen** to leave; leaving fullscreen does not change the saved preference. Older settings default to fullscreen off.
+The player keeps transport and speed controls on one compact row. Click the current timecode for precise time entry; range marks and export stay under the collapsible range controls. The fullscreen button at the top right expands the entire workspace. The native window uses OS fullscreen directly; the browser view requests browser fullscreen. Enable **Settings → Preferences → Use fullscreen by default** to remember this preference across launches. The native app applies the saved default when its window opens. If the browser requires a user gesture, the saved default is applied on the first click or key press, without a notification bar. Press Esc or click **Exit fullscreen** to leave; leaving fullscreen does not change the saved preference. Older settings default to fullscreen off.
 
 Category and shot tags must have unique names within the same parent and tree, ignoring surrounding whitespace and ASCII letter case. Repeated names under different parents or in different trees are allowed. Existing duplicates remain readable: use **Review and merge**, then confirm **Merge duplicate tags**. The earliest tag keeps its ID, shortcut and settings; children and media assignments move to it, including recursively merging duplicate children. Source files and display labels remain unchanged.
 
@@ -113,9 +127,9 @@ tag:"interview" AND tag:"outdoors" AND NOT classified:no
 "camera A" (resolution:1080p OR resolution:4k) fps:>=24
 ```
 
-Autocomplete offers filter names (`type:`, `duration:`, `fps:`, `resolution:`, `codec:`, `audio:`, `classified:`, `tag:`, and `date:`), then common values. Choosing a filter name continues into its value suggestions. `tag:` uses the project’s category and shot-type names. Suggestions insert text with quoting when needed; they never apply the search. Enter chooses an open suggestion, and Enter after completion applies the query.
+The native field accepts the same query syntax as the browser. Browser autocomplete offers filter names (`type:`, `duration:`, `fps:`, `resolution:`, `codec:`, `audio:`, `classified:`, `tag:`, and `date:`), then common values. Choosing a filter name continues into its value suggestions. `tag:` uses the project’s category and shot-type names. Suggestions insert text with quoting when needed; they never apply the search. Enter chooses an open suggestion, and Enter after completion applies the query.
 
-Compact chips inside the search field show the current draft’s conditions, operators, and parentheses on one line. Long queries scroll horizontally within the field. Editing uses a standard text input in that same field; click a chip to select its exact original syntax for editing. Clicking a chip does not delete a condition. Typing and chip selection leave changes pending until Search or Enter submits the query.
+Compact chips inside the browser search field show the current draft’s conditions, operators, and parentheses on one line. Long queries scroll horizontally within the field. Editing uses a standard text input in that same field; click a chip to select its exact original syntax for editing. Clicking a chip does not delete a condition. Typing and chip selection leave changes pending until Search or Enter submits the query. The native view currently uses the text editor directly.
 
 Supported qualifiers include `type:video|image`, `duration:>10` / `duration:>=10` / `duration:10..60`, `fps:>=24` / `fps:24..60`, `resolution:sd|720p|1080p|4k`, `codec:h264`, `audio:yes|no`, `classified:yes|no`, `tag:"interview"`, and `date:YYYY-MM-DD..YYYY-MM-DD` (or `date:>=YYYY-MM-DD` / `date:<=YYYY-MM-DD`). Duration values use seconds by default, with optional `s`, `m`, or `h` units. Frame rates use fps without units. Numeric comparisons preserve strict `>`/`<` versus inclusive `>=`/`<=`; plain ranges include both endpoints. Mixed ranges such as `duration:>10..<60` exclude either marked endpoint. Unknown qualifiers, invalid values, and incomplete expressions report an error without applying the draft.
 
@@ -125,7 +139,7 @@ Clear resets and applies all criteria. Filters affect the library, media strip, 
 
 ### Local-network collaboration
 
-The host runs the installed Folder DIT application and opens a project. Click **局域网协作** (Local-network collaboration), choose this computer's private IPv4 address, then **开启局域网共享** (Enable local-network sharing). Copy the invitation link to colleagues on the same trusted network; they open it in a browser. The host must keep Folder DIT and its owner browser tab open. Internet access, cloud accounts, guest installations, shared-folder mounts, and guest FFmpeg installations are unnecessary. If a connection fails, check the selected network address and the host firewall's permission for Folder DIT.
+The host runs the installed Folder DIT application and opens a project. Click **局域网协作** (Local-network collaboration), choose this computer's private IPv4 address, then **开启局域网共享** (Enable local-network sharing). Copy the invitation link to colleagues on the same trusted network; they open it in a browser. The host must keep the Folder DIT native window open (or the owner tab in browser-only mode). Internet access, cloud accounts, guest installations, shared-folder mounts, and guest FFmpeg installations are unnecessary. If a connection fails, check the selected network address and the host firewall's permission for Folder DIT.
 
 Everyone shares one selection, playback position, filters, and tag/display-name state. Guests can browse, control preview playback, set range markers, and edit the selected media's classification and display labels. The host retains project opening, settings, tag-rule editing, database import/export, range export, file organization, Trash, and application shutdown. Conflicting stale edits are rejected so a delayed command cannot silently apply to another selected source. This is a shared workspace, not independent per-user playheads or multiple app instances writing directly to a NAS database.
 
@@ -139,7 +153,7 @@ Sharing is off at startup and uses a separate invitation token over HTTP on the 
 
 The two icons in the preview heading switch between **单素材模式** (Clip mode) and **源磁带模式** (Source Tape mode). Clip mode is the default. The host saves the mode per project and shares it with collaborators; switching modes preserves the selected source and its playback position.
 
-Source Tape places the currently filtered videos in the media view’s tree or list order on one continuous timeline. Segment boundaries and names identify each source. Drag the playhead or use the previous/next segment buttons to move between sources. Only videos with a known, supported positive duration appear; the excluded count includes images and sources whose durations are still loading or unavailable. Filtering, changing view order, or newly available metadata can change the tape. A seek based on an outdated tape is rejected instead of targeting a different source.
+Source Tape places the currently filtered videos in the media view’s tree or list order on one continuous timeline. Segment boundaries and names identify each source. Drag the playhead or use the previous/next segment buttons to move between sources. Only videos with a known, supported positive duration appear; the excluded count includes images and sources whose durations are still loading or unavailable. Filtering, changing view order, or newly available metadata can change the tape. A seek based on an outdated tape is rejected instead of targeting a different source. In the native window, the preview follows the playhead while dragging, with throttled decoding and a final update on release.
 
 Playback advances to the next tape segment when the current video finishes and stops at the final segment. Seeking across segments preserves playing or paused state. Paused Left/Right frame steps can cross segment boundaries. The blue buffer indicator and I/O marks describe only the current source, offset to its position in the tape. Range export remains limited to that source; Source Tape does not join files or export a multi-source edit. Preparing an uncached next source may introduce a pause between clips.
 
@@ -220,7 +234,8 @@ cargo run --locked -- projects
 | `scan <directory>` | Recursively scan an existing directory and print results; does not register it |
 | `init <directory>` | Register an existing directory, then scan it; does not create a new media directory |
 | `projects` | List registered project IDs, names, and paths |
-| `browser` | Start the local host and open the browser interface; also the default with no arguments |
+| `desktop [--project <directory>]` | Open GPUI on macOS/Windows; the default with no arguments. Browser fallback on other platforms |
+| `browser` | Start the local host and open the browser interface |
 | `browser --no-open` | Start the local host without automatically opening a browser |
 | `browser [--no-open] --project <directory>` | Open a known media project at startup; the optional `--no-open` suppresses browser launch |
 | `gui` | Open the original native egui interface when compiled with `--features native-gui` |
@@ -358,13 +373,14 @@ The desktop application keeps the Rust model and controller behind two view impl
 
 ```mermaid
 flowchart LR
-    React[Owner browser: React + TypeScript + Ant Design] <-->|Authenticated loopback HTTP| Host[Rust browser host]
+    Native[Native owner: Rust + GPUI] <-->|Guarded commands and decoded images| Host[Rust local host]
+    React[Optional owner browser: React + TypeScript + Ant Design] <-->|Authenticated loopback HTTP| Host
     Guests[Guest browsers] <-->|Opt-in restricted private-network HTTP| Host
     Host <-->|JSON Lines over stdin/stdout| Rust[Rust controller + model]
     Rust --> Services[SQLite + media services + FFmpeg]
 ```
 
-The Rust host serves static assets on loopback, manages native file dialogs and the backend child process, and opens the default browser. The frontend adapter exposes a typed `window.folder` API and authenticates same-origin API requests with a per-launch token obtained from the URL fragment. The browser has no direct Node.js, filesystem, or shell access. Application state and preview images return as protocol events; project data and media processing remain in Rust. Optional collaboration adds a separate restricted listener on a chosen private IPv4 interface. The owner endpoint stays on loopback. Guest commands share the same controller, carry project/selection guards, and use command revisions to reject stale edits. No cloud service is required.
+The Rust host serves static assets on loopback and manages native file dialogs and the backend child process. The GPUI adapter sends the same validated commands on a bounded worker queue and uploads decoded images into view-owned GPU resources. The browser adapter exposes a typed `window.folder` API and authenticates same-origin requests with a per-launch token from the URL fragment. The browser has no direct Node.js, filesystem, or shell access. Optional collaboration adds a restricted listener on a chosen private IPv4 interface. Both owner views and guests share the controller, project/selection guards, and stale-edit checks. No cloud service is required.
 
 The source responsibilities are:
 
@@ -372,6 +388,7 @@ The source responsibilities are:
 | --- | --- | --- |
 | Model | `src/model.rs` | Application state and domain selectors, with no egui dependency |
 | Controller | `src/controller/` | Application actions, worker lifecycle, playback coordination, persistence, and explicit file mutations |
+| Native view | `src/desktop.rs`, `src/desktop/`, `src/browser/native.rs` | GPUI workspace, input adaptation, bounded command/image delivery, native owner lifetime |
 | Browser view | `desktop/renderer/` | React components, Ant Design controls, preview rendering, and input adaptation |
 | Browser host | `src/browser.rs`, `src/browser/`, `build.rs` | Embedded assets, authenticated owner/guest APIs, revocable LAN sharing, native dialogs, browser launch, and backend lifecycle |
 | Typed bridge | `desktop/shared/protocol.ts` | Commands, state snapshots, image events, and the browser API contract |
@@ -379,7 +396,7 @@ The source responsibilities are:
 | Original view | `src/view/` | egui panels, dialogs, textures, timeline rendering, and input adaptation |
 | Media services | `src/services/` | GUI-independent RGBA decoding and playback subprocesses |
 
-Both views invoke controller actions when the user changes application state or saved data. The browser bridge passes commands to the Rust controller; it does not reimplement SQLite, proxy encoding, playback, or export rules in JavaScript. The controller owns cancellation and shutdown cleanup, and its `navigation.rs` handles selection, navigation, and shortcut actions. The original view renders panels in `toolbar.rs`, `sidebar.rs`, and `preview.rs`; `textures.rs` transfers decoded images into GPU textures. `src/presentation.rs` supplies a GUI-independent repaint callback; `src/main.rs` wires startup, while `src/cli.rs` handles CLI dispatch. Existing domain and storage modules retain their public library APIs.
+All views invoke controller actions when the user changes application state or saved data. The browser bridge passes commands to the Rust controller; it does not reimplement SQLite, proxy encoding, playback, or export rules in JavaScript. The controller owns cancellation and shutdown cleanup, and its `navigation.rs` handles selection, navigation, and shortcut actions. The original view renders panels in `toolbar.rs`, `sidebar.rs`, and `preview.rs`; `textures.rs` transfers decoded images into GPU textures. `src/presentation.rs` supplies a GUI-independent repaint callback; `src/main.rs` wires startup, while `src/cli.rs` handles CLI dispatch. Existing domain and storage modules retain their public library APIs.
 
 Useful checks:
 
@@ -390,7 +407,7 @@ cargo test --locked
 cargo fmt --all -- --check
 ```
 
-After `npm run build`, run `python3 scripts/browser_smoke.py` to exercise the compiled browser host with a temporary recent-project registry and no media project. Use `--binary target/release/folder` to check a release executable; on Windows use `python` and the `.exe` path. This checks HTTP/IPC integration and embedded assets without opening native dialogs. `python3 scripts/filters_smoke.py` requires working FFmpeg tools and generates temporary media to test combined filters, mixed boolean expressions, source-tape mapping, invalid/stale filter rejection, and unchanged sources; it does not enable LAN sharing. Run `python3 scripts/collaboration_smoke.py` to check owner/guest permissions, concurrent-edit guards, invitation revocation, and persistence using temporary media and settings. It needs a private IPv4 interface and briefly opens sharing on it, then cleans up. Both HTTP clients run on this computer; this does not establish second-device firewall or browser compatibility.
+After `npm run build`, run `python3 scripts/browser_smoke.py` to exercise the compiled browser host with a temporary recent-project registry and no media project. Use `--binary target/release/folder` to check a release executable; on Windows use `python` and the `.exe` path. This checks HTTP/IPC integration and embedded assets without opening native dialogs. `python3 scripts/filters_smoke.py` requires working FFmpeg tools and generates temporary media to test combined filters, mixed boolean expressions, source-tape mapping, invalid/stale filter rejection, and unchanged sources; it does not enable LAN sharing. Run `python3 scripts/collaboration_smoke.py` to check owner/guest permissions, concurrent-edit guards, invitation revocation, and persistence using temporary media and settings. It needs a private IPv4 interface and briefly opens sharing on it, then cleans up. Both HTTP clients run on this computer; this does not establish second-device firewall or browser compatibility. Run `python3 scripts/collaboration_smoke.py --native` in a graphical macOS/Windows session to run these contracts with the GPUI host and check its window-owned lifetime.
 
 Application regression tests live under `src/tests/`; library tests use inline modules and dedicated files such as `src/tagging_schema_tests.rs`. Media tests generate temporary videos with FFmpeg to exercise proxy generation, playback, and range export. Tests that return early when FFmpeg cannot start do not verify those media features in that environment. Use the running interface affected by a change to check selection, duration badges, seeking, playback controls, range export, display names, and saved settings. Frontend type checks and IPC tests do not replace visible browser verification or checks of the actual packaged application. Keep the English and Simplified Chinese README and repository guide synchronized when behavior changes.
 
