@@ -70,6 +70,12 @@ impl Host {
                     supervised.stopping.store(true, Ordering::Relaxed);
                 }
                 if !failure_cleaned && supervised.has_failed() {
+                    // A native owner cannot recover its view without the IPC
+                    // backend. Wake the UI shutdown path and retain the forced
+                    // exit deadline for native file dialogs blocking that path.
+                    if native_window {
+                        supervised.stopping.store(true, Ordering::Relaxed);
+                    }
                     supervised.shutdown();
                     failure_cleaned = true;
                 }

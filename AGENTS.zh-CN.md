@@ -35,6 +35,7 @@
 - 在 macOS/Windows 构建并打开原生界面：`npm run dev`。启动前编译成员/浏览器静态资源及 Rust，不提供热更新。`npm start -- browser` 明确打开备用浏览器界面。
 - 构建浏览器界面和 Rust 后端：`npm run build`；使用 `npm start` 启动已构建的应用。仅构建前端使用 `npm run build:ui`。
 - 原生验证：`python3 scripts/collaboration_smoke.py --native` 通过 GPUI 运行同样的隔离主机/成员协议检查，并验证配套浏览器退出不会停止原生宿主。需要 macOS/Windows 图形桌面，不属于无界面 CI 测试。保持 GPUI 与浏览器的面板布局、菜单及配色一致。
+- 故障恢复验证：`python3 scripts/host_failure_smoke.py` 仅终止测试自身的隔离 IPC 子进程，验证浏览器报告错误后仍可接受退出操作。在 macOS/Windows 图形会话中添加 `--native`，验证后端故障后原生宿主会退出并关闭监听端口。两种模式均使用临时设置，不打开素材项目。
 - GPUI 应用在 macOS 使用系统菜单栏，在 Windows 使用窗口内菜单；浏览器在所有平台均保留窗口内菜单。打开菜单后，悬停其他标题即可切换。两种原生菜单形式共用操作定义；系统菜单文字须随主机语言更新，并防止旧下拉菜单的关闭事件关闭刚打开的新菜单。
 - 检查 TypeScript 和 IPC 桥接层：`npm run typecheck` 及 `npm test`。
 - 构建后运行 `python3 scripts/browser_smoke.py`，隔离验证已编译的宿主；`--binary` 可选择其他可执行文件。Windows 上使用 `python`。测试使用临时项目索引，不打开素材项目或原生对话框，检查内嵌资源、认证、请求限制及退出清理。`python3 scripts/collaboration_smoke.py` 使用临时项目/设置及私有 IPv4 网卡，验证主机/成员权限、过期编辑保护、邀请撤销及持久化；它会短暂开启局域网共享并清理。它测试同一主机上的两个客户端，不代表第二台设备验证。`python3 scripts/filters_smoke.py` 生成临时 FFmpeg 素材，通过已编译宿主检查组合筛选、磁带索引、无效/过期提案拒绝及源文件保持不变，不开启局域网共享。
