@@ -100,6 +100,7 @@
 
 - Fullscreen is a browser-local action on the document root, with a host-global `fullscreen` boolean in `appearance.json` (default false). Preference saves preserve mode, language and fullscreen together. Use the Fullscreen API with one silent retry on the first eligible user gesture when startup activation is denied; show no notification bar; respect Escape and never force re-entry after an explicit exit. Keep compact transport/speed controls on one row and precise seek under the clickable current timecode.
 - Tag names are unique among siblings in each tree after trimming and ASCII case folding. Enforce this in `TagStore::upsert`; allow legacy duplicates to load. Explicit `merge_duplicate_rules` checks `rulesRevision`, preserves the earliest ID/settings, recursively merges duplicate children, and remaps all media assignments transactionally without changing labels or source files.
+  Both browser and optional native tag editors expose an explicit merge confirmation and route it through the same controller action. Cancellation must preserve tags and unsaved drafts.
 
 ## Current implementation boundaries
 
