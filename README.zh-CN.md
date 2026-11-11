@@ -11,12 +11,14 @@ Cargo 包和可执行文件的名称均为 `folder`。
 准备以下环境：
 
 - Rust 1.91 或更新版本及 Cargo。项目采用 Rust 2024 edition，声明 `rust-version = "1.91"`；Rust 1.91.0 是已在本地验证的基准版本。
-- Node.js 22.12 或更新版本及 npm，用于构建浏览器界面；运行已构建的应用不需要 Node.js。
+- Node.js 22.23.5+（22.x）、24.22.3+（24.x）或 26.13.1+（26.x）及 npm，用于构建浏览器界面。这些最低版本包含 [2026 年 11 月安全修复](https://nodejs.org/zh-cn/blog/vulnerability/november-2026-security-releases)。运行已构建的应用不需要 Node.js。
 - Xcode Command Line Tools，包括编译内置 SQLite 依赖所需的 C 编译器。
 - FFmpeg 工具：`ffprobe` 读取视频元数据，`ffmpeg` 生成预览和代理分段，`ffplay` 播放音频。
 - 支持 GPU 和原生文件夹、文件选择对话框的图形桌面会话；可选浏览器界面和局域网成员需要浏览器。
 
 如需安装 Apple 编译工具，可运行 `xcode-select --install`。已安装 Homebrew 时，可通过 `brew install ffmpeg` 安装媒体工具；请确认 `ffmpeg`、`ffprobe` 和 `ffplay` 均位于 `PATH` 中。
+
+CI 使用 `.nvmrc` 中的 Node.js 22.23.5。如果使用 nvm，请先在仓库中运行 `nvm install` 和 `nvm use`。仓库的 `.npmrc` 会在安装依赖时强制检查支持的 Node.js 版本。
 
 在仓库根目录安装前端依赖并启动原生界面：
 
@@ -66,9 +68,9 @@ SQLite 通过 `libsqlite3-sys` 的 `bundled` 功能链接，无需单独安装 S
 
 ### 自动测试构建
 
-[Desktop CI](.github/workflows/desktop.yml) 在推送到 `main`、来源不是本仓库 `develop` 分支的拉取请求及手动触发时运行。它先测试打包和签名保护逻辑，再使用 Node.js 22 安装锁定的前端依赖、检查 TypeScript、构建浏览器资源并测试前端桥接层，之后编译 Rust。在原生 macOS 15 ARM64 和 Windows Server 2025 x86_64 runner 上，Rust 1.91.0 运行锁定依赖的测试及 `cargo clippy --locked --all-targets --all-features -- -D warnings`。Rust 依赖及其编译产物按平台分别缓存。拉取请求不构建 release 可执行文件。每个任务都安装并检查 `ffmpeg`、`ffprobe` 和 `ffplay`；缺少媒体工具时任务失败。跨平台验证应以实际工作流结果为准。推送到 `main` 或从 `main` 手动触发时，还会用当前浏览器资源构建 release 可执行文件、运行内嵌宿主冒烟测试并打包可下载的构建。后续推送不会取消手动运行。Node.js 仅为构建工具，不随应用分发。
+[Desktop CI](.github/workflows/desktop.yml) 在推送到 `main`、来源不是本仓库 `develop` 分支的拉取请求及手动触发时运行。它先测试打包和签名保护逻辑，再使用 `.nvmrc` 中的 Node.js 版本安装锁定的前端依赖、检查 TypeScript、构建浏览器资源并测试前端桥接层，之后编译 Rust。在原生 macOS 15 ARM64 和 Windows Server 2025 x86_64 runner 上，Rust 1.91.0 运行锁定依赖的测试及 `cargo clippy --locked --all-targets --all-features -- -D warnings`。Rust 依赖及其编译产物按平台分别缓存。拉取请求不构建 release 可执行文件。每个任务都安装并检查 `ffmpeg`、`ffprobe` 和 `ffplay`；缺少媒体工具时任务失败。跨平台验证应以实际工作流结果为准。推送到 `main` 或从 `main` 手动触发时，还会用当前浏览器资源构建 release 可执行文件、运行内嵌宿主冒烟测试并打包可下载的构建。后续推送不会取消手动运行。Node.js 仅为构建工具，不随应用分发。
 
-推送到 `develop` 时运行 [Develop Rust checks](.github/workflows/develop-rust.yml)：一个 Ubuntu 24.04 任务使用独立 Rust 缓存和经过验证的 FFmpeg 工具，执行锁定依赖的 Rust 测试及默认特性的 Clippy。不安装 Node.js，不构建浏览器资源、release 可执行文件或安装包，也不上传二进制。当前端、包文件、浏览器宿主或 IPC/模型桥接文件变化时，[Develop frontend checks](.github/workflows/develop-node.yml) 还会在单个 Ubuntu runner 上使用 npm 缓存执行 `npm ci`、`npm run build:ui` 和 `npm test`，不构建 Rust 可执行文件或可下载产物。来源为本仓库 `develop` 分支的拉取请求跳过 Desktop 构建任务，避免重复执行跨平台检查。
+推送到 `develop` 时运行 [Develop Rust checks](.github/workflows/develop-rust.yml)：一个 Ubuntu 24.04 任务使用独立 Rust 缓存和经过验证的 FFmpeg 工具，执行锁定依赖的 Rust 测试及默认特性的 Clippy。不安装 Node.js，不构建浏览器资源、release 可执行文件或安装包，也不上传二进制。当 Node.js 配置、前端、包文件、浏览器宿主或 IPC/模型桥接文件变化时，[Develop frontend checks](.github/workflows/develop-node.yml) 还会在单个 Ubuntu runner 上使用 npm 缓存执行 `npm ci`、`npm run build:ui` 和 `npm test`，不构建 Rust 可执行文件或可下载产物。来源为本仓库 `develop` 分支的拉取请求跳过 Desktop 构建任务，避免重复执行跨平台检查。
 
 推送到 `main` 触发的 **Desktop builds** 运行成功后，可从产物中下载已签名并公证的 macOS 包 `folder-dit-macos-arm64-signed-notarized`，或 Windows 包 `folder-dit-windows-x86_64`。从 `main` 手动运行并设置 `sign_macos=true` 时提供同样的已签名 macOS 产物；否则提供未签名的 `folder-dit-macos-arm64` 产物。ZIP 包包含 macOS `.app` 或 Windows `.exe` 及运行说明，产物还附有独立的 SHA-256 校验文件。FFmpeg 仍需单独安装。保持默认 `sign_macos=false` 的手动运行生成未签名测试包；这些 macOS 应用未经公证。拉取请求运行不生成安装包。
 
