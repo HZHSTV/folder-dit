@@ -121,7 +121,7 @@ impl Desktop {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
-                    this.focus.focus(window);
+                    this.focus.focus(window, cx);
                     if playable {
                         this.send(json!({"type":"toggle_playback"}));
                     }
@@ -575,7 +575,7 @@ impl Desktop {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.focus.focus(window);
+                    this.focus.focus(window, cx);
                     this.scrub_sequence = this.scrub_sequence.wrapping_add(1);
                     this.timeline_gesture = Some(ScrubGesture {
                         id: this.scrub_sequence,
@@ -792,7 +792,7 @@ impl Desktop {
                                 .collect::<Vec<_>>()
                         }),
                     )
-                    .track_scroll(self.library_scroll.clone())
+                    .track_scroll(&self.library_scroll)
                     .size_full(),
                 ),
             )
@@ -955,7 +955,7 @@ impl Desktop {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
-                    this.focus.focus(window);
+                    this.focus.focus(window, cx);
                     this.send(json!({"type":"select","index":index}));
                     cx.notify();
                 }),
@@ -1006,7 +1006,7 @@ impl Desktop {
                     .min_h_0()
                     .overflow_x_scroll()
                     .track_scroll(&scroll)
-                    .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+                    .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                     .child(
                         div()
                             .relative()

@@ -6,7 +6,7 @@ rust-version = "1.91"
 
 [features]
 default = ["gpui-desktop"]
-gpui-desktop = ["dep:gpui", "dep:gpui-component", "dep:gpui-component-assets", "dep:sys-locale"]
+gpui-desktop = ["dep:gpui", "dep:gpui-platform", "dep:gpui-component", "dep:gpui-component-assets", "dep:sys-locale"]
 native-gui = ["dep:eframe"]
 
 [dependencies]
@@ -24,9 +24,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 sha2 = "0.11"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "windows-manifest", "runtime_shaders"], optional = true }
-gpui-component = { version = "=0.9.0", optional = true }
-gpui-component-assets = { version = "=0.5.1", optional = true }
+gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false, features = ["font-kit", "windows-manifest"], optional = true }
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.12", default-features = false, features = ["font-kit", "runtime_shaders"], optional = true }
+gpui-component = { version = "=0.9.1", optional = true }
+gpui-component-assets = { package = "gpui-kit-assets", version = "=0.9.1", optional = true }
 sys-locale = { version = "0.3", optional = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -42,3 +43,13 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 
 [dev-dependencies]
 eframe = "0.33.3"
+
+[patch.crates-io]
+# gpui-pre-util 0.3.12 uses slice::as_array, which is unavailable on Rust 1.91.
+gpui-pre-util = { path = "vendor/gpui-pre-util" }
+# Omit optimization-only cold_path hints unavailable on Rust 1.91.
+gpui-pre = { path = "vendor/gpui-pre" }
+# Equivalent stable APIs for platform selection, defaults, and atomic updates.
+gpui-pre-platform = { path = "vendor/gpui-pre-platform" }
+gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
+gpui-base = { path = "vendor/gpui-base" }

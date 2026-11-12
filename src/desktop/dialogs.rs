@@ -105,7 +105,7 @@ impl Desktop {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.close_panel();
                                         this.confirm = None;
-                                        this.focus.focus(window);
+                                        this.focus.focus(window, cx);
                                         cx.notify();
                                     })),
                             ),
@@ -139,7 +139,7 @@ impl Desktop {
                                 .label(self.t("Done", "完成"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.close_panel();
-                                    this.focus.focus(window);
+                                    this.focus.focus(window, cx);
                                     cx.notify();
                                 })),
                         ),

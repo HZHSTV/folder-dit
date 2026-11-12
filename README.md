@@ -36,7 +36,7 @@ npm start
 
 The frontend assets are embedded in the Rust executable at build time, so the built executable does not need the source checkout or Node.js. GPUI renders native controls through the GPU; the desktop window does not embed a browser, WebView, Electron, Chromium, or runtime Node.js. The browser fallback uses your installed browser. The local host and media processing stay on this computer; no cloud backend is used.
 
-The default `gpui-desktop` feature enables GPUI 0.2.2 on macOS/Windows; its component versions are pinned for Rust 1.91 compatibility. macOS builds embed Metal shader source and compile it with the system Metal runtime, so a separate Xcode Metal toolchain download is not required. Linux and `--no-default-features` builds keep the browser host.
+The default `gpui-desktop` feature enables GPUI pre 0.3.12 / GPUI Kit 0.9.1 on macOS/Windows; its component versions are pinned, with the Rust 1.91 compatibility patches documented in [vendor/README.md](vendor/README.md). macOS builds embed Metal shader source and compile it with the system Metal runtime, so a separate Xcode Metal toolchain download is not required. Linux and `--no-default-features` builds keep the browser host.
 
 Open the same owner session in a browser using **File → Open browser view**, or launch browser-only mode explicitly:
 

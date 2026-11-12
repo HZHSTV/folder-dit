@@ -127,14 +127,14 @@ pub(crate) fn run(project: Option<PathBuf>) -> Result<(), String> {
     let host = NativeHost::start(project)?;
     let startup_error = Arc::new(Mutex::new(None));
     let error_slot = Arc::clone(&startup_error);
-    Application::new()
+    gpui_platform::application()
         .with_assets(icons::DesktopAssets)
         .run(move |cx| {
             gpui_component::init(cx);
             cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
             cx.on_action(|_: &Quit, cx| cx.quit());
             menus::init_platform_menus(cx);
-            cx.on_window_closed(|cx| {
+            cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
                 }
@@ -174,7 +174,7 @@ impl Desktop {
         .map(|key| (key, cx.new(|cx| InputState::new(window, cx))))
         .collect::<HashMap<_, _>>();
         let focus = cx.focus_handle();
-        focus.focus(window);
+        focus.focus(window, cx);
         let mut view = Self {
             host,
             snapshot: Value::Null,
@@ -316,6 +316,7 @@ impl Desktop {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let value: SharedString = value.into();
         self.inputs[key].update(cx, |input, cx| input.set_value(value, window, cx));
     }
     fn send(&mut self, command: Value) -> bool {
@@ -682,7 +683,7 @@ impl Desktop {
             if self.panel.is_some() || self.menu.is_some() {
                 self.close_panel();
                 self.menu = None;
-                self.focus.focus(window);
+                self.focus.focus(window, cx);
                 cx.notify();
             } else if window.is_fullscreen() {
                 window.toggle_fullscreen();
