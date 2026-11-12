@@ -36,7 +36,7 @@ npm start
 
 前端资源在构建时嵌入 Rust 可执行文件，因此已构建的可执行文件不需要源码目录或 Node.js。GPUI 通过 GPU 绘制原生控件；桌面窗口不嵌入浏览器、WebView、Electron、Chromium 或运行时 Node.js。备用浏览器界面使用已安装的浏览器。本地宿主和媒体处理均在这台电脑上运行，不使用云端后端。
 
-默认 `gpui-desktop` 功能在 macOS/Windows 启用 GPUI 0.2.2；组件版本已固定以兼容 Rust 1.91。macOS 构建嵌入 Metal 着色器源码，通过系统 Metal 运行时编译，无需另外下载 Xcode Metal 工具链。Linux 及 `--no-default-features` 构建保留浏览器宿主。
+默认 `gpui-desktop` 功能在 macOS/Windows 启用 GPUI pre 0.3.12 / GPUI Kit 0.9.1；组件版本已固定，Rust 1.91 兼容补丁见 [vendor/README.md](vendor/README.md)。macOS 构建嵌入 Metal 着色器源码，通过系统 Metal 运行时编译，无需另外下载 Xcode Metal 工具链。Linux 及 `--no-default-features` 构建保留浏览器宿主。
 
 可通过 **文件 → 打开浏览器界面** 在浏览器中打开同一主机会话，也可明确启动仅浏览器模式：
 

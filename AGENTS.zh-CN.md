@@ -4,7 +4,7 @@
 
 ## 项目结构
 
-- Rust 核心是名为 `folder` 的单一 Cargo 包，采用 Rust 2024 edition，并声明 `rust-version = "1.91"`。浏览器视图位于 `desktop/`，使用 React、TypeScript 和 Ant Design，由本地 Rust 宿主提供，包含回环所有者端点及可选的受限局域网共享。它打开已安装的默认浏览器，不捆绑 Electron/Chromium，也不依赖运行时 Node.js。原有 egui 视图通过可选的 `native-gui` Cargo 功能启用，默认关闭。 默认 `gpui-desktop` 功能在 macOS/Windows 打开 GPUI 0.2.2 原生窗口；Linux 及 `--no-default-features` 构建仍默认使用浏览器。`src/desktop.rs` 和 `src/desktop/` 原生绘制同样的五面板工作台；`src/browser/native.rs` 将带保护的命令/图像适配到 `src/browser/host.rs` 的共享宿主。控制器和媒体服务不得依赖 GPUI。关闭由原生窗口生命周期控制，不受浏览器心跳影响。
+- Rust 核心是名为 `folder` 的单一 Cargo 包，采用 Rust 2024 edition，并声明 `rust-version = "1.91"`。浏览器视图位于 `desktop/`，使用 React、TypeScript 和 Ant Design，由本地 Rust 宿主提供，包含回环所有者端点及可选的受限局域网共享。它打开已安装的默认浏览器，不捆绑 Electron/Chromium，也不依赖运行时 Node.js。原有 egui 视图通过可选的 `native-gui` Cargo 功能启用，默认关闭。 默认 `gpui-desktop` 功能在 macOS/Windows 打开 GPUI pre 0.3.12 / GPUI Kit 0.9.1 原生窗口；Linux 及 `--no-default-features` 构建仍默认使用浏览器。`src/desktop.rs` 和 `src/desktop/` 原生绘制同样的五面板工作台；`src/browser/native.rs` 将带保护的命令/图像适配到 `src/browser/host.rs` 的共享宿主。控制器和媒体服务不得依赖 GPUI。关闭由原生窗口生命周期控制，不受浏览器心跳影响。
 - 桌面应用采用 MVC 设计。`src/main.rs` 负责 Rust 启动组装，`src/cli.rs` 分发命令行命令，包括本地 `ipc` 后端模式。
 - `desktop/renderer/` 负责 React 渲染、Ant Design 控件、预览图像显示、控件状态及键盘输入。`desktop/shared/protocol.ts` 定义浏览器适配层使用的命令、状态快照及图像事件类型。
 - `src/browser.rs` 和 `src/browser/` 负责静态资源、经过认证的主机/成员 API 访问、原生对话框及 Rust 子进程生命周期。`src/browser/sharing.rs` 负责明确开启的私有 IPv4 共享和可撤销邀请；所有者端点始终使用回环地址。`build.rs` 将 `desktop/dist` 中的资源嵌入可执行文件。通过子进程 stdin/stdout 交换 JSON Lines。领域操作仍由 Rust 负责；浏览器不能直接使用 Node.js、文件系统或 shell。
@@ -96,7 +96,7 @@
 - 启用 SQLite 外键，并保留标签无环、根节点归属有效、每个素材在每棵树中至多选择一个终点的语义校验。保存和结构迁移使用事务，拒绝不支持的未来版本。可选显示名称、原始名称及日期通过素材 ID 关联。操作历史中的旧/新路径是历史快照，不是路径外键；删除素材时将历史引用置空，保留快照。
 - 导入以只读方式读取来源，替换目标标签数据和显示名称；导出包含名称映射。保留旧数据库/TSV 兼容性及已有路径的稳定素材 ID。导入、导出不得修改源媒体，也不得为升级表示方式而修改只读来源。
 - 素材指纹使用原始文件前 `min(大小, 1 MiB)` 字节的 SHA-256 加完整文件大小，不得使用代理内容。仅在消失路径与新路径无歧义匹配时保留元数据；重复指纹有效，索引必须保持非唯一。哈希读取失败时保留已有身份。不得将前缀指纹描述为完整内容身份保证。
-- 谨慎修改依赖，并同步更新 `Cargo.lock`。不要宣称尚未确认的最低支持 Rust 版本或跨平台验证结果。
+- 谨慎修改依赖，并同步更新 `Cargo.lock`。GPUI pre 0.3.12 和 GPUI Kit 0.9.1 需要 `vendor/README.md` 中记录的 Rust 1.91 兼容补丁；保留上游许可证及来源信息，并保持后端、组件和资源版本一致。不要宣称尚未确认的最低支持 Rust 版本或跨平台验证结果。
 
 
 - `src/video_decode.rs` 统一 Windows D3D11VA/macOS VideoToolbox 输入选项、有超时限制的缩略图解码及缓存帧读取。帧读取使用有大小限制的临时原始帧文件及共享进程池/硬件许可；不得恢复阻塞式管道读取或无限期等待解码器退出。单帧和退出等待期限为硬件五秒、软件 30 秒，暂停时间不计入。超时后回退到软件时保留已交付帧数；取消不得启动回退。延迟清理的子进程继续占有文件和许可。`src/media_tools.rs` 依次解析可执行文件覆盖、全局保存目录和 PATH；启动检查和原生选择结果的验证在控制器工作线程中运行。保留无效的工具配置；测试使用 `FOLDER_MEDIA_TOOLS_CONFIG` 隔离 `~/.folder/media-tools.json`。安装脚本必须在安装前验证并复用可用的已保存工具目录，保留无效配置以及缺少 Python 时的手动选择路径。新安装优先现有包管理器，再回退到发布者下载；脚本内嵌为本地资源，只有用户主动运行时才安装。

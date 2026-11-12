@@ -203,6 +203,7 @@ impl Desktop {
             }
             self.platform_menu_state = Some(state);
             let mut menus = vec![Menu {
+                disabled: false,
                 name: "Folder DIT".into(),
                 items: vec![
                     MenuItem::action(
@@ -222,6 +223,7 @@ impl Desktop {
             }];
             for (id, label) in self.menu_headings() {
                 menus.push(Menu {
+                    disabled: false,
                     name: label.into(),
                     items: self
                         .menu_entries(id)
@@ -238,6 +240,7 @@ impl Desktop {
                 });
                 if id == "file" {
                     menus.push(Menu {
+                        disabled: false,
                         name: self.t("Edit", "编辑").into(),
                         items: vec![
                             MenuItem::os_action(
