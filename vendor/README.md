@@ -13,7 +13,9 @@ apply the following local compatibility changes without raising that baseline:
 | `gpui-pre-macos` 0.3.12 | Use equivalent lazy `map_or_else` defaults |
 | `gpui-base` 0.9.1 | Use the stable `fetch_update` name for the atomic operation |
 
-Each package retains the published source and license. Its
+Each package retains the published source and license. Unused upstream standalone
+`Cargo.lock` files are omitted; the audited application root `Cargo.lock` controls
+all application dependency resolution. Its
 `README.folder-dit.md` records the archive URL, verified SHA-256, and exact
 source edits. Keep the package versions aligned when updating GPUI, verify
 both macOS and Windows CI on Rust 1.91, and remove overrides when upstream

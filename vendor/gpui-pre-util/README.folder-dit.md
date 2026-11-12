@@ -13,8 +13,13 @@ conversion in `TypeIdHasher::write` with stable `TryInto<[u8; 8]>`. It preserves
 native-endian hashing of the first eight bytes, ignores trailing bytes, and
 leaves the short-input handling unchanged. A focused regression test checks
 both exactly eight bytes and a longer input against the native-endian value;
-the original tests are retained. Other shipped files are unchanged.
+the original tests are retained. Other retained shipped files are unchanged.
 
 The application patches this exact crate through Cargo's crates.io patch table.
 Remove this vendor override when the selected upstream GPUI dependency supports
 the project's Rust baseline without this patch.
+
+The unused upstream `Cargo.lock` is omitted. These vendored libraries resolve
+through the application root `Cargo.lock`, which is audited with development
+and optional dependencies included. The omitted standalone lockfile is not
+used to build or test the application.
