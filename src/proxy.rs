@@ -9,7 +9,9 @@ use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Child;
+#[cfg(test)]
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread;
@@ -672,7 +674,7 @@ fn encode_chunk_using(
         size.width, size.height, size.width, size.height
     );
     let files = Files::new(destination)?;
-    let mut command = Command::new(executable);
+    let mut command = crate::media_tools::command(executable);
     decoder.append_args(&mut command);
     command
         .args([

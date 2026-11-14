@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod browser;
 mod cli;
 mod controller;
@@ -21,10 +23,14 @@ mod search_query;
 mod services;
 #[cfg(any(feature = "native-gui", test))]
 mod view;
+#[cfg(windows)]
+mod windows_console;
 
 #[cfg(test)]
 mod tests;
 
 fn main() {
+    #[cfg(windows)]
+    windows_console::attach_parent();
     cli::run();
 }
