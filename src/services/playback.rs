@@ -342,7 +342,7 @@ impl PlaybackControl {
         }
         let executable = folder::media_tools::executable("ffplay");
         *audio = Some(
-            std::process::Command::new(executable)
+            folder::media_tools::command(executable)
                 .args([
                     "-hide_banner",
                     "-loglevel",

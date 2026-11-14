@@ -56,7 +56,7 @@
 
 ## Working conventions
 
-- GPUI native file actions run IPC preparation and completion on the background executor; only the OS picker runs on the UI thread. Keep the native-dialog guard until acknowledgement and the resulting snapshot are published, including cancellation/error cleanup. A stale manual-date draft is retained until the user explicitly reloads the saved date.
+- GPUI native file actions run IPC preparation and completion on the background executor; only the OS picker runs on the UI thread. Bind the picker to its native owner window and release all GPUI update borrows before entering its modal loop, which can synchronously message the owner. Keep the native-dialog guard until acknowledgement and the resulting snapshot are published, including cancellation/error cleanup. A stale manual-date draft is retained until the user explicitly reloads the saved date.
 
 - Keep changes focused and preserve unrelated working-tree edits. Follow `.editorconfig` for UTF-8, LF endings, and final newlines.
 - Preserve MVC boundaries: keep model and media services independent of GUI frameworks; put persistence, file mutations, worker coordination, and application transitions in the Rust controller; keep rendering, textures/images, widget state, and input adaptation in the views. Route durable changes through controller actions instead of writing databases or settings from React components, browser-host handlers, or egui rendering closures.

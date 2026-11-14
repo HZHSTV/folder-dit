@@ -411,8 +411,12 @@ impl Desktop {
                     .spawn(async move { dialog.prepare() })
                     .await;
                 let selected = ready.and_then(|()| {
-                    this.update_in(cx, |_, _, _| dialog.pick())
-                        .unwrap_or_else(|_| Err("应用已关闭".into()))
+                    let picker = this
+                        .update_in(cx, |_, window, _| rfd::FileDialog::new().set_parent(window))
+                        .map_err(|_| "应用已关闭".to_string())?;
+                    // Release GPUI's app/window/entity borrows before entering
+                    // the OS modal loop. It synchronously messages its owner.
+                    dialog.pick(picker)
                 });
                 cx.background_executor()
                     .spawn(async move {

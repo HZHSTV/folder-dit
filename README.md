@@ -6,6 +6,8 @@ Folder DIT is a desktop application for browsing, tagging, and assigning display
 
 The Cargo package and executable are named `folder`.
 
+On Windows, double-clicking `folder.exe` opens the app without a terminal window. Media tools also run without console windows. Launching from an existing terminal still supports command-line output and redirected streams.
+
 ## Build and run on macOS
 
 Prerequisites:
