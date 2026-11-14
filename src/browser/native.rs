@@ -69,9 +69,10 @@ impl NativeDialog {
         (self, result)
     }
 
-    /// Only the OS picker runs on the UI thread; it does no IPC or persistence.
-    pub fn pick(&self) -> Result<super::NativePath, String> {
-        super::pick_native_path(&self.action, self.root.as_deref(), rfd::FileDialog::new())
+    /// Run on the UI thread, outside a GPUI update: the modal loop can re-enter
+    /// the app through native window messages. The caller supplies the owner.
+    pub fn pick(&self, picker: rfd::FileDialog) -> Result<super::NativePath, String> {
+        super::pick_native_path(&self.action, self.root.as_deref(), picker)
     }
 
     /// Keep the guard until the backend has acknowledged and published the result.
