@@ -334,7 +334,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
           <>
           <main id="workspace-page-preview" role="tabpanel" aria-labelledby="workspace-tab-preview" hidden={page !== "preview"} className="workspace workspace-tabpanel" inert={state.organizing} aria-busy={state.organizing}>
             <Workspace layout={layout} setLayout={setLayout} panels={{
-              preview: <Preview state={state} item={selected} image={preview} send={send} run={native} isHost={isHost} />,
+              preview: <Preview active={page === "preview" && !dialogOpen} state={state} item={selected} image={preview} send={send} run={native} isHost={isHost} />,
               library: <Library key={state.projectGeneration} state={state} send={send} thumbnails={thumbnails} requestThumbnail={requestThumbnail} isHost={isHost} />,
               strip: <MediaStrip state={state} send={send} thumbnails={thumbnails} requestThumbnail={requestThumbnail} />,
               classification: <Details activeDimension={activeDimension} setActiveDimension={setActiveDimension} key={`tags:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="classification" isHost={isHost} />,

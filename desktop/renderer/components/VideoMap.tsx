@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Select, Spin } from "antd";
-import type { AppState, MediaItem, TagTree } from "../../shared/protocol";
+import type { AppState, Command, MediaItem, TagTree } from "../../shared/protocol";
 import type { Send } from "../useBackend";
 import { useMapPan } from "../useMapPan";
 import { sortedRules, tagPath } from "../format";
@@ -24,6 +24,8 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [zoom, setZoom] = useState(0.9);
   const [dimension, setDimension] = useState<TagTree>("category");
+  const pending = useRef(false);
+  const [busy, setBusy] = useState(false);
   const pan = useMapPan(state.projectGeneration, active);
   useEffect(() => { if (!state.dimensions.some((d) => d.id === dimension)) setDimension(state.dimensions[0]?.id ?? "category"); }, [state.dimensions, dimension]);
   useEffect(() => { setOrder(state?.dimensions.slice(0, 2).map((d) => d.id) ?? []); setCollapsed(new Set()); }, [state?.projectGeneration]);
@@ -65,8 +67,15 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
   // Transient playback snapshots must not rebuild grouping or layout. Selection
   // and inspector controls still read the current state outside this memo.
   }, [projectionKey, order, collapsed, project, english]);
+  function command(value: Command) {
+    // A ref closes the gap before React renders the disabled controls.
+    if (!active || pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    void send(value).finally(() => { pending.current = false; setBusy(false); });
+  }
   function activate(node: Node) {
-    if (node.video) void send({ type: "select", index: node.video.index });
+    if (node.video) command({ type: "select", index: node.video.index });
     else setCollapsed((previous) => { const next = new Set(previous); if (!next.delete(node.key)) next.add(node.key); return next; });
   }
   function zoomBy(factor: number) {
@@ -94,7 +103,7 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
     <main className="video-map-body"><div className="video-map-viewport"><div ref={pan.canvas} className={`video-map-canvas${pan.dragging ? " is-dragging" : ""}`}>
       {!graph ? <Spin /> : "error" in graph ? <Alert type="info" title={graph.error} /> : <svg style={{ transform: `translate(${pan.offset.x}px, ${pan.offset.y}px)` }} width={graph.width * zoom} height={graph.height * zoom} viewBox={`0 0 ${graph.width} ${graph.height}`} aria-label={t("Project video tree", "项目视频树")}>
         {graph.nodes.map((n) => n.parent === undefined ? null : <path key={`edge:${n.node.key}`} d={`M ${graph.nodes[n.parent]!.x + 200} ${graph.nodes[n.parent]!.y + 26} C ${n.x - 20} ${graph.nodes[n.parent]!.y + 26}, ${n.x - 20} ${n.y + 26}, ${n.x} ${n.y + 26}`} className="map-edge" />)}
-        {graph.nodes.map(({ node, x, y }) => <g key={node.key} data-map-node transform={`translate(${x},${y})`} role="button" tabIndex={0} aria-label={node.title} onClick={() => activate(node)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(node); } }} className={`map-node${node.video?.index === selected?.index && node.video ? " selected" : ""}`}>
+        {graph.nodes.map(({ node, x, y }) => <g key={node.key} data-map-node transform={`translate(${x},${y})`} role="button" tabIndex={0} aria-label={node.title} aria-disabled={Boolean(node.video && busy)} onClick={() => activate(node)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(node); } }} className={`map-node${node.video?.index === selected?.index && node.video ? " selected" : ""}`}>
           <title>{node.title} · {node.detail}</title><rect width={200} height={54} rx={8} /><text x={12} y={22}>{node.title.length > 24 ? `${node.title.slice(0, 23)}…` : node.title}</text><text x={12} y={41} className="map-node-detail">{node.video ? t("Video", "视频") : `${collapsed.has(node.key) ? "+ " : "− "}${node.detail}`}</text>
         </g>)}
       </svg>}
@@ -105,8 +114,8 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
       <Button onClick={fitView} disabled={!graph || "error" in graph}>{t("Fit", "适应")}</Button>
       <Button onClick={() => { setCollapsed(new Set()); setZoom(.9); pan.resetPan(); }}>{t("Reset view", "重置视图")}</Button>
     </div></div><aside className="video-map-inspector"><h2>{selected?.displayLabel ?? selected?.name ?? t("Select a video", "选择视频")}</h2><p className="muted">{selected?.path}</p><p className="muted">{t("Switch to Preview to play the selected video.", "切换到预览页面播放所选视频。")}</p><Select aria-label={t("Assignment dimension", "标记维度")} value={dimension} options={state?.dimensions.map((d) => ({ value: d.id, label: d.name }))} onChange={setDimension} />
-      <div className="map-value-list">{sortedRules(state.rules, dimension).map((r) => <Button key={r.id} type={selected?.assignments[dimension]?.at(-1) === r.id ? "primary" : "default"} disabled={!selected || Boolean(state.tagError) || state.scanning || state.organizing} onClick={() => { void send({ type: "apply_tag", id: r.id }); }}>{tagPath(r.id, state.rules)}</Button>)}</div>
-      <Button disabled={!selected?.assignments[dimension]?.length} onClick={() => { void send({ type: "clear_tag", tree: dimension }); }}>{t("Clear dimension", "清除该维度")}</Button><p className="muted">{t("Dimensions and label shortcuts can be edited in Tag rules.", "可在标签规则中编辑维度和标签快捷键。")}</p>
+      <div className="map-value-list">{sortedRules(state.rules, dimension).map((r) => <Button key={r.id} type={selected?.assignments[dimension]?.at(-1) === r.id ? "primary" : "default"} disabled={busy || !selected || Boolean(state.tagError) || state.scanning || state.organizing} onClick={() => command({ type: "apply_tag", id: r.id })}>{tagPath(r.id, state.rules)}</Button>)}</div>
+      <Button disabled={busy || !selected?.assignments[dimension]?.length} onClick={() => command({ type: "clear_tag", tree: dimension })}>{t("Clear dimension", "清除该维度")}</Button><p className="muted">{t("Dimensions and label shortcuts can be edited in Tag rules.", "可在标签规则中编辑维度和标签快捷键。")}</p>
     </aside></main>
     <footer className="video-map-footer">{t("Drag or scroll to pan · click branches to collapse · Reset view to return", "拖动或滚动以移动视图 · 点击分支以折叠 · 重置视图以返回")}</footer>
   </div>;

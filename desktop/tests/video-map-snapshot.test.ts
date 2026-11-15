@@ -11,10 +11,11 @@ const component = transformSync(readFileSync(new URL("../renderer/components/Vid
 }).code;
 type Node = { type: string; props: Record<string, any> };
 
-test("playback snapshots reuse map layout while selection and changed tree inputs stay live", () => {
+test("playback snapshots reuse map layout while selection and changed tree inputs stay live", async () => {
   const slots: any[] = [];
   let index = 0, layouts = 0;
   const react = {
+    useRef(initial: unknown) { return slots[index++] ??= { current: initial }; },
     useState(initial: unknown) {
       const slot = slots[index++] ??= { value: initial };
       return [slot.value, (value: any) => { slot.value = typeof value === "function" ? value(slot.value) : value; }];
@@ -52,7 +53,10 @@ test("playback snapshots reuse map layout while selection and changed tree input
     items: [0, 1].map((index) => ({ index, mediaId: index + 1, name: `race${index}.mp4`,
       path: `day1/race${index}.mp4`, mediaType: "video", assignments: { category: [1] }, displayLabel: null as string | null })),
   };
-  const render = () => { index = 0; return module.exports.VideoMap({ state, active: true, send() {} }); };
+  const commands: any[] = [];
+  let finish!: () => void;
+  const send = (command: unknown) => { commands.push(command); return new Promise<void>((resolve) => { finish = resolve; }); };
+  const render = (active = true) => { index = 0; return module.exports.VideoMap({ state, active, send }); };
   const find = (node: Node, predicate: (node: Node) => boolean): Node | undefined => {
     if (!node || typeof node !== "object") return;
     if (predicate(node)) return node;
@@ -84,4 +88,18 @@ test("playback snapshots reuse map layout while selection and changed tree input
     const before = layouts; change(); render();
     assert.equal(layouts, before + 1);
   }
+  const first = (tree: Node) => find(tree, (node) => node.type === "g" && node.props["aria-label"] === "race0.mp4")!;
+  const second = (tree: Node) => find(tree, (node) => node.type === "g" && node.props["aria-label"] === "Finish")!;
+  const beforeRender = render();
+  first(beforeRender).props.onClick();
+  second(beforeRender).props.onClick();
+  assert.equal(commands.length, 1, "same-render rapid clicks cannot reuse a command guard");
+  assert.equal(second(render()).props["aria-disabled"], true);
+  finish(); await Promise.resolve();
+  second(render()).props.onClick();
+  assert.equal(commands.length, 2);
+  assert.notEqual(commands[0].index, commands[1].index);
+  finish(); await Promise.resolve();
+  first(render(false)).props.onClick();
+  assert.equal(commands.length, 2, "hidden map controls cannot submit");
 });
