@@ -36,7 +36,9 @@ jobs:
     name: ${{ matrix.platform }} / ${{ matrix.arch }}
     if: github.event_name != 'pull_request' || github.head_ref != 'develop' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # Cold Windows builds include LadybugDB's bundled C++ engine. Leave room
+    # after the one-hour compile deadline for tests, Clippy and cache upload.
+    timeout-minutes: ${{ matrix.platform == 'windows' && 90 || 60 }}
     env:
       SIGN_MACOS: ${{ matrix.platform == 'macos' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.sign_macos)) }}
     strategy:
@@ -160,6 +162,10 @@ jobs:
           Write-Host "Using OpenSSL at $opensslRoot"
           cmake --version
           if ($LASTEXITCODE -ne 0) { throw 'CMake is required to build LadybugDB' }
+          # lbug selects Ninja when available; fail early instead of silently
+          # falling back to a different native build layout.
+          ninja --version
+          if ($LASTEXITCODE -ne 0) { throw 'Ninja is required to build LadybugDB in Windows CI' }
           "OPENSSL_ROOT_DIR=$opensslRoot" >> $env:GITHUB_ENV
           "OPENSSL_DIR=$opensslLib" >> $env:GITHUB_ENV
           "CMAKE_PREFIX_PATH=$opensslRoot" >> $env:GITHUB_ENV

@@ -108,7 +108,12 @@ def main(all_features=False):
     command = ["cargo", "test", "--locked"]
     if all_features:
         command.append("--all-features")
-    compiled = run_bounded([*command, "--no-run"], 1800)
+    # A cold Windows build also compiles the bundled LadybugDB C++ engine.
+    # Stream build-script output so native compilation progress is visible;
+    # give compilation more time without relaxing the test execution watchdog.
+    windows = sys.platform == "win32"
+    compile_options = ["--no-run", "-vv"] if windows else ["--no-run"]
+    compiled = run_bounded([*command, *compile_options], 3600 if windows else 1800)
     if compiled:
         return compiled
     return run_bounded(
