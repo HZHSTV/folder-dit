@@ -108,4 +108,11 @@ test("playback snapshots reuse map layout while selection and changed tree input
   finish(); await Promise.resolve();
   first(render(false)).props.onClick();
   assert.equal(commands.length, 2, "hidden map controls cannot submit");
+  const branch = (tree: Node) => find(tree, (node) => node.type === "g" && node.props["aria-expanded"] !== undefined)!;
+  assert.equal(first(render()).props["aria-expanded"], undefined, "video leaves are not expandable");
+  assert.equal(branch(render()).props["aria-expanded"], true);
+  branch(render()).props.onClick();
+  assert.equal(branch(render()).props["aria-expanded"], false);
+  branch(render()).props.onClick();
+  assert.equal(branch(render()).props["aria-expanded"], true);
 });
