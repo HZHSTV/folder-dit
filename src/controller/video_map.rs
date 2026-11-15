@@ -1,0 +1,349 @@
+//! Shared project map sessions and an isolated demo, coordinated off the UI thread.
+#[cfg(any(feature = "video-map-prototype", test))]
+use folder::video_map::store::GraphStore;
+use folder::video_map::{Change, Snapshot};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+struct Worker {
+    stop: Arc<AtomicBool>,
+    join: JoinHandle<()>,
+}
+
+// Keep join handles after a window closes. The native host drains them when its
+// graph-aware Quit action runs, before the platform terminates the process.
+static WORKERS: Mutex<Vec<Worker>> = Mutex::new(Vec::new());
+
+struct Completion(Arc<AtomicBool>);
+impl Drop for Completion {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+enum MapRequest {
+    Edit(i64, Change),
+    Select(i64, String),
+}
+
+pub(crate) struct VideoMapController {
+    project: Option<Arc<Mutex<serde_json::Value>>>,
+    commands: SyncSender<MapRequest>,
+    pub events: Receiver<Result<Snapshot, String>>,
+    stop: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
+}
+
+impl VideoMapController {
+    #[cfg(any(feature = "video-map-prototype", test))]
+    pub fn start() -> Result<Self, String> {
+        let (commands, requests) = mpsc::sync_channel::<MapRequest>(8);
+        let (updates, events) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let completion = Completion(Arc::clone(&finished));
+        let stopping = Arc::clone(&stop);
+        let join = thread::Builder::new()
+            .name("video-map-graph".into())
+            .spawn(move || {
+                let _completion = completion;
+                let result = (|| -> Result<(), String> {
+                    let directory = tempfile::Builder::new()
+                        .prefix("folder-video-map-")
+                        .tempdir()
+                        .map_err(|e| e.to_string())?;
+                    let mut graph = GraphStore::open(&directory.path().join("meeting.lbug"))?;
+                    // graph drops before directory, including on all error paths.
+                    let connected = updates.send(graph.snapshot()).is_ok();
+                    while connected && !stopping.load(Ordering::Acquire) {
+                        match requests.recv_timeout(Duration::from_millis(40)) {
+                            Ok(MapRequest::Edit(revision, change)) => {
+                                if stopping.load(Ordering::Acquire) {
+                                    break;
+                                }
+                                if updates.send(graph.apply(revision, change)).is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(MapRequest::Select(_, _)) => {}
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    drop(graph);
+                    directory.close().map_err(|e| e.to_string())
+                })();
+                if let Err(error) = result
+                    && updates.send(Err(error.clone())).is_err()
+                {
+                    eprintln!("Video Map worker: {error}");
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        let mut workers = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut active = Vec::new();
+        for worker in workers.drain(..) {
+            if worker.join.is_finished() {
+                let _ = worker.join.join();
+            } else {
+                active.push(worker);
+            }
+        }
+        active.push(Worker {
+            stop: Arc::clone(&stop),
+            join,
+        });
+        *workers = active;
+        Ok(Self {
+            project: None,
+            commands,
+            events,
+            stop,
+            finished,
+        })
+    }
+
+    pub fn is_project(&self) -> bool {
+        self.project.is_some()
+    }
+    pub fn project_state(&self) -> Option<serde_json::Value> {
+        self.project
+            .as_ref()
+            .map(|state| state.lock().unwrap().clone())
+    }
+    pub fn select(&self, revision: i64, id: String) -> Result<(), String> {
+        if self.is_project() {
+            self.commands
+                .try_send(MapRequest::Select(revision, id))
+                .map_err(|_| "Video Map is busy".to_string())?;
+        }
+        Ok(())
+    }
+
+    #[cfg(all(
+        feature = "gpui-desktop",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    pub fn start_project(client: crate::browser::native::NativeClient) -> Result<Self, String> {
+        use serde_json::{Value, json};
+        let (commands, requests) = mpsc::sync_channel::<MapRequest>(8);
+        let (updates, events) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let completion = Completion(Arc::clone(&finished));
+        let stopping = Arc::clone(&stop);
+        let state = Arc::new(Mutex::new(Value::Null));
+        let published = Arc::clone(&state);
+        let join = thread::Builder::new().name("project-video-map".into()).spawn(move || {
+            let _completion = completion;
+            let mut context = Value::Null;
+            let mut last = None;
+            while !stopping.load(Ordering::Acquire) && !client.stopped() {
+                let result = match requests.recv_timeout(Duration::from_millis(100)) {
+                    Ok(request) => {
+                        last = None;
+                        let command = (|| -> Result<Value, String> {
+                            let state = &context["state"];
+                            match request {
+                                MapRequest::Select(revision, id) => {
+                                    if revision != context["stateRevision"].as_i64().unwrap_or(0) { return Err("The project changed; select the video again".into()); }
+                                    let item = state["items"].as_array().into_iter().flatten().find(|v| media_key(v) == id).ok_or("Video no longer exists")?;
+                                    Ok(json!({"type":"select","index":item["index"]}))
+                                }
+                                MapRequest::Edit(revision, change) => {
+                                    if revision != context["stateRevision"].as_i64().unwrap_or(0) { return Err("The project changed; try again".into()); }
+                                    match change {
+                                        Change::AddDimension { name } => Ok(json!({"type":"save_dimension","id":null,"name":name,"order":state["dimensions"].as_array().map_or(0, Vec::len),"expectedRevision":state["rulesRevision"]})),
+                                        Change::AddValue { dimension, label } => Ok(json!({"type":"save_rule","rule":{"id":0,"tree":dimension,"name":label,"parent":null,"shortcut":null,"order":state["rules"].as_array().map_or(0, Vec::len),"ignoreShortMedia":null}})),
+                                        Change::Assign { video, dimension, value, assigned } => {
+                                            let selected = state["items"].as_array().into_iter().flatten().find(|v| v["index"] == state["selected"]).ok_or("Select a video first")?;
+                                            if media_key(selected) != video { return Err("Selection changed; select the video again".into()); }
+                                            if assigned { Ok(json!({"type":"apply_tag","id":value.parse::<u64>().map_err(|e| e.to_string())?})) }
+                                            else { Ok(json!({"type":"clear_tag","tree":dimension})) }
+                                        }
+                                    }
+                                }
+                            }
+                        })();
+                        command.and_then(|command| client.command(command, &context))
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                let error = result.err();
+                context = client.snapshot();
+                let snapshot = project_snapshot(&context);
+                // Ignore unrelated playback revisions while still publishing the
+                // exact guard envelope paired with each map update.
+                let signature = serde_json::to_string(&json!([context["state"]["projectGeneration"],context["state"]["selected"],context["state"]["dimensions"],context["state"]["rules"],context["state"]["items"]])).unwrap();
+                if last.as_ref() != Some(&signature) {
+                    *published.lock().unwrap() = context.clone();
+                    last = Some(signature);
+                    if updates.send(Ok(snapshot)).is_err() { break; }
+                } else {
+                    // Edits are guarded by the snapshot actually displayed.
+                    context = published.lock().unwrap().clone();
+                }
+                if let Some(error) = error { let _ = updates.send(Err(error)); }
+            }
+        }).map_err(|e| e.to_string())?;
+        WORKERS.lock().unwrap().push(Worker {
+            stop: Arc::clone(&stop),
+            join,
+        });
+        Ok(Self {
+            project: Some(state),
+            commands,
+            events,
+            stop,
+            finished,
+        })
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.finished.load(Ordering::Acquire)
+    }
+
+    pub fn apply(&self, revision: i64, change: Change) -> Result<(), String> {
+        self.commands
+            .try_send(MapRequest::Edit(revision, change))
+            .map_err(|_| "Graph worker is busy or has stopped.".into())
+    }
+}
+
+impl Drop for VideoMapController {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Run on a background executor before native quit; never block rendering.
+pub(crate) fn shutdown() {
+    let workers = std::mem::take(&mut *WORKERS.lock().unwrap_or_else(|e| e.into_inner()));
+    for worker in &workers {
+        worker.stop.store(true, Ordering::Release);
+    }
+    for worker in workers {
+        let _ = worker.join.join();
+    }
+}
+
+#[cfg(all(
+    feature = "gpui-desktop",
+    any(target_os = "macos", target_os = "windows")
+))]
+fn media_key(item: &serde_json::Value) -> String {
+    item["mediaId"]
+        .as_u64()
+        .map(|id| format!("media:{id}"))
+        .unwrap_or_else(|| format!("index:{}", item["index"]))
+}
+
+#[cfg(all(
+    feature = "gpui-desktop",
+    any(target_os = "macos", target_os = "windows")
+))]
+fn project_snapshot(envelope: &serde_json::Value) -> Snapshot {
+    use folder::video_map::{Dimension, DimensionValue, Video};
+    use serde_json::Value;
+    let state = &envelope["state"];
+    Snapshot {
+        revision: envelope["stateRevision"].as_i64().unwrap_or(0),
+        dimensions: state["dimensions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|d| Dimension {
+                id: d["id"].as_str().unwrap_or_default().into(),
+                name: d["name"].as_str().unwrap_or_default().into(),
+                values: state["rules"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| r["tree"] == d["id"])
+                    .map(|r| DimensionValue {
+                        id: r["id"].to_string(),
+                        label: r["name"].as_str().unwrap_or_default().into(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+        videos: state["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|v| v["mediaType"] == "video")
+            .map(|v| Video {
+                id: media_key(v),
+                title: v["displayLabel"]
+                    .as_str()
+                    .or_else(|| v["name"].as_str())
+                    .unwrap_or_default()
+                    .into(),
+                file_name: v["path"].as_str().unwrap_or_default().into(),
+                duration_seconds: v["duration"].as_f64().unwrap_or(0.).round() as i64,
+                assignments: v["assignments"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(dim, ids)| {
+                        ids.as_array()
+                            .and_then(|ids| ids.last())
+                            .and_then(Value::as_u64)
+                            .map(|id| {
+                                (
+                                    dim.clone(),
+                                    std::collections::BTreeSet::from([id.to_string()]),
+                                )
+                            })
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isolated_worker_applies_edits_and_joins() {
+        let controller = VideoMapController::start().unwrap();
+        let snapshot = controller
+            .events
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap()
+            .unwrap();
+        controller
+            .apply(
+                snapshot.revision,
+                Change::AddDimension {
+                    name: "Team".into(),
+                },
+            )
+            .unwrap();
+        let next = controller
+            .events
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.dimensions.last().unwrap().name, "Team");
+        controller.stop();
+        shutdown();
+        assert!(controller.is_finished());
+        drop(controller);
+        assert!(WORKERS.lock().unwrap().is_empty());
+    }
+}

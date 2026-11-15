@@ -15,6 +15,8 @@ import enUS from "antd/locale/en_US";
 import { workspacePanelMenuItems } from "./workspaceMenu";
 import { I18nProvider, useI18n, resolveLocale, translateBackend } from "./i18n";
 import { Workspace, useWorkspaceLayout } from "./components/Workspace";
+import { WorkspaceTabs, type WorkspacePage } from "./components/WorkspaceTabs";
+import { VideoMap } from "./components/VideoMap";
 import type { WorkspacePanel, WorkspacePreset } from "./workspace";
 import type { AccelerationMode, AppearanceMode, TagTree } from "../shared/protocol";
 import {
@@ -61,6 +63,7 @@ export function App() {
 function AppContent({ language, setLanguage }: { language: LanguagePreference; setLanguage: (value: LanguagePreference) => void }) {
   const { locale, t } = useI18n();
   const { layout, setLayout, applyPreset, togglePanel } = useWorkspaceLayout();
+  const [page, setPage] = useState<WorkspacePage>(() => new URLSearchParams(location.search).get("view") === "map" ? "map" : "preview");
   const {
     state,
     error,
@@ -113,7 +116,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   const localDialogOpen =
     rulesOpen || proxyOpen || organizeOpen || settingsOpen || sharingOpen || appearanceOpen || videoOpen || toolsVisible;
   const dialogOpen = localDialogOpen || menuOpen !== null || nativeBusy || closed || Boolean(state?.organizing);
-  useKeyboard(state, dialogOpen, send, isHost, activeDimension);
+  useKeyboard(state, dialogOpen || page !== "preview", send, isHost, activeDimension);
   useEffect(() => {
     // Native pickers own their backend dialog guard; restore local modal state
     // after they close, and never queue work after shutdown.
@@ -212,6 +215,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 { key: "preset:preview", label: t("预览优先") },
                 { key: "preset:classification", label: t("分类优先") },
                 { type: "divider" },
+                { key: "workspace-preview", label: t("预览") },
+                { key: "video-map", label: t("视频地图") },
                 ...workspacePanelMenuItems(layout, t).map((item) => ({
                   ...item, icon: <CheckOutlined aria-hidden="true" style={{ opacity: item["aria-checked"] ? 1 : 0 }} />,
                 })),
@@ -219,6 +224,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 { key: "reset", label: t("重置工作区布局") },
               ],
               onClick: ({ key }) => {
+                if (key === "video-map" || key === "workspace-preview") { setPage(key === "video-map" ? "map" : "preview"); setMenuOpen(null); return; }
                 setMenuOpen(null);
                 if (key.startsWith("preset:")) applyPreset(key.slice(7) as WorkspacePreset);
                 else if (key.startsWith("panel:")) togglePanel(key.slice(6) as WorkspacePanel);
@@ -325,7 +331,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             </div>
           </main>
         ) : (
-          <main className="workspace" inert={state.organizing} aria-busy={state.organizing}>
+          <>
+          <main id="workspace-page-preview" role="tabpanel" aria-labelledby="workspace-tab-preview" hidden={page !== "preview"} className="workspace workspace-tabpanel" inert={state.organizing} aria-busy={state.organizing}>
             <Workspace layout={layout} setLayout={setLayout} panels={{
               preview: <Preview state={state} item={selected} image={preview} send={send} run={native} isHost={isHost} />,
               library: <Library key={state.projectGeneration} state={state} send={send} thumbnails={thumbnails} requestThumbnail={requestThumbnail} isHost={isHost} />,
@@ -334,7 +341,12 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
               information: <Details activeDimension={activeDimension} setActiveDimension={setActiveDimension} key={`info:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="information" isHost={isHost} />,
             }} />
           </main>
+          <section id="workspace-page-map" role="tabpanel" aria-labelledby="workspace-tab-map" hidden={page !== "map"} className="workspace-tabpanel" inert={state.organizing} aria-busy={state.organizing}>
+            <VideoMap state={state} send={send} active={page === "map" && !dialogOpen} />
+          </section>
+          </>
         )}
+        <WorkspaceTabs active={page} disabled={!projectReady} onChange={setPage} />
         <footer className="status-bar" role="status">
           <span className={`status-dot ${error || closed ? "inactive" : ""}`} />
           <span className="status-message">

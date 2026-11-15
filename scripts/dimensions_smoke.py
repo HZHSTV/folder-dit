@@ -2,7 +2,7 @@
 """Verify graph migration, scoped classification and reopen through the host.
 
 Only generated videos and isolated settings are used. --directory retains a new
-fixture directory for manually checking classification in the native/browser UI afterwards.
+fixture directory for manually checking the native/browser Video Map afterwards.
 """
 import argparse
 import hashlib

@@ -301,7 +301,7 @@ fn handle(
         );
         return;
     }
-    if guest.is_none() {
+    if guest.is_none() && header(&request, "X-Folder-Companion") != Some("map") {
         bridge.touch();
     }
     // Pair snapshots and the collaboration revision atomically. A client must

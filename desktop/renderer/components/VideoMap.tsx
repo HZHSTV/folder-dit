@@ -1,0 +1,113 @@
+import { useEffect, useMemo, useState } from "react";
+import { Alert, Button, Select, Spin } from "antd";
+import type { AppState, MediaItem, TagTree } from "../../shared/protocol";
+import type { Send } from "../useBackend";
+import { useMapPan } from "../useMapPan";
+import { tagPath } from "../format";
+import { useI18n, translateBackend } from "../i18n";
+
+interface Node {
+  key: string;
+  title: string;
+  detail: string;
+  video?: MediaItem;
+  children: Node[];
+}
+interface Placed { node: Node; x: number; y: number; parent?: number }
+
+export function VideoMap({ state, send, active }: { state: AppState; send: Send; active: boolean }) {
+  const { locale } = useI18n();
+  const english = locale === "en";
+  const t = (en: string, zh: string) => english ? en : zh;
+  const [order, setOrder] = useState<TagTree[]>([]);
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [zoom, setZoom] = useState(0.9);
+  const [dimension, setDimension] = useState<TagTree>("category");
+  const pan = useMapPan(state.projectGeneration, active);
+  useEffect(() => { if (!state.dimensions.some((d) => d.id === dimension)) setDimension(state.dimensions[0]?.id ?? "category"); }, [state.dimensions, dimension]);
+  useEffect(() => { setOrder(state?.dimensions.slice(0, 2).map((d) => d.id) ?? []); setCollapsed(new Set()); }, [state?.projectGeneration]);
+  const project = state?.projectRoot?.replaceAll("\\", "/").split("/").at(-1) ?? t("No project", "尚未打开项目");
+  const selected = state?.items.find((v) => v.index === state.selected && v.mediaType === "video");
+  const availableDimensions = state?.dimensions.filter((d) => !order.includes(d.id)) ?? [];
+  const graph = useMemo(() => {
+    if (!state) return null;
+    let budget = 2048;
+    const branch = (videos: MediaItem[], remaining: TagTree[], key: string, title: string): Node => {
+      if (--budget < 0) throw new Error(t("Too many branches. Choose fewer dimensions.", "分支过多，请减少分组维度。"));
+      const dim = remaining[0];
+      const children: Node[] = [];
+      if (dim) {
+        const groups = new Map<number | undefined, MediaItem[]>();
+        for (const video of videos) {
+          const value = video.assignments[dim]?.at(-1);
+          const group = groups.get(value) ?? []; group.push(video); groups.set(value, group);
+        }
+        for (const [value, group] of groups) children.push(branch(group, remaining.slice(1), `${key}/${dim}:${value ?? "missing"}`, value === undefined ? t("Unassigned", "未分配") : tagPath(value, state.rules)));
+      } else {
+        for (const video of videos) {
+          if (--budget < 0) throw new Error(t("Too many videos to draw. Choose fewer dimensions.", "视频节点过多，请减少分组维度。"));
+          children.push({ key: `${key}/media:${video.mediaId ?? video.index}`, title: video.displayLabel ?? video.name, detail: video.path, video, children: [] });
+        }
+      }
+      return { key, title, detail: `${videos.length} ${t("videos", "个视频")}${dim ? ` · ${state.dimensions.find((d) => d.id === dim)?.name ?? dim}` : ""}`, children };
+    };
+    try {
+      const root = branch(state.items.filter((v) => v.mediaType === "video"), order.filter((id) => state.dimensions.some((d) => d.id === id)), "root", project);
+      const nodes: Placed[] = []; let row = 0;
+      const visit = (node: Node, depth: number, parent?: number): number => {
+        const index = nodes.length; nodes.push({ node, x: 24 + depth * 240, y: 0, parent });
+        const children = collapsed.has(node.key) ? [] : node.children;
+        const positions = children.map((n) => visit(n, depth + 1, index));
+        const y = positions.length ? (positions[0]! + positions.at(-1)!) / 2 : 24 + row++ * 72;
+        nodes[index]!.y = y; return y;
+      };
+      visit(root, 0);
+      return { nodes, width: Math.max(...nodes.map((n) => n.x)) + 224, height: Math.max(1, row) * 72 + 40 };
+    } catch (e) { return { error: String(e) }; }
+  }, [state?.items, state?.rules, state?.dimensions, order, collapsed, project, english]);
+  function activate(node: Node) {
+    if (node.video) void send({ type: "select", index: node.video.index });
+    else setCollapsed((previous) => { const next = new Set(previous); if (!next.delete(node.key)) next.add(node.key); return next; });
+  }
+  function zoomBy(factor: number) {
+    const viewport = pan.canvas.current;
+    if (!viewport) return;
+    const next = Math.max(.001, Math.min(1.5, zoom * factor));
+    const x = viewport.clientWidth / 2, y = viewport.clientHeight / 2;
+    pan.setPan({ x: x - (x - pan.offset.x) * next / zoom, y: y - (y - pan.offset.y) * next / zoom });
+    setZoom(next);
+  }
+  function fitView() {
+    const viewport = pan.canvas.current;
+    if (!viewport || !graph || "error" in graph) return;
+    const width = viewport.clientWidth, height = Math.max(1, viewport.clientHeight - 64);
+    const next = Math.min(1.5, Math.max(1, width - 32) / graph.width, Math.max(1, height - 32) / graph.height);
+    setZoom(next);
+    pan.setPan({ x: (width - graph.width * next) / 2, y: (height - graph.height * next) / 2 });
+  }
+  return <div className="video-map-page">
+    <header className="video-map-header"><div><h1>{t("Video Map", "视频地图")}</h1><span>{project}</span></div>
+      <div className="button-row"><Button onClick={() => setOrder([...order].reverse())}>{t("Reverse order", "反转顺序")}</Button><Button onClick={() => setOrder([])}>{t("All videos", "所有视频")}</Button></div>
+    </header>
+    <div className="video-map-order"><span>{t("Group videos by", "视频分组顺序")}</span>{order.map((id, i) => <Button key={id} onClick={() => setOrder(order.filter((_, n) => n !== i))}>{i + 1}. {state?.dimensions.find((d) => d.id === id)?.name} ×</Button>)}<Select aria-label={t("Add grouping dimension", "添加分组维度")} placeholder={t("Add dimension…", "添加维度…")} value={null} disabled={availableDimensions.length === 0} options={availableDimensions.map((d) => ({ value: d.id, label: d.name }))} onChange={(id: TagTree) => setOrder([...order, id])} /></div>
+    {state?.tagError && <Alert type="error" title={translateBackend(state.tagError, locale)} />}
+    <main className="video-map-body"><div className="video-map-viewport"><div ref={pan.canvas} className={`video-map-canvas${pan.dragging ? " is-dragging" : ""}`}>
+      {!graph ? <Spin /> : "error" in graph ? <Alert type="info" title={graph.error} /> : <svg style={{ transform: `translate(${pan.offset.x}px, ${pan.offset.y}px)` }} width={graph.width * zoom} height={graph.height * zoom} viewBox={`0 0 ${graph.width} ${graph.height}`} aria-label={t("Project video tree", "项目视频树")}>
+        {graph.nodes.map((n) => n.parent === undefined ? null : <path key={`edge:${n.node.key}`} d={`M ${graph.nodes[n.parent]!.x + 200} ${graph.nodes[n.parent]!.y + 26} C ${n.x - 20} ${graph.nodes[n.parent]!.y + 26}, ${n.x - 20} ${n.y + 26}, ${n.x} ${n.y + 26}`} className="map-edge" />)}
+        {graph.nodes.map(({ node, x, y }) => <g key={node.key} data-map-node transform={`translate(${x},${y})`} role="button" tabIndex={0} aria-label={node.title} onClick={() => activate(node)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(node); } }} className={`map-node${node.video?.index === selected?.index && node.video ? " selected" : ""}`}>
+          <title>{node.title} · {node.detail}</title><rect width={200} height={54} rx={8} /><text x={12} y={22}>{node.title.length > 24 ? `${node.title.slice(0, 23)}…` : node.title}</text><text x={12} y={41} className="map-node-detail">{node.video ? t("Video", "视频") : `${collapsed.has(node.key) ? "+ " : "− "}${node.detail}`}</text>
+        </g>)}
+      </svg>}
+    </div><div className="video-map-controls" role="group" aria-label={t("Map view controls", "地图视图控制")}>
+      <Button aria-label={t("Zoom out", "缩小")} onClick={() => zoomBy(1 / 1.2)}>−</Button>
+      <span className="video-map-zoom">{zoom < .01 ? (zoom * 100).toFixed(1) : Math.round(zoom * 100)}%</span>
+      <Button aria-label={t("Zoom in", "放大")} onClick={() => zoomBy(1.2)}>+</Button>
+      <Button onClick={fitView} disabled={!graph || "error" in graph}>{t("Fit", "适应")}</Button>
+      <Button onClick={() => { setCollapsed(new Set()); setZoom(.9); pan.resetPan(); }}>{t("Reset view", "重置视图")}</Button>
+    </div></div><aside className="video-map-inspector"><h2>{selected?.displayLabel ?? selected?.name ?? t("Select a video", "选择视频")}</h2><p className="muted">{selected?.path}</p><p className="muted">{t("Switch to Preview to play the selected video.", "切换到预览页面播放所选视频。")}</p><Select aria-label={t("Assignment dimension", "标记维度")} value={dimension} options={state?.dimensions.map((d) => ({ value: d.id, label: d.name }))} onChange={setDimension} />
+      <div className="map-value-list">{state?.rules.filter((r) => r.tree === dimension).map((r) => <Button key={r.id} type={selected?.assignments[dimension]?.at(-1) === r.id ? "primary" : "default"} disabled={!selected || Boolean(state.tagError) || state.scanning || state.organizing} onClick={() => { void send({ type: "apply_tag", id: r.id }); }}>{tagPath(r.id, state.rules)}</Button>)}</div>
+      <Button disabled={!selected?.assignments[dimension]?.length} onClick={() => { void send({ type: "clear_tag", tree: dimension }); }}>{t("Clear dimension", "清除该维度")}</Button><p className="muted">{t("Dimensions and label shortcuts can be edited in Tag rules.", "可在标签规则中编辑维度和标签快捷键。")}</p>
+    </aside></main>
+    <footer className="video-map-footer">{t("Drag or scroll to pan · click branches to collapse · Reset view to return", "拖动或滚动以移动视图 · 点击分支以折叠 · 重置视图以返回")}</footer>
+  </div>;
+}

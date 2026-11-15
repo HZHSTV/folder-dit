@@ -13,6 +13,14 @@ mod proxy;
 mod source_tape;
 mod tagging;
 mod thumbnails;
+#[cfg(any(
+    feature = "video-map-prototype",
+    all(
+        feature = "gpui-desktop",
+        any(target_os = "macos", target_os = "windows")
+    )
+))]
+pub(crate) mod video_map;
 
 use crate::model::*;
 use crate::presentation::Repaint;
