@@ -39,10 +39,10 @@ jobs:
           cache-bin: 'false'
           cache-directories: .cache/lbug-native
 
-      - name: Install graph build dependencies
+      - name: Install graph and file-dialog build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends cmake g++ libssl-dev
+          sudo apt-get install --yes --no-install-recommends cmake g++ libssl-dev pkg-config libwayland-dev
 
       - name: Install FFmpeg tools if needed
         run: |
