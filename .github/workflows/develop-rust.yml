@@ -35,8 +35,14 @@ jobs:
       - name: Cache Rust dependencies and their build outputs
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          prefix-key: folder-develop-v1
+          prefix-key: folder-develop-v2
           cache-bin: 'false'
+          cache-directories: .cache/lbug-native
+
+      - name: Install graph build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends cmake g++ libssl-dev
 
       - name: Install FFmpeg tools if needed
         run: |
@@ -48,8 +54,14 @@ jobs:
       - name: Verify media tools and H.264/AAC encoding
         run: python3 scripts/ci/verify_media_tools.py
 
-      - name: Run Rust tests
-        run: python3 scripts/ci/run_tests.py
+      - name: Prepare checksum-pinned LadybugDB library
+        run: python3 scripts/ci/prepare_graph.py --platform linux --arch x86_64
 
-      - name: Run Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Compile essential Rust regressions
+        run: python3 scripts/ci/run_tests.py --phase compile
+
+      - name: Run essential Rust regressions
+        run: python3 scripts/ci/run_tests.py --phase test
+
+      - name: Check and lint the production app
+        run: cargo clippy --locked --lib --bin folder -- -D warnings

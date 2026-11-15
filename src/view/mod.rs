@@ -37,6 +37,9 @@ impl Default for FolderApp {
 }
 #[derive(Default)]
 pub(crate) struct ViewState {
+    pub(crate) active_dimension: Option<TagTree>,
+    pub(crate) dimension_name: String,
+    pub(crate) dimension_edit: Option<DimensionEdit>,
     pub(crate) tools_open: bool,
     pub(crate) tools_dismissed: bool,
     pub(crate) text_input_focused: bool,
@@ -45,6 +48,11 @@ pub(crate) struct ViewState {
     pub(crate) playback_texture: Option<egui::TextureHandle>,
     pub(crate) thumbnails: std::collections::HashMap<PathBuf, egui::TextureHandle>,
     pub(crate) tag_merge_confirmation: Option<TagMergeConfirmation>,
+}
+pub(crate) struct DimensionEdit {
+    pub(crate) generation: u64,
+    pub(crate) revision: String,
+    pub(crate) dimension: folder::tagging::TagDimension,
 }
 pub(crate) struct TagMergeConfirmation {
     generation: u64,
@@ -56,6 +64,18 @@ fn repaint(context: &egui::Context) -> Repaint {
     Repaint::new(move |delay| context.request_repaint_after(delay))
 }
 impl FolderApp {
+    fn active_dimension(&mut self) -> TagTree {
+        let dimensions = &self.controller.model.tags.dimensions;
+        let active = self
+            .view
+            .active_dimension
+            .filter(|id| dimensions.iter().any(|dimension| dimension.id == *id))
+            .or_else(|| dimensions.first().map(|dimension| dimension.id))
+            .unwrap_or(TagTree::Category);
+        self.view.active_dimension = Some(active);
+        active
+    }
+
     #[cfg(feature = "native-gui")]
     fn new(creation_context: &eframe::CreationContext<'_>) -> Self {
         configure_chinese_font(&creation_context.egui_ctx);

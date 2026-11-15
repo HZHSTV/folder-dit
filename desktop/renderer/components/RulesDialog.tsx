@@ -40,6 +40,8 @@ export function RulesDialog({
   close: () => void;
 }) {
   const { t, locale } = useI18n();
+  const [dimensionName, setDimensionName] = useState("");
+  const [dimensionEdit, setDimensionEdit] = useState<{ id: TagTree; order: number; revision: string } | null>(null);
   const [draft, setDraft] = useState<TagRule>(blank());
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);
@@ -56,7 +58,7 @@ export function RulesDialog({
     catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
     finally { busy.current = false; setSaving(false); }
   }
-  const reserved = ["R", "D", "I", "O"].includes(draft.shortcut?.trim() || "");
+  const reserved = /^(Ctrl|Cmd)\+[RDIO]$/.test(draft.shortcut?.trim() || "");
   const shortcutValid =
     !draft.shortcut?.trim() ||
     /^(Ctrl\+)?(Alt\+)?(Shift\+)?(Cmd\+)?[A-Z0-9]$/.test(draft.shortcut.trim());
@@ -126,10 +128,15 @@ export function RulesDialog({
       </div>}
       styles={{ body: { maxHeight: "72vh", overflow: "auto" } }}
     >
-      <p className="dialog-help">{t("分类和镜头类别使用独立标签树。选择标签进行编辑，或新增根标签和子标签。")}</p>
-      <p className="muted">{t("标签预设保存分类与镜头标签的层级、快捷键、顺序和选项。导入会更新匹配标签并添加缺少的标签，保留素材标记。")}</p>
-      {state.rules.some((rule) => rule.shortcut === "I" || rule.shortcut === "O") &&
-        <p className="muted">{t("导出保留旧版 I / O 快捷键对应的标签，但省略这两个已用于范围标记的快捷键；原项目不变。")}</p>}
+      <p className="dialog-help">{locale === "en" ? "Create dimensions in any order. Plain letter shortcuts belong to the active dimension; the same letter can be reused in another dimension. App commands use Ctrl/Command." : "按需创建维度。普通字母快捷键只作用于当前维度，可在不同维度重复使用。应用操作使用 Ctrl/Command。"}</p>
+      <div className="dimension-editor">
+        <Select disabled={saving} aria-label={locale === "en" ? "Edit dimension" : "编辑维度"} value={dimensionEdit?.id ?? "new"} options={[{ value: "new", label: locale === "en" ? "New dimension" : "新建维度" }, ...state.dimensions.map((d) => ({ value: d.id, label: d.name }))]} onChange={(value) => { const d = state.dimensions.find((d) => d.id === value); setDimensionEdit(d ? { id: d.id, order: d.order, revision: state.rulesRevision } : null); setDimensionName(d?.name ?? ""); }} />
+        <Input disabled={saving} aria-label={locale === "en" ? "Dimension name" : "维度名称"} placeholder={locale === "en" ? "Day, Sport, Athlete…" : "日期、运动、运动员…"} value={dimensionName} onChange={(e) => setDimensionName(e.target.value)} maxLength={128} />
+        <Button disabled={saving || !dimensionName.trim()} onClick={() => { void perform(async () => {
+          await window.folder.command({ type: "save_dimension", id: dimensionEdit?.id ?? null, name: dimensionName, order: dimensionEdit?.order ?? state.dimensions.length, expectedRevision: dimensionEdit?.revision ?? state.rulesRevision });
+          setDimensionName(""); setDimensionEdit(null);
+        }); }}>{dimensionEdit ? t("保存") : (locale === "en" ? "Add dimension" : "添加维度")}</Button>
+      </div>
       {error && <Alert type="error" showIcon title={translateBackend(error, locale)} />}
       {duplicates.length > 0 && <Alert type="warning" showIcon
         title={t("发现 {count} 组重复标签", { count: duplicates.length })}
@@ -137,22 +144,18 @@ export function RulesDialog({
         action={<Button disabled={saving} onClick={() => setMergeRevision(state.rulesRevision)}>{t("合并重复标签…")}</Button>} />}
       <div className="rules-layout">
         <div className="rules-list">
-          {group("category", t("分类"))}
-          {group("shot", t("镜头类别"))}
+          {state.dimensions.map((d) => group(d.id, d.name))}
         </div>
         <div className="rule-editor">
           <h3>{draft.id ? t("编辑标签") : t("新建标签")}</h3>
           <label>{t("所属树")}<Select
               value={draft.tree}
               disabled={draft.id !== 0}
-              options={[
-                { value: "category", label: t("分类") },
-                { value: "shot", label: t("镜头类别") },
-              ]}
+              options={state.dimensions.map((d) => ({ value: d.id, label: d.name }))}
               onChange={(tree: TagTree) => update({ tree, parent: null })}
             />
           </label>
-          <label>{t("名称")}<Input
+          <label>{t("名称")}<Input aria-label="Label name"
               value={draft.name}
               onChange={(event) => update({ name: event.target.value })}
             />
@@ -185,13 +188,13 @@ export function RulesDialog({
               }
             />
           </label>
-          <p className="muted">{t("支持 A–Z、0–9 及 Ctrl / Alt / Shift / Cmd 组合，按此顺序填写。R、D、I、O 为保留快捷键。")}</p>
+          <p className="muted">{t("支持 A–Z、0–9 及 Ctrl / Alt / Shift / Cmd 组合，按此顺序填写。Ctrl/Command+R、D、I、O 为应用保留快捷键。")}</p>
           {(reserved || !shortcutValid) && (
             <Alert
               type="error"
               title={
                 reserved
-                  ? t("R / D / I / O 为应用保留快捷键")
+                  ? t("Ctrl/Command+R / D / I / O 为应用保留快捷键")
                   : t("请使用有效的快捷键格式")
               }
               showIcon

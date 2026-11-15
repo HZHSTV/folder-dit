@@ -32,12 +32,14 @@ impl FolderApp {
     pub(crate) fn show_tag_rules(&mut self, context: &egui::Context) {
         if !self.controller.model.show_rules {
             self.view.tag_merge_confirmation = None;
+            self.view.dimension_edit = None;
             return;
         }
         if self.controller.model.project_root.is_none() || self.controller.model.tag_path.is_none()
         {
             self.controller.model.show_rules = false;
             self.view.tag_merge_confirmation = None;
+            self.view.dimension_edit = None;
             self.controller.model.message = "请先打开项目，再创建或编辑标签规则".into();
             return;
         }
@@ -52,14 +54,22 @@ impl FolderApp {
             self.view.tag_merge_confirmation = None;
         }
         let mut open = self.controller.model.show_rules;
+        if self
+            .view
+            .dimension_edit
+            .as_ref()
+            .is_some_and(|edit| edit.generation != self.controller.model.scan_generation)
+        {
+            self.view.dimension_edit = None;
+        }
         egui::Window::new("标签规则与快捷键")
             .open(&mut open)
             .default_size([900.0, 640.0])
             .resizable(true)
             .show(context, |ui| {
                 if self.view.tag_merge_confirmation.is_some() { ui.disable(); }
-                ui.label("分类和镜头类别使用独立标签树。选择左侧标签可编辑；新增根标签或子标签后，在右侧填写并保存。");
-                ui.label("快捷键支持 A–Z、0–9 和 Ctrl / Alt / Shift / Cmd 组合。R 用于生成显示名称，D 用于删除，不能分配给标签。");
+                ui.label("每个维度使用独立标签树，可新增或重命名维度。选择左侧标签可编辑；新增根标签或子标签后，在右侧填写并保存。");
+                ui.label("标签快捷键支持 A–Z、0–9 和修饰键组合，可在不同维度重复使用。Ctrl/Command+R/D/I/O 保留给应用操作。");
                 let mut names = std::collections::HashSet::new();
                 let duplicate_count = self.controller.model.tags.rules.iter().filter(|rule| {
                     !names.insert((rule.tree, rule.parent, folder::tagging::tag_name_key(&rule.name)))
@@ -82,14 +92,48 @@ impl FolderApp {
                     columns[0].group(|ui| {
                         ui.heading("标签列表");
                         egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
-                            for (tree, title) in [(TagTree::Category, "分类"), (TagTree::Shot, "镜头类别")] {
+                            ui.horizontal(|ui| {
+                                ui.label("新维度"); ui.text_edit_singleline(&mut self.view.dimension_name);
+                                if ui.button("添加维度").clicked() {
+                                    let dimension = folder::tagging::TagDimension { id: TagTree::Dimension(0), name: self.view.dimension_name.clone(), order: self.controller.model.tags.dimensions.len() as u32 };
+                                    let revision = self.controller.model.tags.rules_revision();
+                                    match self.controller.save_dimension(dimension, &revision) { Ok(()) => self.view.dimension_name.clear(), Err(e) => self.controller.model.message = e }
+                                }
+                            });
+                            for dimension in self.controller.model.tags.dimensions.clone() {
+                                let tree = dimension.id;
                                 ui.separator();
                                 ui.horizontal(|ui| {
-                                    ui.heading(title);
+                                    ui.heading(&dimension.name);
+                                    if ui.small_button("重命名维度").clicked() {
+                                        self.view.dimension_edit = Some(DimensionEdit {
+                                            generation: self.controller.model.scan_generation,
+                                            revision: self.controller.model.tags.rules_revision(),
+                                            dimension: dimension.clone(),
+                                        });
+                                    }
                                     if ui.small_button("＋ 根标签").clicked() {
                                         self.controller.model.draft_rule = empty_rule(tree, None);
                                     }
                                 });
+                                let mut save = false;
+                                let mut cancel = false;
+                                if let Some(edit) = self.view.dimension_edit.as_mut().filter(|edit| edit.dimension.id == tree) {
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::TextEdit::singleline(&mut edit.dimension.name).id_salt(("dimension-name", tree)).desired_width(160.0));
+                                        save = ui.button("保存维度").clicked();
+                                        cancel = ui.button("取消重命名").clicked();
+                                    });
+                                }
+                                if save {
+                                    let edit = self.view.dimension_edit.as_ref().unwrap();
+                                    match self.controller.save_dimension(edit.dimension.clone(), &edit.revision) {
+                                        Ok(()) => self.view.dimension_edit = None,
+                                        Err(error) => self.controller.model.message = error,
+                                    }
+                                } else if cancel {
+                                    self.view.dimension_edit = None;
+                                }
                                 let mut rules: Vec<_> = self.controller.model.tags.rules.iter().filter(|rule| rule.tree == tree).cloned().collect();
                                 rules.sort_by_key(|rule| (self.controller.tag_depth(rule.id), rule.order, rule.id));
                                 for rule in rules {
@@ -115,8 +159,8 @@ impl FolderApp {
                             .num_columns(2)
                             .spacing([12.0, 12.0])
                             .show(ui, |ui| {
-                                ui.label("所属树");
-                                ui.label(match self.controller.model.draft_rule.tree { TagTree::Category => "分类", TagTree::Shot => "镜头类别" });
+                                ui.label("所属维度");
+                                ui.label(self.controller.model.tags.dimensions.iter().find(|dimension| dimension.id == self.controller.model.draft_rule.tree).map(|dimension| dimension.name.as_str()).unwrap_or("维度"));
                                 ui.end_row();
                                 ui.label("名称");
                                 ui.add(egui::TextEdit::singleline(&mut self.controller.model.draft_rule.name).desired_width(250.0));
@@ -150,8 +194,8 @@ impl FolderApp {
                                 ui.end_row();
                             });
                         if self.controller.model.draft_rule.shortcut.as_ref().is_some_and(|key| !key.trim().is_empty()) {
-                            if matches!(self.controller.model.draft_rule.shortcut.as_deref(), Some("I" | "O")) {
-                                ui.colored_label(egui::Color32::LIGHT_RED, "I / O 用于视频入点和出点，请选择其他标签快捷键");
+                            if self.controller.model.draft_rule.shortcut.as_deref().is_some_and(folder::tagging::is_reserved_shortcut) {
+                                ui.colored_label(egui::Color32::LIGHT_RED, "Ctrl/Command+R/D/I/O 用于应用操作，请选择其他标签快捷键");
                             }
                             if let Err(error) = validate_shortcut(self.controller.model.draft_rule.shortcut.as_deref().unwrap()) {
                                 ui.colored_label(egui::Color32::LIGHT_RED, error);
@@ -175,6 +219,7 @@ impl FolderApp {
         self.controller.model.show_rules = open;
         if !open {
             self.view.tag_merge_confirmation = None;
+            self.view.dimension_edit = None;
         }
         self.show_tag_merge_confirmation(context);
     }
@@ -219,7 +264,7 @@ impl FolderApp {
             .resizable(true)
             .show(context, |ui| {
                 ui.add(egui::Label::new("先预览完整移动计划，再执行。目标目录按“分类层级 / 镜头类别层级”生成；镜头类别可选，未分类素材保留在原位置。").wrap());
-                ui.add(egui::Label::new("同名文件会自动追加 _1、_2 等序号，不会覆盖已有素材。移动记录会写入项目 SQLite 数据库。").wrap());
+                ui.add(egui::Label::new("同名文件会自动追加 _1、_2 等序号，不会覆盖已有素材。移动记录会写入项目图数据库。").wrap());
                 let ready = self.controller.model.organize_plan.iter().filter(|entry| entry.state.is_ok() && entry.source != entry.destination).count();
                 let unchanged = self.controller.model.organize_plan.iter().filter(|entry| entry.source == entry.destination).count();
                 let blocked = self.controller.model.organize_plan.iter().filter(|entry| entry.state.is_err()).count();
@@ -344,8 +389,8 @@ impl FolderApp {
             return;
         }
         let Some(source) = rfd::FileDialog::new()
-            .set_title("导入 SQLite 标签数据库")
-            .add_filter("SQLite 数据库", &["sqlite3", "sqlite", "db"])
+            .set_title("导入项目标签数据库")
+            .add_filter("项目数据库", &["lbug", "sqlite3", "sqlite", "db"])
             .pick_file()
         else {
             return;
@@ -359,9 +404,9 @@ impl FolderApp {
             return;
         }
         let Some(destination) = rfd::FileDialog::new()
-            .set_title("导出 SQLite 标签数据库")
-            .add_filter("SQLite 数据库", &["sqlite3", "sqlite", "db"])
-            .set_file_name("folder-dit.sqlite3")
+            .set_title("导出项目标签数据库")
+            .add_filter("LadybugDB", &["lbug"])
+            .set_file_name("folder-dit.lbug")
             .save_file()
         else {
             return;

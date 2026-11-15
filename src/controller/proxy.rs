@@ -72,7 +72,7 @@ impl Controller {
                 scan_generation: self.model.scan_generation,
                 source,
                 cache,
-                #[cfg(any(feature = "native-gui", test))]
+                #[cfg(feature = "native-gui")]
                 start_chunk,
             });
         }

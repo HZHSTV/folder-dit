@@ -113,10 +113,15 @@ class SigningTests(unittest.TestCase):
                 sign_macos.signing_identity(self.command(["security", "find-identity"]))
 
     def test_signs_nested_binary_then_bundle_and_staples_before_success(self):
+        frameworks = self.app / "Contents/Frameworks"
+        frameworks.mkdir()
+        libraries = [frameworks / name for name in ("libcrypto.3.dylib", "libssl.3.dylib")]
+        for library in libraries:
+            library.write_bytes(b"test library")
         with patch.object(sign_macos, "run", side_effect=self.command):
             sign_macos.sign_and_notarize(self.app)
         signs = [c for c in self.commands if c[:2] == ["codesign", "--force"]]
-        self.assertEqual([c[-1] for c in signs], [str(self.app / "Contents/MacOS/folder"), str(self.app)])
+        self.assertEqual([c[-1] for c in signs], [*map(str, libraries), str(self.app / "Contents/MacOS/folder"), str(self.app)])
         self.assertTrue(all("runtime" in c and "--timestamp" in c for c in signs))
         staple = next(i for i, c in enumerate(self.commands) if c[:3] == ["xcrun", "stapler", "staple"])
         assessment = next(i for i, c in enumerate(self.commands) if c[0] == "spctl")

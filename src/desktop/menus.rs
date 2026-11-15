@@ -144,8 +144,14 @@ impl Desktop {
             "file" => vec![
                 ("open", self.t("Choose project folder…", "选择项目文件夹…")),
                 ("refresh", self.t("Refresh scan", "刷新扫描")),
-                ("import", self.t("Import SQLite…", "导入 SQLite…")),
-                ("export", self.t("Export SQLite…", "导出 SQLite…")),
+                (
+                    "import",
+                    self.t("Import project database…", "导入项目数据库…"),
+                ),
+                (
+                    "export",
+                    self.t("Export project database…", "导出项目数据库…"),
+                ),
                 ("browser", self.t("Open browser view", "打开浏览器界面")),
                 ("close", self.t("Close application", "关闭应用")),
             ],

@@ -40,6 +40,8 @@ impl Session {
                 "captureTime": capture_time,
                 "automaticDate": automatic_date,
                 "manualDate": model.tags.manual_dates.get(&item.relative_path),
+                "mediaId": model.tags.media_records.get(&item.relative_path).and_then(|r| r.id),
+                "assignments": model.tags.dimensions.iter().map(|d| (d.id.key(), mark.map(|m| m.path(d.id)).unwrap_or(&[]))).collect::<std::collections::BTreeMap<_,_>>(),
                 "category": mark.map(|mark| mark.category.as_slice()).unwrap_or(&[]),
                 "shot": mark.map(|mark| mark.shot.as_slice()).unwrap_or(&[]),
                 "error": item.probe_error,
@@ -74,6 +76,7 @@ impl Session {
         json!({
             "appearance": { "mode": model.appearance_mode, "language": model.language, "fullscreen": model.fullscreen, "error": model.appearance_error },
             "rulesRevision": model.tags.rules_revision(),
+            "dimensions": model.tags.dimensions,
             "projectRoot": model.project_root.as_ref().map(|root| root.to_string_lossy()),
             "projectGeneration": self.generation,
             "items": items,

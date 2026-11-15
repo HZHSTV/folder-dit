@@ -66,19 +66,37 @@ class RunnerTests(unittest.TestCase):
             process.wait.assert_called_once_with(timeout=5)
 
     def test_compile_failure_does_not_start_tests(self):
-        with patch.object(run_tests, "run_bounded", return_value=2) as execute:
-            self.assertEqual(run_tests.main(), 2)
-            execute.assert_called_once_with(["cargo", "test", "--locked", "--no-run"], 1800)
+        for platform in ("darwin", "win32"):
+            with self.subTest(platform=platform), \
+                    patch.object(run_tests.sys, "platform", platform), \
+                    patch.object(run_tests, "run_bounded", return_value=2) as execute:
+                self.assertEqual(run_tests.main(), 2)
+                options = ["--no-run", "-vv"] if platform == "win32" else ["--no-run"]
+                execute.assert_called_once_with(
+                    ["cargo", "test", "--locked", "--no-default-features", "--lib", "--bin", "folder", *options],
+                    3600 if platform == "win32" else 1800,
+                )
 
-    def test_all_tests_run_with_captured_failures_visible(self):
-        for all_features in (False, True):
-            with self.subTest(all_features=all_features), \
+    def test_essential_tests_run_once_with_captured_failures_visible(self):
+        for platform in ("darwin", "win32"):
+            with self.subTest(platform=platform), \
+                    patch.object(run_tests.sys, "platform", platform), \
                     patch.object(run_tests, "run_bounded", side_effect=[0, 0]) as execute:
-                self.assertEqual(run_tests.main(all_features), 0)
-                command = ["cargo", "test", "--locked"] + (["--all-features"] if all_features else [])
-                self.assertEqual(execute.call_args_list[0].args, ([*command, "--no-run"], 1800))
-                self.assertEqual(execute.call_args.args, ([*command, "--", "--nocapture"], 600))
+                self.assertEqual(run_tests.main(), 0)
+                command = ["cargo", "test", "--locked", "--no-default-features", "--lib", "--bin", "folder"]
+                options = ["--no-run", "-vv"] if platform == "win32" else ["--no-run"]
+                self.assertEqual(execute.call_args_list[0].args,
+                                 ([*command, *options], 3600 if platform == "win32" else 1800))
+                self.assertEqual(execute.call_args.args,
+                                 ([*command, "--", "--nocapture", *run_tests.ESSENTIAL_TESTS], 600))
                 self.assertEqual(execute.call_args.kwargs, {"diagnostic_after": 60})
+        for phase, expected_command in (("compile", "--no-run"), ("test", "--nocapture")):
+            with self.subTest(phase=phase), patch.dict(run_tests.os.environ, {"LBUG_LIBRARY_DIR": "verified"}), \
+                    patch.object(run_tests, "run_bounded", return_value=0) as execute:
+                self.assertEqual(run_tests.main(phase), 0)
+                self.assertEqual(execute.call_count, 1)
+                self.assertIn(expected_command, execute.call_args.args[0])
+                self.assertEqual(execute.call_args.args[1], 1200 if phase == "compile" else 600)
 
 
 if __name__ == "__main__":

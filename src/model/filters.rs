@@ -80,9 +80,9 @@ pub(super) fn matches_criteria(
             .is_some_and(|label| label.to_lowercase().contains(&query));
     let tag_match = tag_query.is_empty()
         || tags.marks.get(&item.relative_path).is_some_and(|mark| {
-            tags.path_names(&mark.category)
+            mark.paths()
                 .into_iter()
-                .chain(tags.path_names(&mark.shot))
+                .flat_map(|(_, ids)| tags.path_names(ids))
                 .any(|name| name.to_lowercase().contains(&tag_query))
         });
     if !file_match || !tag_match || !advanced.matches(item, tags) {
@@ -621,6 +621,7 @@ mod tests {
             TagMark {
                 category: vec![],
                 shot: vec![2],
+                ..TagMark::default()
             },
         );
         assert!(
@@ -657,6 +658,7 @@ mod tests {
                 TagMark {
                     category: vec![1],
                     shot: vec![],
+                    ..TagMark::default()
                 },
             );
         }

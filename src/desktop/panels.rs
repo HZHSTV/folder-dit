@@ -341,7 +341,7 @@ impl Desktop {
                     .small()
                     .justify_start()
                     .label(format!(
-                        "{} {}   I / O",
+                        "{} {}   Ctrl/⌘ I / O",
                         if self.range_open { "▾" } else { "▸" },
                         self.t("Range and export", "片段范围与导出")
                     ))
@@ -1050,13 +1050,38 @@ impl Desktop {
             .p_3()
             .gap_4()
             .overflow_y_scroll();
-        for (tree, title) in [
-            ("category", self.t("Category", "分类")),
-            ("shot", self.t("Shot type", "镜头类别")),
-        ] {
+        let mut dimensions = div()
+            .id("classification-dimensions")
+            .h_flex()
+            .gap_2()
+            .overflow_x_scroll()
+            .flex_none()
+            .p_2();
+        for dimension in self.state()["dimensions"].as_array().into_iter().flatten() {
+            let id = dimension["id"].as_str().unwrap_or_default().to_owned();
+            let key = id.clone();
+            dimensions = dimensions.child(
+                Button::new(SharedString::from(format!("dimension-{id}")))
+                    .label(dimension["name"].as_str().unwrap_or_default().to_owned())
+                    .selected(id == self.active_dimension)
+                    .when(id == self.active_dimension, |button| button.primary())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.active_dimension = key.clone();
+                        cx.notify();
+                    })),
+            );
+        }
+        for dimension in self.state()["dimensions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| d["id"] == self.active_dimension)
+        {
+            let tree = dimension["id"].as_str().unwrap_or_default();
+            let title = dimension["name"].as_str().unwrap_or_default().to_owned();
             let assigned = self
                 .selected()
-                .and_then(|item| item[tree].as_array())
+                .and_then(|item| item["assignments"][tree].as_array())
                 .and_then(|ids| ids.last())
                 .and_then(Value::as_u64);
             let mut group = div()
@@ -1131,6 +1156,7 @@ impl Desktop {
             .size_full()
             .min_h_0()
             .child(self.heading(self.t("Classification", "分类操作区"), cx))
+            .child(dimensions)
             .child(content)
     }
     pub(super) fn metadata(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1212,7 +1238,7 @@ impl Desktop {
                     .child(
                         self.command_button(
                             "generate-label",
-                            self.t("Generate name  R", "生成名称  R"),
+                            self.t("Generate name  Ctrl/⌘ R", "生成名称  Ctrl/⌘ R"),
                             json!({"type":"generate_label"}),
                             cx,
                         )

@@ -44,10 +44,10 @@ export function guestCommand(
     context.duration !== null &&
     Number.isFinite(context.duration) &&
     context.duration > 0 &&
-    (key === "I" || key === "O")
-  ) return { type: "mark", markIn: key === "I" };
-  if (key === "R") return { type: "generate_label" };
-  if (key === "D") return null;
+    /^(Ctrl|Cmd)\+[IO]$/.test(key)
+  ) return { type: "mark", markIn: key.endsWith("+I") };
+  if (/^(Ctrl|Cmd)\+R$/.test(key)) return { type: "generate_label" };
+  if (/^(Ctrl|Cmd)\+D$/.test(key)) return null;
   const rule = context.rules.find((entry) => entry.shortcut === key);
   return rule ? { type: "apply_tag", id: rule.id } : null;
 }
@@ -87,8 +87,8 @@ export function keyboardAction(
         : null;
   if (character) {
     const key = `${event.ctrlKey ? "Ctrl+" : ""}${event.altKey ? "Alt+" : ""}${event.shiftKey ? "Shift+" : ""}${event.metaKey ? "Cmd+" : ""}${character}`;
-    if (context.timeline && !["I", "O"].includes(key)) return null;
-    return ["R", "D", "I", "O"].includes(key) || context.shortcuts.has(key)
+
+    return /^(Ctrl|Cmd)\+[RDIO]$/.test(key) || context.shortcuts.has(key)
       ? { command: { type: "shortcut", key } }
       : null;
   }

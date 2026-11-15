@@ -12,9 +12,11 @@ interface Props {
   send: Send;
   mode: "classification" | "information";
   isHost: boolean;
+  activeDimension?: TagTree;
+  setActiveDimension?: (id: TagTree) => void;
 }
 
-export function Details({ state, item, send, mode, isHost }: Props) {
+export function Details({ state, item, send, mode, isHost, activeDimension = "category", setActiveDimension }: Props) {
   const { t, locale } = useI18n();
   const savedDate = item?.manualDate || "";
   const [manualDate, setManualDate] = useState(savedDate);
@@ -51,7 +53,7 @@ export function Details({ state, item, send, mode, isHost }: Props) {
   };
   function tagGroup(tree: TagTree, title: string) {
     if (!item) return null;
-    const marked = item[tree];
+    const marked = item.assignments[tree] ?? [];
     const endpoint = marked.at(-1);
     const rules = sortedRules(state.rules, tree);
     return (
@@ -111,7 +113,12 @@ export function Details({ state, item, send, mode, isHost }: Props) {
         <h2>{classification ? t("分类操作区") : t("素材信息")}</h2>
       </div>
       <div className="details-scroll">
-        {classification && <div className="classification-groups">{tagGroup("category", t("分类"))}{tagGroup("shot", t("镜头类别"))}</div>}
+        {classification && <div className="classification-groups"><div className="dimension-strip" role="tablist" aria-label={locale === "en" ? "Dimensions" : "维度"}>
+            {state.dimensions.map((dimension) => <Button key={dimension.id} role="tab" aria-selected={dimension.id === activeDimension} type={dimension.id === activeDimension ? "primary" : "default"} onClick={() => setActiveDimension?.(dimension.id)}>
+              {dimension.name}<small>{item.assignments[dimension.id]?.length ? tagPath(item.assignments[dimension.id]!.at(-1)!, state.rules) : t("未标记")}</small>
+            </Button>)}
+          </div>
+          {tagGroup(activeDimension, state.dimensions.find((d) => d.id === activeDimension)?.name ?? "")}</div>}
         {!classification && <details className="metadata-disclosure"><summary>{t("素材信息与拍摄参数")}<span className="muted">{t("点击展开")}</span></summary>
         <div className="section-label metadata-heading">
           <h3>{t("素材信息")}</h3>
@@ -181,7 +188,7 @@ export function Details({ state, item, send, mode, isHost }: Props) {
         {!classification && <>
         <div className="selected-source"><span className="muted">{t("磁盘文件")}</span><span title={item.path}>{item.path}</span></div>
         <div className="label-actions">
-          <Tooltip title={t("生成显示名称并保存到 SQLite，保留原文件名")}>
+          <Tooltip title={(locale === "en" ? "Save a display name; the source filename is preserved" : "保存显示名称，保留原文件名")}>
             <Button
               block
               icon={<EditOutlined />}
@@ -189,7 +196,7 @@ export function Details({ state, item, send, mode, isHost }: Props) {
               onClick={() => {
                 void send({ type: "generate_label" });
               }}
-            >{t("生成名称")}{" "}<kbd>R</kbd>
+            >{t("生成名称")}{" "}<kbd>{navigator.platform.includes("Mac") ? "⌘R" : "Ctrl+R"}</kbd>
             </Button>
           </Tooltip>
           <Button
@@ -237,7 +244,7 @@ export function Details({ state, item, send, mode, isHost }: Props) {
             onClick={() => {
               void send({ type: "trash" });
             }}
-          >{t("移入回收站")}{" "}<kbd>D</kbd>
+          >{t("移入回收站")}{" "}<kbd>{navigator.platform.includes("Mac") ? "⌘D" : "Ctrl+D"}</kbd>
           </Button>
         </div>}
         </>}

@@ -156,7 +156,7 @@ def sign_and_notarize(app):
              "--keychain", keychain])
         identity = signing_identity(run(["security", "find-identity", "-v", "-p",
                                          "codesigning", keychain]))
-        for target in (app / "Contents/MacOS/folder", app):
+        for target in (*sorted((app / "Contents/Frameworks").glob("*.dylib")), app / "Contents/MacOS/folder", app):
             run(["codesign", "--force", "--sign", identity, "--keychain", keychain,
                  "--options", "runtime", "--timestamp", target])
         run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", app])

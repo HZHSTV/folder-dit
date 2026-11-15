@@ -1,7 +1,7 @@
 /** Wire contract shared by the local browser bridge and the React view.
  * Rust validates every command again; only native dialogs supply filesystem destinations.
  */
-export type TagTree = 'category' | 'shot';
+export type TagTree = 'category' | 'shot' | `dimension:${number}`;
 export type AppearanceMode = 'auto' | 'light' | 'dark';
 export type Language = 'auto' | 'zh-CN' | 'en';
 export type AccelerationMode = 'software' | 'hardware';
@@ -48,6 +48,7 @@ export interface SourceTapeState {
   /** Identifies this exact ordered set of sources and durations. */
   revision: string;
 }
+export interface TagDimension { id: TagTree; name: string; order: number }
 export interface TagRule {
   id: number;
   tree: TagTree;
@@ -77,6 +78,8 @@ export interface MediaItem {
   captureTime: string | null;
   automaticDate: string | null;
   manualDate: string | null;
+  mediaId: number | null;
+  assignments: Partial<Record<TagTree, number[]>>;
   category: number[];
   shot: number[];
   error: string | null;
@@ -90,6 +93,7 @@ export interface AppState {
   mediaTools: { checking: boolean; error: string | null; platform: string };
   appearance: { mode: AppearanceMode; language: Language; fullscreen: boolean; error: string | null };
   rulesRevision: string;
+  dimensions: TagDimension[];
   /** Host: absolute project root. Guest: display name only, never a filesystem destination. */
   projectRoot: string | null;
   projectGeneration: number;
@@ -161,9 +165,10 @@ export type Command =
   | { type: 'apply_tag'; id: number }
   | { type: 'clear_tag'; tree: TagTree }
   | { type: 'manual_date'; value: string }
+  | { type: 'save_dimension'; id: TagTree | null; name: string; order: number; expectedRevision: string }
   | { type: 'save_rule'; rule: TagRule }
   | { type: 'delete_rule'; id: number }
-  | { type: 'shortcut'; key: string }
+  | { type: 'shortcut'; key: string; tree?: TagTree }
   | { type: 'thumbnails'; indices: number[] }
   | { type: 'dialog'; open: boolean }
   | { type: 'open_proxy_dialog' }
