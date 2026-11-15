@@ -1,6 +1,23 @@
 use super::*;
 
 impl Controller {
+    pub(crate) fn save_dimension(
+        &mut self,
+        dimension: folder::tagging::TagDimension,
+        expected_revision: &str,
+    ) -> Result<(), String> {
+        self.organization_guard()?;
+        if expected_revision != self.model.tags.rules_revision() {
+            return Err("标签规则已更新，请重新加载".into());
+        }
+        let mut next = self.model.tags.clone();
+        next.upsert_dimension(dimension)?;
+        if !self.commit_tags(next) {
+            return Err(self.model.message.clone());
+        }
+        Ok(())
+    }
+
     pub(crate) fn merge_duplicate_rules(&mut self, expected: &str) -> Result<(), String> {
         self.organization_guard()?;
         if expected != self.model.tags.rules_revision() {
@@ -46,7 +63,7 @@ impl Controller {
             Ok((path, tags)) => {
                 self.model.tags = tags;
                 self.model.tag_load_error = None;
-                self.model.message = "项目数据库已加载（.dit-folder/project.sqlite3）".into();
+                self.model.message = "项目数据库已加载（.dit-folder/project.lbug）".into();
                 self.model.tag_path = Some(path);
             }
             Err(error) => {
@@ -56,6 +73,7 @@ impl Controller {
                 self.model.message = format!("标签配置路径失败：{error}");
             }
         }
+        self.model.invalidate_video_map();
     }
     pub(crate) fn commit_tags(&mut self, mut next: TagStore) -> bool {
         if self.organization_guard().is_err() {
@@ -65,9 +83,10 @@ impl Controller {
             self.model.message = "请先选择项目文件夹，或修复无法读取的标签配置".into();
             return false;
         };
-        match next.save_sqlite_refresh(path) {
+        match next.save_project_refresh(path) {
             Ok(()) => {
                 self.model.tags = next;
+                self.model.invalidate_video_map();
                 self.model.message = "标签、标记与显示名称已保存".into();
                 true
             }
@@ -77,7 +96,7 @@ impl Controller {
             }
         }
     }
-    #[cfg(any(feature = "native-gui", test))]
+    #[cfg(feature = "native-gui")]
     pub(crate) fn item_matches_search(&self, item: &folder::MediaItem) -> bool {
         self.model.item_matches_search(item)
     }
@@ -90,7 +109,7 @@ impl Controller {
             return;
         }
 
-        match TagStore::load_sqlite_readonly(&source) {
+        match TagStore::load_project_readonly(&source) {
             Ok(imported) => {
                 if self.commit_tags(imported) {
                     self.model.draft_rule = empty_rule(TagTree::Category, None);
@@ -109,7 +128,7 @@ impl Controller {
             return;
         }
 
-        match self.model.tags.save_sqlite(&destination) {
+        match self.model.tags.export_project(&destination) {
             Ok(()) => self.model.message = format!("标签数据库已导出：{}", destination.display()),
             Err(error) => self.model.message = format!("导出失败：{error}"),
         }
@@ -240,6 +259,7 @@ impl Controller {
         next.forget_media(&item.relative_path);
         let saved = self.commit_tags(next);
         self.model.items.remove(index);
+        self.model.invalidate_video_map();
         self.model.selected = if self.model.items.is_empty() {
             None
         } else {
@@ -260,7 +280,7 @@ impl Controller {
             );
         }
     }
-    #[cfg(any(feature = "native-gui", test))]
+    #[cfg(feature = "native-gui")]
     pub(crate) fn tag_depth(&self, id: u64) -> usize {
         self.model.tag_depth(id)
     }

@@ -155,7 +155,7 @@ impl Controller {
         }
     }
 
-    #[cfg(any(feature = "native-gui", test))]
+    #[cfg(feature = "native-gui")]
     pub(crate) fn prepare_video_export(&mut self) -> Option<(PathBuf, f64, f64)> {
         if self.organization_guard().is_err() {
             return None;
@@ -224,7 +224,7 @@ impl Controller {
         self.commit_tags(next);
     }
 
-    #[cfg(any(feature = "native-gui", test))]
+    #[cfg(feature = "native-gui")]
     pub(crate) fn save_draft_rule(&mut self) {
         let mut next = self.model.tags.clone();
         let mut draft = self.model.draft_rule.clone();
@@ -233,7 +233,10 @@ impl Controller {
             .shortcut
             .map(|key| key.trim().to_string())
             .filter(|key| !key.is_empty());
-        let result = if matches!(draft.shortcut.as_deref(), Some("I" | "O"))
+        let result = if draft
+            .shortcut
+            .as_deref()
+            .is_some_and(folder::tagging::is_reserved_shortcut)
             && !self
                 .model
                 .tags
@@ -241,7 +244,7 @@ impl Controller {
                 .iter()
                 .any(|old| old.id == draft.id && old.shortcut == draft.shortcut)
         {
-            Err("I / O 已用于视频范围标记，请选择其他快捷键".into())
+            Err("Ctrl/Command+R/D/I/O 已用于应用操作，请选择其他标签快捷键".into())
         } else {
             next.upsert(draft)
         };

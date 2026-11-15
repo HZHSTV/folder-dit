@@ -89,10 +89,28 @@ impl FolderApp {
                 })
                 .collect()
         });
+        let active_dimension = self.active_dimension();
         for shortcut in shortcuts {
-            if timeline_focused {
-                self.controller.apply_range_shortcut(&shortcut);
+            if timeline_focused && self.controller.apply_range_shortcut(&shortcut) {
                 return;
+            }
+            if !folder::tagging::is_reserved_shortcut(&shortcut) {
+                if let Some(id) = self
+                    .controller
+                    .model
+                    .tags
+                    .shortcut_target_in(active_dimension, &shortcut)
+                    && let Some(path) = self
+                        .controller
+                        .model
+                        .selected
+                        .and_then(|i| self.controller.model.items.get(i))
+                        .map(|v| v.relative_path.clone())
+                {
+                    self.controller.apply_tag(&path, id);
+                    return;
+                }
+                continue;
             }
             if self.controller.apply_shortcut(&shortcut) {
                 return;

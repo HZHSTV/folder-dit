@@ -4,7 +4,9 @@ use std::fs::{self, File, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(test)]
+use std::process::Command;
+use std::process::Stdio;
 use std::time::SystemTime;
 
 pub mod appearance;
@@ -23,6 +25,7 @@ pub mod system_idle;
 pub mod tagging;
 pub mod video_decode;
 pub mod video_export;
+pub mod video_map;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
@@ -221,7 +224,7 @@ impl std::fmt::Display for ProbeError {
 
 pub fn probe_media(path: &Path) -> Result<MediaMetadata, ProbeError> {
     let executable = crate::media_tools::executable("ffprobe");
-    let output = Command::new(&executable)
+    let output = crate::media_tools::command(&executable)
         .args([
             "-v",
             "error",

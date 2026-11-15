@@ -92,17 +92,16 @@ test("text fields, dialogs, IME composition, and already-handled events retain t
   }
 });
 
-test("timeline allows I/O but excludes destructive, naming, tagging, and navigation shortcuts", () => {
+test("timeline supports modified range commands and scoped labels without navigation", () => {
   const focused = { ...context, timeline: true };
-  assert.deepEqual(keyboardAction(key("i"), focused), {
-    command: { type: "shortcut", key: "I" },
-  });
-  assert.deepEqual(keyboardAction(key("o"), focused), {
-    command: { type: "shortcut", key: "O" },
-  });
-  for (const value of ["r", "d", "a", "ArrowDown", "ArrowUp", "Enter"])
-    assert.equal(keyboardAction(key(value), focused), null, value);
-  assert.equal(keyboardAction(key("i", { repeat: true }), focused), null);
+  for (const letter of ["i", "o"]) {
+    assert.deepEqual(keyboardAction(key(letter, { ctrlKey: true }), focused), { command: { type: "shortcut", key: `Ctrl+${letter.toUpperCase()}` } });
+    if (letter === "i") assert.deepEqual(keyboardAction(key(letter), focused), { command: { type: "shortcut", key: "I" } });
+    else assert.equal(keyboardAction(key(letter), focused), null);
+  }
+  assert.deepEqual(keyboardAction(key("a"), focused), { command: { type: "shortcut", key: "A" } });
+  for (const value of ["r", "d", "ArrowDown", "ArrowUp", "Enter"]) assert.equal(keyboardAction(key(value), focused), null, value);
+  assert.equal(keyboardAction(key("i", { ctrlKey: true, repeat: true }), focused), null);
 });
 
 test("tag shortcuts preserve shifted digits and the established modifier order", () => {
@@ -151,11 +150,12 @@ test("guest built-in shortcuts preserve video range precedence and never invoke 
     duration: 12,
     rules: [{ id: 1, shortcut: "I" }, { id: 2, shortcut: "O" }, { id: 3, shortcut: "R" }, { id: 4, shortcut: "D" }],
   };
-  for (const [key, markIn] of [["I", true], ["O", false]] as const) {
+  for (const [key, markIn] of [["Ctrl+I", true], ["Cmd+O", false]] as const) {
     assert.deepEqual(guestCommand({ type: "shortcut", key }, guest), { type: "mark", markIn });
   }
-  assert.deepEqual(guestCommand({ type: "shortcut", key: "R" }, guest), { type: "generate_label" });
-  assert.equal(guestCommand({ type: "shortcut", key: "D" }, guest), null);
+  assert.deepEqual(guestCommand({ type: "shortcut", key: "Cmd+R" }, guest), { type: "generate_label" });
+  assert.equal(guestCommand({ type: "shortcut", key: "Ctrl+D" }, guest), null);
+  for (const [index, key] of ["I", "O", "R", "D"].entries()) assert.deepEqual(guestCommand({ type: "shortcut", key }, guest), { type: "apply_tag", id: index + 1 });
   assert.equal(guestCommand({ type: "trash" }, guest), null);
   assert.deepEqual(guestCommand({ type: "toggle_playback" }, guest), { type: "toggle_playback" });
   assert.deepEqual(guestCommand({ type: "step", forward: true }, guest), { type: "step", forward: true });

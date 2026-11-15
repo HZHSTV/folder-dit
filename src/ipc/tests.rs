@@ -30,7 +30,7 @@ impl Fixture {
     fn session(&self) -> Session {
         let mut session = Session::default();
         session.controller.model.project_root = Some(self.0.clone());
-        session.controller.model.tag_path = Some(self.0.join(".dit-folder/project.sqlite3"));
+        session.controller.model.tag_path = Some(self.0.join(".dit-folder/project.lbug"));
         session.controller.model.preferences.autoplay = false;
         let path = self.0.join("source.mp4");
         std::fs::write(&path, b"unchanged fixture source").unwrap();
@@ -160,7 +160,7 @@ fn preset_roundtrip_preserves_sources_selection_ranges_and_existing_assignments(
 }
 
 #[test]
-fn preset_export_omits_legacy_range_shortcuts_without_changing_the_source_project() {
+fn preset_export_preserves_plain_labels_and_omits_modified_app_shortcuts() {
     use folder::tagging::{TagStore, TagTree};
     let source = Fixture::new();
     let target = Fixture::new();
@@ -184,7 +184,7 @@ fn preset_export_omits_legacy_range_shortcuts_without_changing_the_source_projec
     }
     assert!(exporter.controller.commit_tags(tags));
     let original = exporter.controller.model.tags.rules.clone();
-    let database = source.0.join(".dit-folder/project.sqlite3");
+    let database = source.0.join(".dit-folder/project.lbug");
     let saved = std::fs::read(&database).unwrap();
     let path = source.0.join("legacy-preset.json");
     execute(&mut exporter, json!({"type":"export_preset","path":path})).unwrap();
@@ -193,14 +193,14 @@ fn preset_export_omits_legacy_range_shortcuts_without_changing_the_source_projec
             .controller
             .model
             .message
-            .contains("已省略保留快捷键 I / O")
+            .contains("已省略应用保留快捷键")
     );
     assert_eq!(exporter.controller.model.tags.rules, original);
     assert_eq!(std::fs::read(&database).unwrap(), saved);
     let preset = folder::preset::Preset::read(&path).unwrap();
     let mut expected = original;
-    expected[0].shortcut = None;
-    expected[1].shortcut = None;
+    expected[2].shortcut = None;
+    expected[3].shortcut = None;
     assert_eq!(preset.rules, expected);
 
     let mut importer = target.session();
@@ -301,7 +301,7 @@ fn preset_validation_and_database_failure_preserve_settings() {
     assert!(!session.controller.model.preferences.autoplay);
     assert!(!session.controller.model.fullscreen);
     assert!(session.controller.model.tags.rules.is_empty());
-    session.controller.model.tag_path = Some(fixture.0.join(".dit-folder/project.sqlite3"));
+    session.controller.model.tag_path = Some(fixture.0.join(".dit-folder/project.lbug"));
     std::fs::write(ProjectConfig::path(&fixture.0), b"invalid project settings").unwrap();
     std::fs::write(&appearance, b"invalid appearance settings").unwrap();
     session.controller.model.config_error = Some("invalid".into());
@@ -725,7 +725,7 @@ fn ipc_labels_are_durable_and_leave_source_unchanged() {
     )
     .unwrap();
     execute(&mut session, json!({"type": "generate_label"})).unwrap();
-    let stored = folder::tagging::TagStore::load_sqlite_readonly(
+    let stored = folder::tagging::TagStore::load_project_readonly(
         session.controller.model.tag_path.as_ref().unwrap(),
     )
     .unwrap();
@@ -743,7 +743,7 @@ fn ipc_labels_are_durable_and_leave_source_unchanged() {
 fn ipc_rules_respect_reserved_shortcuts_and_cycles() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
-    let rule = json!({"id": 0, "tree": "category", "parent": null, "name": "Nature", "shortcut": "I", "order": 0, "ignoreShortMedia": null});
+    let rule = json!({"id": 0, "tree": "category", "parent": null, "name": "Nature", "shortcut": "Ctrl+I", "order": 0, "ignoreShortMedia": null});
     assert!(execute(&mut session, json!({"type": "save_rule", "rule": rule})).is_err());
     assert!(session.controller.model.tags.rules.is_empty());
     let rule = json!({"id": 0, "tree": "category", "parent": null, "name": "Nature", "shortcut": "A", "order": 0, "ignoreShortMedia": true});
@@ -821,6 +821,56 @@ fn ipc_snapshot_preserves_tree_order_and_invalid_duration_state() {
     assert_eq!(state["preferences"]["fileView"], "tree");
     execute(&mut session, json!({"type": "filters", "query": "no match", "tagQuery": "", "dateFrom": "", "dateTo": "", "expectedRevision":state["filterRevision"]})).unwrap();
     assert_eq!(session.snapshot()["visibleIndices"], json!([]));
+}
+
+#[test]
+fn map_revision_tracks_persisted_edits_and_probe_results_not_playback() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let initial = session.snapshot()["mapRevision"].clone();
+    for tick in 1..50 {
+        session.controller.model.preview_seconds = f64::from(tick) / 10.0;
+        assert_eq!(session.snapshot()["mapRevision"], initial);
+    }
+    execute(&mut session, json!({"type":"save_rule","rule":{
+        "id":0,"tree":"category","parent":null,"name":"Running","shortcut":"A","order":0,"ignoreShortMedia":null
+    }})).unwrap();
+    let rule_revision = session.snapshot()["mapRevision"].clone();
+    assert_ne!(rule_revision, initial);
+    let id = session.controller.model.tags.rules[0].id;
+    execute(&mut session, json!({"type":"apply_tag","id":id})).unwrap();
+    let assigned = session.snapshot()["mapRevision"].clone();
+    assert_ne!(assigned, rule_revision);
+    // Failed persistence must not publish a change that never reached the model.
+    session.controller.model.tag_path = Some(fixture.0.clone());
+    session.controller.clear_tag(
+        std::path::Path::new("source.mp4"),
+        folder::tagging::TagTree::Category,
+    );
+    assert_eq!(session.snapshot()["mapRevision"], assigned);
+    session.controller.model.tag_path = Some(fixture.0.join(".dit-folder/project.lbug"));
+    let path = fixture.0.join("source.mp4");
+    let generation = session.controller.model.scan_generation;
+    let mut metadata = session.controller.model.items[0].metadata.clone().unwrap();
+    metadata.duration_seconds = Some(20.0);
+    session
+        .controller
+        .pending_probes
+        .insert(path.clone(), generation);
+    session
+        .controller
+        .finish_video_probe(generation, &path, Ok(metadata.clone()));
+    let probed = session.snapshot()["mapRevision"].clone();
+    assert_ne!(probed, assigned);
+    assert_eq!(session.snapshot()["items"][0]["duration"], 20.0);
+    session
+        .controller
+        .finish_video_probe(generation, &path, Ok(metadata));
+    assert_eq!(
+        session.snapshot()["mapRevision"],
+        probed,
+        "stale probe ignored"
+    );
 }
 #[test]
 fn ipc_dialogs_block_keyboard_transitions() {
@@ -1350,7 +1400,7 @@ fn ipc_modifier_shortcuts_save_and_apply_without_changing_capitalization() {
             session.controller.model.tags.marks[std::path::Path::new("source.mp4")].category,
             vec![id]
         );
-        let persisted = folder::tagging::TagStore::load_sqlite_readonly(
+        let persisted = folder::tagging::TagStore::load_project_readonly(
             session.controller.model.tag_path.as_ref().unwrap(),
         )
         .unwrap();
@@ -1609,7 +1659,7 @@ fn ipc_advanced_filters_defaults_and_atomic_validation_preserve_sources_and_sele
         std::fs::read(fixture.0.join("source.mp4")).unwrap(),
         b"unchanged fixture source"
     );
-    assert!(!fixture.0.join(".dit-folder/project.sqlite3").exists());
+    assert!(!fixture.0.join(".dit-folder/project.lbug").exists());
 }
 
 #[test]
@@ -1689,7 +1739,7 @@ fn ipc_filter_expression_validates_atomically_and_omits_absent_expression() {
         std::fs::read(fixture.0.join("source.mp4")).unwrap(),
         b"unchanged fixture source"
     );
-    assert!(!fixture.0.join(".dit-folder/project.sqlite3").exists());
+    assert!(!fixture.0.join(".dit-folder/project.lbug").exists());
 }
 
 #[test]

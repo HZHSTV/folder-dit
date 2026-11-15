@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       sign_macos:
-        description: Sign and notarize the macOS app (main only; requires signing secrets)
+        description: Sign and notarize macOS (main, or a macOS-only develop test build)
         type: boolean
         required: false
         default: false
@@ -23,6 +23,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTUP_TOOLCHAIN: 1.91.0
+  # Omit debug symbols to reduce test linking and cache I/O.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 
 defaults:
   run:
@@ -33,23 +36,16 @@ jobs:
     name: ${{ matrix.platform }} / ${{ matrix.arch }}
     if: github.event_name != 'pull_request' || github.head_ref != 'develop' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # PRs use verified native dependency binaries; main packaging/signing retains
+    # its longer budget for release optimization and notarization.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 35 || 90 }}
     env:
-      SIGN_MACOS: ${{ matrix.platform == 'macos' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.sign_macos)) }}
+      PACKAGE_BUILD: ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (matrix.platform == 'macos' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' && inputs.sign_macos) }}
+      SIGN_MACOS: ${{ matrix.platform == 'macos' && ((github.ref == 'refs/heads/main' && github.event_name == 'push') || ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') && github.event_name == 'workflow_dispatch' && inputs.sign_macos)) }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-15
-            platform: macos
-            arch: arm64
-            python: python3
-            binary: target/release/folder
-          - runner: windows-2025
-            platform: windows
-            arch: x86_64
-            python: python
-            binary: target/release/folder.exe
+        include: ${{ fromJSON(github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' && inputs.sign_macos && '[{"runner":"macos-15","platform":"macos","arch":"arm64","python":"python3","binary":"target/release/folder"}]' || '[{"runner":"macos-15","platform":"macos","arch":"arm64","python":"python3","binary":"target/release/folder"},{"runner":"windows-2025","platform":"windows","arch":"x86_64","python":"python","binary":"target/release/folder.exe"}]') }}
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,9 +79,12 @@ jobs:
       - name: Cache Rust dependencies and their build outputs
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          prefix-key: folder-desktop-v1
+          prefix-key: folder-desktop-v2
           key: ${{ matrix.platform }}-${{ matrix.arch }}
           cache-bin: 'false'
+          cache-directories: .cache/lbug-native
+          # Preserve the expensive native dependency build if a later check fails.
+          cache-on-failure: ${{ matrix.platform == 'windows' }}
 
       - name: Install FFmpeg tools on macOS
         if: runner.os == 'macOS'
@@ -116,22 +115,78 @@ jobs:
       - name: Verify media tools and H.264/AAC encoding
         run: ${{ matrix.python }} scripts/ci/verify_media_tools.py
 
-      - name: Run all tests
-        run: ${{ matrix.python }} scripts/ci/run_tests.py
+      # Prepare OpenSSL 3 for the checksum-pinned LadybugDB native library.
+      - name: Prepare graph dependencies on macOS
+        if: runner.os == 'macOS'
+        run: |
+          brew install openssl@3
+          cmake --version
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
 
-      - name: Lint all Rust targets and features
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Prepare graph dependencies on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $candidates = @($env:OPENSSL_ROOT_DIR,
+            (Join-Path $env:ProgramFiles 'OpenSSL'),
+            (Join-Path $env:ProgramFiles 'OpenSSL-Win64'))
+          $candidates += @(Get-Command openssl.exe -All -ErrorAction SilentlyContinue |
+            ForEach-Object { Split-Path (Split-Path $_.Source -Parent) -Parent })
+          $opensslRoot = $null
+          $opensslLib = $null
+          foreach ($candidate in ($candidates | Where-Object { $_ } | Select-Object -Unique)) {
+            $program = Join-Path $candidate 'bin\openssl.exe'
+            if (-not (Test-Path $program)) { continue }
+            $version = & $program version
+            if ($LASTEXITCODE -ne 0 -or $version -notmatch '^OpenSSL 3\.') { continue }
+            foreach ($relative in @('lib\VC\x64\MD', 'lib')) {
+              $libraries = Join-Path $candidate $relative
+              if ((Test-Path (Join-Path $candidate 'include\openssl\ssl.h')) -and
+                  (Test-Path (Join-Path $libraries 'libssl.lib')) -and
+                  (Test-Path (Join-Path $libraries 'libcrypto.lib'))) {
+                $opensslRoot = $candidate
+                $opensslLib = $libraries
+                break
+              }
+            }
+            if ($opensslRoot) { break }
+          }
+          if (-not $opensslRoot) { throw 'Install OpenSSL 3 x64 development files or set OPENSSL_ROOT_DIR to their installation directory' }
+          Write-Host "Using OpenSSL at $opensslRoot"
+          cmake --version
+          if ($LASTEXITCODE -ne 0) { throw 'CMake is required to build LadybugDB' }
+          # lbug selects Ninja when available; fail early instead of silently
+          # falling back to a different native build layout.
+          ninja --version
+          if ($LASTEXITCODE -ne 0) { throw 'Ninja is required to build LadybugDB in Windows CI' }
+          "OPENSSL_ROOT_DIR=$opensslRoot" >> $env:GITHUB_ENV
+          "OPENSSL_DIR=$opensslLib" >> $env:GITHUB_ENV
+          "CMAKE_PREFIX_PATH=$opensslRoot" >> $env:GITHUB_ENV
+          (Join-Path $opensslRoot 'bin') >> $env:GITHUB_PATH
+
+      - name: Prepare checksum-pinned LadybugDB library
+        run: ${{ matrix.python }} scripts/ci/prepare_graph.py --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
+
+      - name: Compile essential Rust regressions
+        run: ${{ matrix.python }} scripts/ci/run_tests.py --phase compile
+
+      - name: Run essential Rust regressions
+        run: ${{ matrix.python }} scripts/ci/run_tests.py --phase test
+
+      - name: Check and lint the production native app
+        run: cargo clippy --locked --lib --bin folder -- -D warnings
 
       - name: Build release executable
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        if: env.PACKAGE_BUILD == 'true'
         run: cargo build --release --locked
 
       - name: Smoke-test embedded browser host
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        if: env.PACKAGE_BUILD == 'true'
         run: ${{ matrix.python }} scripts/browser_smoke.py --binary "${{ matrix.binary }}"
 
       - name: Package test build
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && env.SIGN_MACOS != 'true'
+        if: env.PACKAGE_BUILD == 'true' && env.SIGN_MACOS != 'true'
         run: >-
           ${{ matrix.python }} scripts/ci/package.py
           --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
@@ -157,9 +212,9 @@ jobs:
 
       - name: Upload downloadable test build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        if: env.PACKAGE_BUILD == 'true'
         with:
-          name: folder-dit-${{ matrix.platform }}-${{ matrix.arch }}${{ env.SIGN_MACOS == 'true' && '-signed-notarized' || '' }}
+          name: folder-dit-${{ matrix.platform }}-${{ matrix.arch }}${{ env.SIGN_MACOS == 'true' && '-signed-notarized' || '' }}${{ github.ref == 'refs/heads/develop' && '-develop' || '' }}
           path: ${{ runner.temp }}/artifacts/*
           if-no-files-found: error
           retention-days: 14

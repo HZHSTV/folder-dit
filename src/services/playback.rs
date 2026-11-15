@@ -249,7 +249,7 @@ impl PlaybackControl {
             .elapsed()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "native-gui"))]
     pub(crate) fn wait_for_frame(&self, deadline: &mut Instant) -> bool {
         self.wait_for_frame_with_poll(
             deadline,
@@ -342,7 +342,7 @@ impl PlaybackControl {
         }
         let executable = folder::media_tools::executable("ffplay");
         *audio = Some(
-            std::process::Command::new(executable)
+            folder::media_tools::command(executable)
                 .args([
                     "-hide_banner",
                     "-loglevel",

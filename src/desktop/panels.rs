@@ -121,7 +121,7 @@ impl Desktop {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
-                    this.focus.focus(window);
+                    this.focus.focus(window, cx);
                     if playable {
                         this.send(json!({"type":"toggle_playback"}));
                     }
@@ -341,7 +341,7 @@ impl Desktop {
                     .small()
                     .justify_start()
                     .label(format!(
-                        "{} {}   I / O",
+                        "{} {}   Ctrl/⌘ I / O",
                         if self.range_open { "▾" } else { "▸" },
                         self.t("Range and export", "片段范围与导出")
                     ))
@@ -575,7 +575,7 @@ impl Desktop {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.focus.focus(window);
+                    this.focus.focus(window, cx);
                     this.scrub_sequence = this.scrub_sequence.wrapping_add(1);
                     this.timeline_gesture = Some(ScrubGesture {
                         id: this.scrub_sequence,
@@ -792,7 +792,7 @@ impl Desktop {
                                 .collect::<Vec<_>>()
                         }),
                     )
-                    .track_scroll(self.library_scroll.clone())
+                    .track_scroll(&self.library_scroll)
                     .size_full(),
                 ),
             )
@@ -955,7 +955,7 @@ impl Desktop {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
-                    this.focus.focus(window);
+                    this.focus.focus(window, cx);
                     this.send(json!({"type":"select","index":index}));
                     cx.notify();
                 }),
@@ -1006,7 +1006,7 @@ impl Desktop {
                     .min_h_0()
                     .overflow_x_scroll()
                     .track_scroll(&scroll)
-                    .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+                    .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                     .child(
                         div()
                             .relative()
@@ -1050,13 +1050,38 @@ impl Desktop {
             .p_3()
             .gap_4()
             .overflow_y_scroll();
-        for (tree, title) in [
-            ("category", self.t("Category", "分类")),
-            ("shot", self.t("Shot type", "镜头类别")),
-        ] {
+        let mut dimensions = div()
+            .id("classification-dimensions")
+            .h_flex()
+            .gap_2()
+            .overflow_x_scroll()
+            .flex_none()
+            .p_2();
+        for dimension in self.state()["dimensions"].as_array().into_iter().flatten() {
+            let id = dimension["id"].as_str().unwrap_or_default().to_owned();
+            let key = id.clone();
+            dimensions = dimensions.child(
+                Button::new(SharedString::from(format!("dimension-{id}")))
+                    .label(dimension["name"].as_str().unwrap_or_default().to_owned())
+                    .selected(id == self.active_dimension)
+                    .when(id == self.active_dimension, |button| button.primary())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.active_dimension = key.clone();
+                        cx.notify();
+                    })),
+            );
+        }
+        for dimension in self.state()["dimensions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| d["id"] == self.active_dimension)
+        {
+            let tree = dimension["id"].as_str().unwrap_or_default();
+            let title = dimension["name"].as_str().unwrap_or_default().to_owned();
             let assigned = self
                 .selected()
-                .and_then(|item| item[tree].as_array())
+                .and_then(|item| item["assignments"][tree].as_array())
                 .and_then(|ids| ids.last())
                 .and_then(Value::as_u64);
             let mut group = div()
@@ -1131,6 +1156,7 @@ impl Desktop {
             .size_full()
             .min_h_0()
             .child(self.heading(self.t("Classification", "分类操作区"), cx))
+            .child(dimensions)
             .child(content)
     }
     pub(super) fn metadata(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1212,7 +1238,7 @@ impl Desktop {
                     .child(
                         self.command_button(
                             "generate-label",
-                            self.t("Generate name  R", "生成名称  R"),
+                            self.t("Generate name  Ctrl/⌘ R", "生成名称  Ctrl/⌘ R"),
                             json!({"type":"generate_label"}),
                             cx,
                         )
@@ -1281,7 +1307,7 @@ impl Desktop {
             .child(content)
     }
 }
-fn timecode(seconds: f64) -> String {
+pub(super) fn timecode(seconds: f64) -> String {
     if !seconds.is_finite() || seconds < 0. {
         return "--:--".into();
     }
@@ -1382,6 +1408,8 @@ mod tests {
 
     #[test]
     fn timecode_rounding_carries_across_seconds_minutes_and_hours() {
+        assert_eq!(super::timecode(65.), "01:05");
+        assert_eq!(super::timecode(3600.), "1:00:00");
         for (seconds, expected) in [
             (1.9996, "00:02.000"),
             (59.9996, "01:00.000"),

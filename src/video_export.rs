@@ -155,7 +155,7 @@ fn encode_range(
                 continue;
             }
             let files = Files::new(destination)?;
-            let mut command = Command::new(&executable);
+            let mut command = crate::media_tools::command(&executable);
             decoder.append_args(&mut command);
             // Accurate input seeking decodes and discards the span from the preceding
             // keyframe to the requested time when transcoding (FFmpeg -ss documentation).
@@ -339,7 +339,7 @@ fn check_cancelled(cancel: &AtomicBool) -> Result<(), String> {
 
 fn probe_cancellable(path: &Path, cancel: &AtomicBool) -> Result<MediaMetadata, String> {
     let executable = crate::media_tools::executable("ffprobe");
-    let mut command = Command::new(executable);
+    let mut command = crate::media_tools::command(executable);
     command
         .args([
             "-v",

@@ -1,0 +1,4 @@
+[env]
+# The embedded graph engine must use the C++ source in the pinned crate,
+# rather than its build script's mutable "latest" precompiled download.
+LBUG_BUILD_FROM_SOURCE = "1"

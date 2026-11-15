@@ -27,7 +27,7 @@ impl Fixture {
         let project = root.join("media");
         fs::create_dir_all(&project).unwrap();
         Self {
-            database: root.join("metadata/project.sqlite3"),
+            database: root.join("metadata/project.lbug"),
             root,
             project,
         }
@@ -86,7 +86,7 @@ impl Fixture {
         app.controller
             .model
             .tags
-            .save_sqlite(&self.database)
+            .save_project(&self.database)
             .unwrap();
         app
     }
@@ -278,7 +278,7 @@ fn selected_label_changes_only_sqlite_mapping_and_preserves_active_session() {
         Some("20260102_自然_远景_clip.JPG")
     );
     assert_eq!(app.controller.model.tags.display_labels.len(), 1);
-    let saved = TagStore::load_sqlite_readonly(&fixture.database).unwrap();
+    let saved = TagStore::load_project_readonly(&fixture.database).unwrap();
     assert_eq!(
         saved.display_labels,
         app.controller.model.tags.display_labels
@@ -326,7 +326,7 @@ fn bulk_labels_allow_duplicates_without_touching_disk_collisions_or_selection() 
             .display_label(Path::new("unclassified.jpg")),
         None
     );
-    let saved = TagStore::load_sqlite_readonly(&fixture.database).unwrap();
+    let saved = TagStore::load_project_readonly(&fixture.database).unwrap();
     assert_eq!(
         saved.display_labels,
         app.controller.model.tags.display_labels
@@ -349,7 +349,7 @@ fn alias_and_original_path_remain_searchable_after_reload_and_rescan() {
         .display_label(Path::new("旅行/clip.JPG"))
         .unwrap()
         .to_owned();
-    app.controller.model.tags = TagStore::load_sqlite_readonly(&fixture.database).unwrap();
+    app.controller.model.tags = TagStore::load_project_readonly(&fixture.database).unwrap();
     app.controller.model.items = MediaScanner::new(ScanOptions {
         probe_video: false,
         ..ScanOptions::default()
@@ -411,7 +411,7 @@ fn clearing_a_label_restores_original_name_search_without_touching_media_or_sess
         None
     );
     assert!(
-        TagStore::load_sqlite_readonly(&fixture.database)
+        TagStore::load_project_readonly(&fixture.database)
             .unwrap()
             .display_labels
             .is_empty()
@@ -483,7 +483,7 @@ fn failed_selected_and_bulk_saves_preserve_previous_labels_media_and_session() {
     app.controller
         .model
         .tags
-        .save_sqlite(&fixture.database)
+        .save_project(&fixture.database)
         .unwrap();
     let previous = app.controller.model.tags.display_labels.clone();
     let items = app.controller.model.items.clone();
@@ -501,7 +501,7 @@ fn failed_selected_and_bulk_saves_preserve_previous_labels_media_and_session() {
     assert_eq!(app.controller.model.items, items);
     assert_eq!(fixture.snapshot(), files);
     assert_eq!(
-        TagStore::load_sqlite_readonly(&fixture.database)
+        TagStore::load_project_readonly(&fixture.database)
             .unwrap()
             .display_labels,
         previous

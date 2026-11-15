@@ -6,13 +6,15 @@ Folder DIT 是一个桌面应用，用于浏览本地照片和视频、添加标
 
 Cargo 包和可执行文件的名称均为 `folder`。
 
+在 Windows 上，双击 `folder.exe` 会直接打开应用，不显示终端窗口。媒体工具也在不显示控制台窗口的情况下运行。从已有终端启动时，仍支持命令行输出及标准流重定向。
+
 ## 在 macOS 上构建和运行
 
 准备以下环境：
 
 - Rust 1.91 或更新版本及 Cargo。项目采用 Rust 2024 edition，声明 `rust-version = "1.91"`；Rust 1.91.0 是已在本地验证的基准版本。
 - Node.js 22.23.5+（22.x）、24.22.3+（24.x）或 26.13.1+（26.x）及 npm，用于构建浏览器界面。这些最低版本包含 [2026 年 11 月安全修复](https://nodejs.org/zh-cn/blog/vulnerability/november-2026-security-releases)。运行已构建的应用不需要 Node.js。
-- Xcode Command Line Tools，包括编译内置 SQLite 依赖所需的 C 编译器。
+- Xcode Command Line Tools（含 C++ 支持）、CMake 和用于 LadybugDB 的 OpenSSL 3。
 - FFmpeg 工具：`ffprobe` 读取视频元数据，`ffmpeg` 生成预览和代理分段，`ffplay` 播放音频。
 - 支持 GPU 和原生文件夹、文件选择对话框的图形桌面会话；可选浏览器界面和局域网成员需要浏览器。
 
@@ -23,11 +25,14 @@ CI 使用 `.nvmrc` 中的 Node.js 22.23.5。如果使用 nvm，请先在仓库�
 在仓库根目录安装前端依赖并启动原生界面：
 
 ```sh
+brew install cmake openssl@3
+export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+export CMAKE_PREFIX_PATH="$OPENSSL_ROOT_DIR"
 npm install
 npm run dev
 ```
 
-`npm run dev` 构建 TypeScript/React 界面和 Rust 可执行文件，然后在 macOS/Windows 打开 GPUI 原生界面（其他平台使用浏览器界面）。Rust 宿主提供编译后的本地文件；此命令不提供热更新，修改源码后请重新运行。初始界面等待选择项目文件夹，不会自动扫描目录。首次构建会下载依赖并编译内置 SQLite。使用 **文件 → 关闭应用**可停止本地宿主及媒体工作进程。从终端启动时，使用应用期间请保持命令运行；也可在该终端按 Ctrl+C 停止应用。
+`npm run dev` 构建 TypeScript/React 界面和 Rust 可执行文件，然后在 macOS/Windows 打开 GPUI 原生界面（其他平台使用浏览器界面）。Rust 宿主提供编译后的本地文件；此命令不提供热更新，修改源码后请重新运行。初始界面等待选择项目文件夹，不会自动扫描目录。首次构建会下载依赖并编译 LadybugDB 和用于旧数据迁移的 SQLite 读取器。使用 **文件 → 关闭应用**可停止本地宿主及媒体工作进程。从终端启动时，使用应用期间请保持命令运行；也可在该终端按 Ctrl+C 停止应用。
 
 只构建而不启动，然后打开已构建的原生界面：
 
@@ -38,7 +43,7 @@ npm start
 
 前端资源在构建时嵌入 Rust 可执行文件，因此已构建的可执行文件不需要源码目录或 Node.js。GPUI 通过 GPU 绘制原生控件；桌面窗口不嵌入浏览器、WebView、Electron、Chromium 或运行时 Node.js。备用浏览器界面使用已安装的浏览器。本地宿主和媒体处理均在这台电脑上运行，不使用云端后端。
 
-默认 `gpui-desktop` 功能在 macOS/Windows 启用 GPUI 0.2.2；组件版本已固定以兼容 Rust 1.91。macOS 构建嵌入 Metal 着色器源码，通过系统 Metal 运行时编译，无需另外下载 Xcode Metal 工具链。Linux 及 `--no-default-features` 构建保留浏览器宿主。
+默认 `gpui-desktop` 功能在 macOS/Windows 启用 GPUI pre 0.3.12 / GPUI Kit 0.9.1；组件版本已固定，Rust 1.91 兼容补丁见 [vendor/README.md](vendor/README.md)。macOS 构建嵌入 Metal 着色器源码，通过系统 Metal 运行时编译，无需另外下载 Xcode Metal 工具链。Linux 及 `--no-default-features` 构建保留浏览器宿主。
 
 可通过 **文件 → 打开浏览器界面** 在浏览器中打开同一主机会话，也可明确启动仅浏览器模式：
 
@@ -68,13 +73,13 @@ SQLite 通过 `libsqlite3-sys` 的 `bundled` 功能链接，无需单独安装 S
 
 ### 自动测试构建
 
-[Desktop CI](.github/workflows/desktop.yml) 在推送到 `main`、来源不是本仓库 `develop` 分支的拉取请求及手动触发时运行。它先测试打包和签名保护逻辑，再使用 `.nvmrc` 中的 Node.js 版本安装锁定的前端依赖、检查 TypeScript、构建浏览器资源并测试前端桥接层，之后编译 Rust。在原生 macOS 15 ARM64 和 Windows Server 2025 x86_64 runner 上，Rust 1.91.0 运行锁定依赖的测试及 `cargo clippy --locked --all-targets --all-features -- -D warnings`。Rust 依赖及其编译产物按平台分别缓存。拉取请求不构建 release 可执行文件。每个任务都安装并检查 `ffmpeg`、`ffprobe` 和 `ffplay`；缺少媒体工具时任务失败。跨平台验证应以实际工作流结果为准。推送到 `main` 或从 `main` 手动触发时，还会用当前浏览器资源构建 release 可执行文件、运行内嵌宿主冒烟测试并打包可下载的构建。后续推送不会取消手动运行。Node.js 仅为构建工具，不随应用分发。
+[Desktop CI](.github/workflows/desktop.yml) 在推送到 `main`、来源不是本仓库 `develop` 分支的拉取请求及手动触发时运行。它先测试打包和签名保护逻辑，再使用 `.nvmrc` 中的 Node.js 版本安装锁定的前端依赖、检查 TypeScript、构建浏览器资源并测试前端桥接层，之后编译 Rust。在原生 macOS 15 ARM64 和 Windows Server 2025 x86_64 runner 上，Rust 1.91.0 运行必要的无界面回归测试，并通过以下命令检查生产原生应用： `cargo clippy --locked --lib --bin folder -- -D warnings`。Rust 依赖及其编译产物按平台分别缓存。拉取请求不构建 release 可执行文件。每个任务都安装并检查 `ffmpeg`、`ffprobe` 和 `ffplay`；缺少媒体工具时任务失败。跨平台验证应以实际工作流结果为准。推送到 `main` 或从 `main` 手动触发时，还会用当前浏览器资源构建 release 可执行文件、运行内嵌宿主冒烟测试并打包可下载的构建。后续推送不会取消手动运行。Node.js 仅为构建工具，不随应用分发。
 
-推送到 `develop` 时运行 [Develop Rust checks](.github/workflows/develop-rust.yml)：一个 Ubuntu 24.04 任务使用独立 Rust 缓存和经过验证的 FFmpeg 工具，执行锁定依赖的 Rust 测试及默认特性的 Clippy。不安装 Node.js，不构建浏览器资源、release 可执行文件或安装包，也不上传二进制。当 Node.js 配置、前端、包文件、浏览器宿主或 IPC/模型桥接文件变化时，[Develop frontend checks](.github/workflows/develop-node.yml) 还会在单个 Ubuntu runner 上使用 npm 缓存执行 `npm ci`、`npm run build:ui` 和 `npm test`，不构建 Rust 可执行文件或可下载产物。来源为本仓库 `develop` 分支的拉取请求跳过 Desktop 构建任务，避免重复执行跨平台检查。
+推送到 `develop` 时运行 [Develop Rust checks](.github/workflows/develop-rust.yml)：一个 Ubuntu 24.04 任务使用独立 Rust 缓存和经过验证的 FFmpeg 工具，执行相同的必要无界面回归测试及默认特性生产目标的 Clippy。不安装 Node.js，不构建浏览器资源、release 可执行文件或安装包，也不上传二进制。当 Node.js 配置、前端、包文件、浏览器宿主或 IPC/模型桥接文件变化时，[Develop frontend checks](.github/workflows/develop-node.yml) 还会在单个 Ubuntu runner 上使用 npm 缓存执行 `npm ci`、`npm run build:ui` 和 `npm test`，不构建 Rust 可执行文件或可下载产物。来源为本仓库 `develop` 分支的拉取请求跳过 Desktop 构建任务，避免重复执行跨平台检查。
 
-推送到 `main` 触发的 **Desktop builds** 运行成功后，可从产物中下载已签名并公证的 macOS 包 `folder-dit-macos-arm64-signed-notarized`，或 Windows 包 `folder-dit-windows-x86_64`。从 `main` 手动运行并设置 `sign_macos=true` 时提供同样的已签名 macOS 产物；否则提供未签名的 `folder-dit-macos-arm64` 产物。ZIP 包包含 macOS `.app` 或 Windows `.exe` 及运行说明，产物还附有独立的 SHA-256 校验文件。FFmpeg 仍需单独安装。保持默认 `sign_macos=false` 的手动运行生成未签名测试包；这些 macOS 应用未经公证。拉取请求运行不生成安装包。
+推送到 `main` 触发的 **Desktop builds** 运行成功后，可从产物中下载已签名并公证的 macOS 包 `folder-dit-macos-arm64-signed-notarized`，或 Windows 包 `folder-dit-windows-x86_64`。从 `main` 手动运行并设置 `sign_macos=true` 时提供同样的已签名 macOS 产物；否则提供未签名的 `folder-dit-macos-arm64` 产物。ZIP 包包含 macOS `.app` 或 Windows `.exe` 及运行说明，产物还附有独立的 SHA-256 校验文件。FFmpeg 仍需单独安装。从 `main` 手动运行并保持默认 `sign_macos=false` 时生成未签名测试包；这些 macOS 应用未经公证。拉取请求运行不生成安装包。
 
-推送到 `main` 时，会使用 [desktop.yml](.github/workflows/desktop.yml) 签名步骤列出的六个仓库 Secrets 自动完成 macOS 应用的 Developer ID 签名、Apple 公证和打包。所有者也可从 `main` 手动运行 **Desktop builds** 并设置 `sign_macos=true` 启用签名。公证使用 `APPLE_ID`、`APPLE_TEAM_ID` 和 `APPLE_APP_SPECIFIC_PASSWORD`；启用双重认证后，在 [Apple Account → Sign-In and Security → App-Specific Passwords](https://support.apple.com/en-us/102654) 生成专用密码。必须使用 App 专用密码，不能填入日常登录 Apple 账户的密码。不需要 `.p8`、API Key ID 或 Issuer ID，但仍需仓库 Secrets 和 Actions 权限。签名要求引用准确为 `refs/heads/main`，且事件为 `push` 或启用 `sign_macos=true` 的 `workflow_dispatch`；其他事件及引用不签名。签名运行成功后，`folder-dit-macos-arm64-signed-notarized` 产物包含 `folder-dit-macos-arm64-signed-notarized.zip` 及校验文件。Windows 仍不签名。所有路径均不会发布 GitHub release 或部署应用。确认签名和公证成功前，应检查实际签名工作流的运行结果，并验证下载后的应用。
+推送到 `main` 时，会使用 [desktop.yml](.github/workflows/desktop.yml) 签名步骤列出的六个仓库 Secrets 自动完成 macOS 应用的 Developer ID 签名、Apple 公证和打包。所有者也可从 `main` 或 `develop` 手动运行 **Desktop builds** 并设置 `sign_macos=true` 启用签名。`develop` 签名运行仅构建 macOS ARM64，使用所选提交生成供测试者下载的 `folder-dit-macos-arm64-signed-notarized-develop` 产物，不修改 `main`。例如：`gh workflow run desktop.yml --ref develop -f sign_macos=true`。公证使用 `APPLE_ID`、`APPLE_TEAM_ID` 和 `APPLE_APP_SPECIFIC_PASSWORD`；启用双重认证后，在 [Apple Account → Sign-In and Security → App-Specific Passwords](https://support.apple.com/en-us/102654) 生成专用密码。必须使用 App 专用密码，不能填入日常登录 Apple 账户的密码。不需要 `.p8`、API Key ID 或 Issuer ID，但仍需仓库 Secrets 和 Actions 权限。签名仅允许准确为 `refs/heads/main` 的 `push`，或准确为 `refs/heads/main` / `refs/heads/develop` 且启用 `sign_macos=true` 的 `workflow_dispatch`；其他事件及引用不签名。普通 `develop` 推送不打包、不签名。签名运行成功后，`folder-dit-macos-arm64-signed-notarized` 产物包含 `folder-dit-macos-arm64-signed-notarized.zip` 及校验文件。Windows 仍不签名。所有路径均不会发布 GitHub release 或部署应用。确认签名和公证成功前，应检查实际签名工作流的运行结果，并验证下载后的应用。
 
 ### 依赖维护
 
@@ -82,13 +87,25 @@ SQLite 通过 `libsqlite3-sys` 的 `bundled` 功能链接，无需单独安装 S
 
 [Dependency audit](.github/workflows/dependency-audit.yml) 在每个 PR、推送到 `main`、手动运行及每周五 UTC 00:00 定时时执行 `npm audit`。RustSec 任务只在该每周定时触发时运行，安装固定版本的预编译 `cargo-audit` 0.22.2 二进制文件，审计完整的 Cargo 锁文件。两项审计都包含开发依赖；Cargo 锁文件还包含可选 Rust 依赖。已知漏洞会使对应任务失败；RustSec 提示性警告仍显示在结果中。工作流仅拥有仓库读取权限，只检查依赖元数据，不运行应用代码。Desktop CI 继续在 macOS 和 Windows 上对依赖更新 PR 运行测试及 Clippy。
 
+## 维度与视频地图
+
+项目元数据保存在本地嵌入式 LadybugDB（`.dit-folder/project.lbug`），无需数据库服务器。打开旧项目时，应用通过经过校验的备份和暂存图数据库迁移 SQLite 或旧版 TSV，保留标签 ID、层级、标记、显示名称、原始名称、手动日期、媒体 ID/指纹与操作历史。原数据库及恢复备份保持完整。已有图数据库无效时会报告错误，不会用旧数据替换。
+
+在**标签规则**中添加或重命名日期、运动、运动员、地点等维度，再设置标签和快捷键。为兼容旧项目，初始维度是 Category 和 Shot。分类区显示可横向滚动的维度按钮；先点击并高亮当前维度，再选择标签。普通字母只作用于当前维度，因此日期和运动都可以使用 A。每个视频在每个维度中可选择一个标签，也可以不选；选择子标签会同时记录其祖先。各维度可独立跳过。
+
+通过工作区底部的**预览**和**视频地图**标签，在同一窗口内切换原有五面板预览页面与视频树。也可通过**工作区**菜单切换页面。两个页面共享真实项目视频和选中状态。可选择任意或全部项目维度进行分组、反转顺序、折叠分支，并在检查器中标记标签，不再单独限制分组层数。日期 → 运动与运动 → 日期是同一组标记的不同投影。未分配维度仍显示。拖动画布或节点，或使用滚轮/触控板，可向任意方向自由移动视图，即使整张图已在屏幕内。普通点击仍会选择视频或折叠分支。地图内的悬浮控件提供缩放、将当前图完整纳入视野的**适应**，以及恢复默认缩放/位置并展开全部分支的**重置视图**。分组顺序、缩放和视图位置仅属于当前窗口。当前投影上限为 2,048 个节点；达到限制时请减少分组。切换标签会保留预览布局和编辑草稿，以及地图的分组顺序、折叠分支、缩放和视图位置。在地图中选择视频也会同步选择预览页面中的该视频。显示地图标签时，预览快捷键不生效。
+
+LadybugDB 锁定为 `lbug` 0.22.3，使用 CMake 和 OpenSSL **3.x** 编译随包提供的 C++ 源码。首次构建可能需要数分钟。macOS 上运行 `brew install cmake openssl@3`，然后在 Cargo/npm 构建前设置 `OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"` 和 `CMAKE_PREFIX_PATH="$OPENSSL_ROOT_DIR"` 并导出。Windows 需要 MSVC C++、CMake 和 OpenSSL 3 开发库；CI 将 `OPENSSL_ROOT_DIR` 与 `OPENSSL_DIR` 分别设为安装目录和导入库目录。打包应用包含 OpenSSL 运行库及许可证。
+
+可选的 `video-map-prototype` 特性仍提供 `cargo run --locked --features video-map-prototype -- video-map-demo`，运行独立临时运动会演示，与真实项目存储分离。工作线程关闭后删除演示数据。
+
 ## 使用桌面应用
 
 1. 点击 **选择项目文件夹**。应用会注册该文件夹，并递归列出支持识别的图片和视频。如果项目尚未保存代理位置，请选择将代理保存在项目内或其他文件夹。以后可通过 **设置 → 代理位置** 修改选择。
 2. 选择素材查看预览和可用元数据。视频默认自动播放。关闭 **设置 → 偏好设置 → 自动播放视频** 后，选择视频只显示静态预览；该设置按项目保存，并在下次启动时继续使用。点击预览或 **播放** 开始播放，拖动时间滑块跳转。元数据和预览由后台工作线程加载。
-3. 打开 **项目 → 标签规则**，建立 **分类** 标签层级，以及独立的 **镜头类别** 标签层级。规则可以分配键盘快捷键。
+3. 打开 **项目 → 标签规则**，建立用户定义维度及各自的标签层级。规则可以分配键盘快捷键。
 4. 通过标签按钮或已分配的快捷键为选中素材添加标签。可按源文件名、路径或显示名称、已应用的标签，以及包含起止日期的 `YYYYMMDD` 日期范围搜索。
-5. 使用 **生成名称 (R)** 为选中的已分类素材生成显示名称，或使用 **批量生成名称** 处理项目内所有已分类素材。批量操作会跳过未分类素材，且不限于当前搜索结果。这些操作将显示名称保存到 SQLite，不修改磁盘上的文件。
+5. 使用 **生成名称 (Ctrl/Command+R)** 为选中的已分类素材生成显示名称，或使用 **批量生成名称** 处理项目内所有已分类素材。批量操作会跳过未分类素材，且不限于当前搜索结果。这些操作将显示名称保存到项目图数据库，不修改磁盘上的文件。
 
 原生和浏览器工作台在左上方显示紧凑的预览，右上方显示素材管理，下方横向铺开素材串。分类操作位于预览下方，右侧的额外元数据默认折叠。源路径与显示名称仍分开显示。顶部 **文件**、**项目**、**工作区** 和 **设置** 菜单集中放置项目操作、布局控件及不常修改的设置。
 
@@ -106,9 +123,9 @@ macOS 原生应用将这些菜单放在系统菜单栏；Windows 和浏览器界
 
 可选原生界面也在 **标签规则** 中提供 **查看并合并**，确认后才会保存。取消会保留现有标签和未保存的编辑。
 
-**设置 → 标签规则 → 导入标签预设 / 导出标签预设** 使用可移植 JSON 文件保存分类/镜头标签的层级、快捷键、顺序和标签选项。导入可在其他项目中重建标签，无需再次逐个输入；同时恢复匹配标签的快捷键/顺序，按层级添加缺少的标签，保留其他标签、本地标签 ID 及全部素材标记。重复导入同一预设不会新增重复标签。快捷键冲突或无效预设会在修改前拒绝；导出前须合并已有重复标签。预设不含系统、外观、播放或代理偏好、素材文件、显示名称、路径和工作区布局。导入仅修改标签偏好，保留播放状态和素材标记。导出不会覆盖已有文件。预设操作仅主机可用，通过原生文件对话框选择路径。
+**设置 → 标签规则 → 导入标签预设 / 导出标签预设** 使用可移植 JSON 文件保存用户定义维度和标签层级、快捷键、顺序和标签选项。导入可在其他项目中重建标签，无需再次逐个输入；同时恢复匹配标签的快捷键/顺序，按层级添加缺少的标签，保留其他标签、本地标签 ID 及全部素材标记。重复导入同一预设不会新增重复标签。快捷键冲突或无效预设会在修改前拒绝；导出前须合并已有重复标签。预设不含系统、外观、播放或代理偏好、素材文件、显示名称、路径和工作区布局。导入仅修改标签偏好，保留播放状态和素材标记。导出不会覆盖已有文件。预设操作仅主机可用，通过原生文件对话框选择路径。
 
-导出预设时会省略旧版未带修饰键的 `I` / `O` 快捷键，因为这两个按键现用于视频范围标记；对应标签、层级和其他选项仍保留，`Ctrl+I` 等组合快捷键也会保留，原项目不变。存在旧版绑定时，对话框会说明此行为，导出状态也会提示已省略快捷键。
+预设保留普通 I/O/R/D 标签绑定。导出时省略保留的 Ctrl/Command+I/O/R/D 绑定，保留对应标签及其他选项；原项目不变。
 
 素材面板默认使用 **目录树**，根据已导入素材的路径显示可展开的文件夹。切换到 **列表** 可查看平铺视图；该选择按项目保存。搜索时仅显示包含匹配素材的分支。在目录树中，上一项、下一项快捷键按树中的素材顺序导航，并展开所选文件的上级文件夹。
 
@@ -147,7 +164,7 @@ tag:"interview" AND tag:"outdoors" AND NOT classified:no
 
 所有成员共享一份素材选择、播放位置、筛选和标签/显示名称状态。成员可以浏览素材、控制预览播放、设置范围标记，以及编辑所选素材的分类和显示名称。项目打开、设置、标签规则编辑、数据库导入/导出、范围导出、目录整理、回收站及关闭应用仍由主机操作。过期且冲突的编辑会被拒绝，避免延迟命令静默作用到另一份已选素材。这是一个共享工作台，不提供每人独立的播放头，也不支持多个应用实例直接写入同一个 NAS 数据库。
 
-主机统一生成、缓存和解码代理，成员浏览器接收生成后的预览图像与缩略图。成员无需生成代理，也不会下载原始素材。音频通过主机的 `ffplay` 播放；成员浏览器目前不接收音频流。项目文件和 SQLite 保留在主机，所有持久化编辑均经过主机的 Rust 控制器。
+主机统一生成、缓存和解码代理，成员浏览器接收生成后的预览图像与缩略图。成员无需生成代理，也不会下载原始素材。音频通过主机的 `ffplay` 播放；成员浏览器目前不接收音频流。项目文件和图数据库 保留在主机，所有持久化编辑均经过主机的 Rust 控制器。
 
 共享在每次启动时默认关闭，通过所选私有网卡上的 HTTP 使用独立邀请令牌。仅在可信局域网使用：连接未加密，持有链接的人具有成员编辑权限。**关闭共享并撤销邀请** 会使当前邀请失效；再次开启会生成新链接。切换项目或关闭主机也会撤销邀请。所有者 API 始终绑定回环地址；此功能不会发布网站或开放云端后端。
 
@@ -181,7 +198,7 @@ tag:"interview" AND tag:"outdoors" AND NOT classified:no
 
 ### 导出视频范围
 
-选择已读取时长的视频，跳转到开始位置，按 **I** 或点击 **标记入点 (I)**；再跳转到结束位置，按 **O** 或点击 **标记出点 (O)**。时间线铺满预览面板的可用宽度，并随面板调整；当前时间和总时长以紧凑样式单独成行显示。小巧的白色相向括号标记入点和出点，中间以中性色带表示范围，独立的红色播放头表示当前位置。必须同时标记两端，且均位于视频时长范围内。两端顺序颠倒时会自动交换：无论把出点设在已有入点之前，还是把入点设在已有出点之后，都会自动排序；两端相等时仍不能导出。**清除入点** 或 **清除出点** 可单独移除对应标记，**清除范围** 同时移除两端。标记和清除只改变范围选择，不修改媒体文件。
+选择已读取时长的视频，跳转到开始位置，按 **Ctrl/Command+I** 或点击 **标记入点 (Ctrl/Command+I)**；再跳转到结束位置，按 **Ctrl/Command+O** 或点击 **标记出点 (Ctrl/Command+O)**。时间线铺满预览面板的可用宽度，并随面板调整；当前时间和总时长以紧凑样式单独成行显示。小巧的白色相向括号标记入点和出点，中间以中性色带表示范围，独立的红色播放头表示当前位置。必须同时标记两端，且均位于视频时长范围内。两端顺序颠倒时会自动交换：无论把出点设在已有入点之前，还是把入点设在已有出点之后，都会自动排序；两端相等时仍不能导出。**清除入点** 或 **清除出点** 可单独移除对应标记，**清除范围** 同时移除两端。标记和清除只改变范围选择，不修改媒体文件。
 
 暂停时，可用 **左/右方向键** 每次后退/前进一帧 24 fps 预览（`1/24` 秒），微调播放位置后再标记边界。这是按预览时间步进，并非按源视频原生帧索引定位。长按方向键会连续步进，时间线获得焦点时也有效；单素材模式在视频开头和结尾停止越界，源磁带模式可步进到上一个或下一个符合条件的视频。播放中、编辑文本或打开对话框时，方向键不会触发跳转。
 
@@ -200,7 +217,7 @@ YYYYMMDD_category-path_shot-path_original-stem.ext
 
 设置显示名称后，目录树和列表以它作为主标题，并单独显示源文件名或路径。详情面板分别显示 **磁盘文件** 和 **显示名称**；没有显示名称时显示 **未设置**。点击 **清除显示名称** 可恢复显示源文件名。搜索同时匹配源路径和显示名称。
 
-生成或清除显示名称只更新 SQLite 中的映射，不会重命名或移动原文件。文件夹层级、播放、代理和标签关联仍以实际源路径为准。批量生成会在同一个数据库事务中保存所有显示名称变更。
+生成或清除显示名称只更新 项目图数据库中的映射，不会重命名或移动原文件。文件夹层级、播放、代理和标签关联仍以实际源路径为准。批量生成会在同一个数据库事务中保存所有显示名称变更。
 
 日期优先使用视频中解析出的拍摄时间，其次使用文件修改时间，最后使用保存的手动日期。拍摄时间按笔记本当前的系统时区显示，包含该时间点的 UTC 偏移，并采用相应的夏令时规则。缺少有效来源时区的时间戳会保留原始值并明确标注，不会假定它属于某个时区。生成名称和日期筛选使用相同的本地日期。只有无法自动获取日期时才显示手动日期输入框。在原生窗口中，编辑冲突后可点击**重新载入**，放弃手动日期草稿并恢复当前保存的值。
 
@@ -212,12 +229,12 @@ YYYYMMDD_category-path_shot-path_original-stem.ext
 | Up 或 Shift+Enter | 按当前视图顺序选择上一个匹配素材 |
 | 空格 | 切换所选视频的播放/暂停，时间线获得焦点时也有效 |
 | 左 / 右方向键 | 暂停时后退 / 前进一帧 24 fps 预览（`1/24` 秒）；长按连续步进 |
-| R | 为选中的已分类素材生成显示名称 |
-| D | 将选中素材移入系统回收站 |
-| I / O | 在当前播放位置标记所选视频的入点 / 出点 |
+| Ctrl/Command+R | 为选中的已分类素材生成显示名称 |
+| Ctrl/Command+D | 将选中素材移入系统回收站 |
+| Ctrl/Command+I / O | 在当前播放位置标记所选视频的入点 / 出点 |
 | 配置的标签快捷键 | 为选中素材应用对应标签 |
 
-空格每次按下只切换一次；长按产生的重复事件、修饰键组合、文本输入及打开的对话框中均不触发播放切换。编辑文本或标签规则时会暂停响应这些快捷键。单独的 `R` 和 `D` 为保留按键。标签编辑器也禁止新增 `I`/`O` 绑定；已有绑定会保留，但选中视频时优先处理入点、出点操作。**D** 和 **移入回收站** 按钮会立即执行，应用不会再弹出自己的确认对话框。在 macOS 上，回收站操作通过 `osascript` 调用 Finder，可能触发系统自动化权限提示。
+空格每次按下只切换一次，忽略重复事件、修饰键、文本输入和对话框。应用字母命令在 Windows/Linux 上使用 Ctrl，在 macOS 上使用 Command。普通 R、D、I、O 可作为当前维度的标签快捷键。Ctrl/Command+D 和回收站按钮会立即执行；macOS 可能请求 Finder 自动化权限。
 
 ## 命令行界面
 
@@ -262,18 +279,18 @@ cargo run --locked --example probe_check -- "/path/to/video.mp4"
 ```text
 <project>/.dit-folder/
   config.json
-  project.sqlite3
+  project.lbug
   proxies/
   backups/
 ```
 
-SQLite 还可能生成 WAL 和共享内存辅助文件。最近项目索引保存在 `~/.folder/projects.tsv`（主目录优先使用 `HOME`，其次使用 `USERPROFILE`）；它记录项目名称和路径，不保存正在使用的标签元数据。索引中的项目 ID 由项目路径生成。
+LadybugDB 也可能生成预写日志辅助文件；数据库打开期间须与主文件一起保留。最近项目索引保存在 `~/.folder/projects.tsv`（主目录优先使用 `HOME`，其次使用 `USERPROFILE`）；它记录项目名称和路径，不保存正在使用的标签元数据。索引中的项目 ID 由项目路径生成。
 
 全局外观及主机语言偏好单独保存在 `~/.folder/appearance.json`，例如 `{"version":1,"mode":"auto","language":"auto","fullscreen":false}`。外观模式支持 `"auto"`、`"light"` 和 `"dark"`；`language` 接受 `"auto"`、`"zh-CN"` 和 `"en"`。旧版 version-1 文件缺少 `language` 时跟随浏览器。缺少设置时，两项均默认为 Auto；已有数据无效时会保留并报告错误。更改外观保留语言，更改语言也保留外观。外观不改变项目配置或数据库结构，正在使用的素材元数据仍保存在各项目内。
 
 开发或冒烟测试需要隔离会话时，将 `FOLDER_PROJECT_REGISTRY` 和 `FOLDER_APPEARANCE_CONFIG` 分别设为两个临时文件的绝对路径。前者只更改最近项目索引的位置，后者只更改外观偏好文件的位置；正常使用无需设置。
 
-首次打开旧项目时，应用会将主目录中的旧数据库或旧版 TSV 迁移到 `.dit-folder`。SQLite 迁移使用在线备份 API，包含已提交的 WAL 数据，校验快照后才发布升级后的数据库。恢复副本保存在 `.dit-folder/backups`。主目录中的旧数据库保持不变，仅供恢复；本地数据库一旦存在，便成为唯一有效数据库，应用不再读写旧数据库。本地元数据无效时会报告错误，不会静默替换。
+迁移优先检查项目本地 SQLite，然后检查主目录中的旧版 SQLite/TSV。SQLite 使用在线备份 API，包含已提交的 WAL。经过校验的备份保留在 `.dit-folder/backups`；暂存图数据库通过验证后以不覆盖方式原子发布。发布后只使用图数据库。损坏的本地元数据会报告错误并保留。
 
 项目根目录中的旧 `dit-config.json` 会先校验、备份，再迁移到 `.dit-folder/config.json`，不会覆盖已有的本地配置。已保存的相对路径或自定义代理位置保持不变。只有检查迁移结果成功后，才会删除旧配置。只读扫描可以读取旧设置，但不会迁移它们。
 
@@ -301,51 +318,11 @@ SQLite 还可能生成 WAL 和共享内存辅助文件。最近项目索引保�
 
 扫描器会跳过 `.dit-folder`、旧版 `dit-config.json`、`.folder-dit-proxies` 目录、`.folder-dit-export-*.tmp.mp4`、`.folder-encoder-*` 和 `.folder-preset-*.tmp` 临时文件及配置中的缓存位置，因此生成的元数据、代理分段和临时媒体文件不会被当作源素材列出。代理可以重新生成，数据库、配置和备份则不属于可随意清理的缓存。配置文件在保存或迁移项目设置时创建，编译程序本身不会创建项目配置。
 
-**导出 SQLite** 会导出当前标签数据和显示名称映射。**导入 SQLite** 会用导入的数据替换当前项目的标签数据和映射，不会合并记录、导入媒体文件或重命名源文件。
+**导出项目数据库**以不覆盖方式写入经过校验的 `.lbug` 快照。**导入项目数据库**接受 LadybugDB 与旧版 SQLite，替换项目元数据并保留原媒体文件。标签预设包含维度和标签规则，不包含媒体元数据。
 
 ### 数据库关系
 
-数据库结构以 [src/tagging_schema.sql](src/tagging_schema.sql) 为准，SQLite `user_version = 2`。结构采用第三范式：源路径和可选指纹属于 `media`；标签树归属仅保存在根节点上，子节点通过父关系推导；每个标签关联只存储选中的终点，加载时重建其祖先路径。选中的终点本身可以包含子节点。参与哈希的字节数按 `min(文件大小, 1 MiB)` 推导，不重复存储。
-
-素材身份、可选元数据及历史：
-
-```mermaid
-erDiagram
-    media ||--o| media_labels : media_id
-    media ||--o| media_origins : media_id
-    media ||--o| manual_dates : media_id
-    media |o--o{ directory_operations : media_id
-```
-
-标签层级及根节点归属；子节点所属树通过关系推导：
-
-```mermaid
-erDiagram
-    tag_trees ||--o{ tag_tree_roots : tree_code
-    tag_rules ||--o| tag_tree_roots : tag_id
-    tag_rules |o--o{ tag_rules : parent_id
-```
-
-关联仅保存所选终点，该终点本身可以包含子节点：
-
-```mermaid
-erDiagram
-    media ||--o{ media_tag_assignments : media_id
-    tag_rules ||--o{ media_tag_assignments : tag_id
-```
-
-| 表 | 保存的事实与关系 |
-| --- | --- |
-| `media` | 稳定的 `id`、唯一项目相对源路径、可选的源文件大小及首段 SHA-256 |
-| `tag_trees` / `tag_tree_roots` | 分类（`C`）和镜头（`S`）树；根节点关联标签规则及所属树 |
-| `tag_rules` | 标签属性及可选父规则；子节点所属树通过关系推导 |
-| `media_tag_assignments` | 每个所选终点对应素材/规则外键对；不重复存储树、位置或祖先列表 |
-| `media_labels` / `media_origins` / `manual_dates` | 可选显示名称、旧版原始文件名主体及手动日期，均以素材 ID 为键 |
-| `directory_operations` | 可选素材引用，以及历史旧/新路径、状态、错误和时间戳 |
-
-写入时启用外键，结构迁移和保存使用经过校验的事务。应用还会拒绝标签循环、无效根节点，以及同一素材在同一标签树中选择多个终点。历史 `old_path` 和 `new_path` 有意保存为快照，而不是外键：移除素材记录后，可选的 `media_id` 变为空值，历史路径仍然保留。只读导入支持旧版数据库，不修改来源；不支持的未来版本会被拒绝。
-
-为识别项目内移动的文件，应用对**原始素材的前 1 MiB**（不足时使用全部内容）计算 SHA-256，并保存完整文件大小。只有一个消失的路径与一个新发现路径唯一匹配时，才会保留相同素材身份和元数据。这是轻量指纹，并非完整文件内容哈希。有歧义的副本不会自动关联；哈希读取失败时保留原有身份，不清空元数据。
+`src/tagging_graph.rs` 管理带版本的项目图。`Media → Assigned → Tag → InDimension → Dimension` 存储分类；`Tag → Parent → Tag` 保留标签层级。媒体节点保留稳定 ID、相对路径、指纹、显示名称、原始名称及手动日期。历史节点保留操作快照和媒体引用。写入使用事务并拒绝过期保存。树分组属于视图投影，与存储关系独立。`src/tagging_schema.sql` 仍是迁移使用的旧版 SQLite 规范结构。
 
 ### 媒体可执行文件
 
@@ -379,7 +356,7 @@ flowchart LR
     React[可选主机浏览器：React + TypeScript + Ant Design] <-->|经认证的回环 HTTP| Host
     Guests[成员浏览器] <-->|可选的受限私有网络 HTTP| Host
     Host <-->|stdin/stdout 上的 JSON Lines| Rust[Rust 控制器 + 模型]
-    Rust --> Services[SQLite + 媒体服务 + FFmpeg]
+    Rust --> Services[LadybugDB + 媒体服务 + FFmpeg]
 ```
 
 Rust 宿主通过回环地址提供静态资源，并管理原生文件对话框和后端子进程。GPUI 适配层在有界工作队列上发送同样经过验证的命令，将解码后的图像上传到视图自己的 GPU 资源。浏览器适配层暴露带类型定义的 `window.folder` API，从 URL 片段读取每次启动生成的令牌并认证同源请求。浏览器无法直接访问 Node.js、文件系统或 shell。可选协作功能在选定的私有 IPv4 网卡上增加受限监听器。两个主机视图及成员共用控制器、项目/选择保护和过期编辑检查，不依赖云服务。
@@ -398,19 +375,21 @@ Rust 宿主通过回环地址提供静态资源，并管理原生文件对话框
 | 原有视图 | `src/view/` | egui 面板、对话框、纹理、时间轴渲染及输入适配 |
 | 媒体服务 | `src/services/` | 独立于 GUI 的 RGBA 解码及播放子进程 |
 
-用户更改应用状态或保存的数据时，所有视图都调用控制器操作。浏览器桥接层将命令传给 Rust 控制器，不在 JavaScript 中重新实现 SQLite、代理编码、播放或导出规则。控制器负责取消任务及退出清理，其中 `navigation.rs` 处理选择、导航及快捷键操作。原有视图在 `toolbar.rs`、`sidebar.rs` 和 `preview.rs` 中渲染面板；`textures.rs` 将解码图像传入 GPU 纹理。`src/presentation.rs` 提供独立于 GUI 的重绘回调；`src/main.rs` 负责启动组装，`src/cli.rs` 负责命令行分发。现有领域及存储模块保留原有公开库 API。
+用户更改应用状态或保存的数据时，所有视图都调用控制器操作。浏览器桥接层将命令传给 Rust 控制器，不在 JavaScript 中重新实现数据库持久化、代理编码、播放或导出规则。控制器负责取消任务及退出清理，其中 `navigation.rs` 处理选择、导航及快捷键操作。原有视图在 `toolbar.rs`、`sidebar.rs` 和 `preview.rs` 中渲染面板；`textures.rs` 将解码图像传入 GPU 纹理。`src/presentation.rs` 提供独立于 GUI 的重绘回调；`src/main.rs` 负责启动组装，`src/cli.rs` 负责命令行分发。现有领域及存储模块保留原有公开库 API。
 
 常用检查命令：
 
 ```sh
 npm run typecheck
 npm test
-cargo test --locked
+python3 scripts/ci/run_tests.py
 cargo fmt --all -- --check
 ```
 
+CI 下载并缓存官方 LadybugDB 0.22.3 静态库，使用前验证锁定的 SHA-256，验证失败即停止，不在每个 runner 上编译 C++ 引擎。本地构建仍使用随包源码。CI 分别显示编译与测试执行步骤。Rust CI 仅运行必要的存储/迁移、素材身份、文件保护、宿主/IPC、软件媒体处理和 Video Map 回归测试，使用 `--no-default-features --lib --bin folder`，避免为测试编译 GUI 框架。Clippy 以默认特性检查生产库和主程序。仅 LadybugDB 依赖在 dev/test 中使用优化且无调试符号的构建，以避免 Windows 链接器限制；应用测试断言保持启用。完整 GUI/硬件测试仍可通过 `cargo test --locked --all-features` 运行；原有 egui 应用测试需要启用 `native-gui`。Windows 的 CI 脚本使用 `python`。CI 禁用开发/测试调试符号，保留失败诊断、超时监管、媒体工具预检及快速的前端和打包/签名保护测试。
+
 运行 `npm run build` 后，可执行 `python3 scripts/browser_smoke.py`，使用临时最近项目索引验证已编译的浏览器宿主，不打开素材项目。使用 `--binary target/release/folder` 可检查 release 可执行文件；Windows 上使用 `python` 及 `.exe` 路径。该测试验证 HTTP/IPC 集成和内嵌资源，不打开原生对话框。`python3 scripts/filters_smoke.py` 需要可用的 FFmpeg 工具，会生成临时素材，检查组合筛选、混合布尔表达式、源磁带映射、无效/过期筛选拒绝及源文件保持不变；它不会开启局域网共享。运行 `python3 scripts/collaboration_smoke.py` 可通过临时素材和设置检查主机/成员权限、并发编辑保护、邀请撤销及持久化。它需要一个私有 IPv4 网卡，会短暂在该网卡开启共享并在结束时清理。两个 HTTP 客户端均在本机运行；这不能证明第二台设备的防火墙或浏览器兼容性。 在有图形桌面的 macOS/Windows 会话中运行 `python3 scripts/collaboration_smoke.py --native`，可通过 GPUI 宿主检查相同协议及由原生窗口管理的生命周期。
 
-应用回归测试位于 `src/tests/`；库测试使用内联模块，以及 `src/tagging_schema_tests.rs` 等独立文件。媒体测试通过 FFmpeg 生成临时视频，以验证代理生成、播放和范围导出。在 FFmpeg 无法启动时提前返回的测试，不能证明该环境中的对应媒体功能可用。修改桌面流程后，应在实际运行且受改动影响的界面中检查选择素材、时长标记、跳转、播放控制、范围导出、显示名称和设置保存。前端类型检查和 IPC 测试不能替代可见浏览器验证或实际分发包检查。行为变化时，请同步维护英文与简体中文 README 和仓库指南。
+原有 egui 应用回归测试位于 `src/tests/`；库测试使用内联模块，以及 `src/tagging_schema_tests.rs` 等独立文件。媒体测试通过 FFmpeg 生成临时视频，以验证代理生成、播放和范围导出。在 FFmpeg 无法启动时提前返回的测试，不能证明该环境中的对应媒体功能可用。修改桌面流程后，应在实际运行且受改动影响的界面中检查选择素材、时长标记、跳转、播放控制、范围导出、显示名称和设置保存。前端类型检查和 IPC 测试不能替代可见浏览器验证或实际分发包检查。行为变化时，请同步维护英文与简体中文 README 和仓库指南。
 
 尚未完成的功能：短素材警告设置可以保存，但目前不会据此显示警告。

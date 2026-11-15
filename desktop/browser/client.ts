@@ -29,6 +29,7 @@ interface ClientOptions {
   token: string;
   fetch: typeof fetch;
   pollInterval?: number;
+  companion?: boolean;
 }
 
 /** The browser has no filesystem/process API. Every mutation goes to the
@@ -59,6 +60,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
       method: body === undefined ? 'GET' : 'POST',
       headers: {
         Authorization: `Bearer ${options.token}`,
+        ...(options.companion ? { "X-Folder-Companion": "map" } : {}),
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -308,11 +310,12 @@ if (typeof window !== 'undefined') {
   const fromFragment = new URLSearchParams(location.hash.slice(1)).get('token');
   if (fromFragment) {
     sessionStorage.setItem('folder-dit-session', fromFragment);
-    history.replaceState(null, '', location.pathname);
+    history.replaceState(null, '', location.pathname + location.search);
   }
   const token = fromFragment ?? sessionStorage.getItem('folder-dit-session') ?? '';
-  window.folder = createBrowserClient({ token, fetch: window.fetch.bind(window) });
+  const companion = new URLSearchParams(location.search).get("view") === "map";
+  window.folder = createBrowserClient({ token, fetch: window.fetch.bind(window), companion });
   window.addEventListener('pagehide', () => {
-    navigator.sendBeacon('/api/disconnect', JSON.stringify({ token }));
+    if (!companion) navigator.sendBeacon('/api/disconnect', JSON.stringify({ token }));
   });
 }

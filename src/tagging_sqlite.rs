@@ -60,6 +60,22 @@ fn rows_if(db: Db, table: &str, sql: &str) -> Result<Vec<Vec<Option<String>>>, S
     }
 }
 
+fn read_history(db: Db) -> Result<Vec<Vec<Option<String>>>, String> {
+    if !table_exists(db, "directory_operations")? {
+        return Ok(Vec::new());
+    }
+    let has_media = query(db, "PRAGMA table_info(directory_operations)")?
+        .iter()
+        .any(|row| optional_cell(row, 1) == Some("media_id"));
+    query(
+        db,
+        &format!(
+            "SELECT id,old_path,new_path,status,error,updated_at,{} FROM directory_operations ORDER BY id",
+            if has_media { "media_id" } else { "NULL" }
+        ),
+    )
+}
+
 fn check_integrity(db: Db) -> Result<(), String> {
     let rows = query(db, "PRAGMA quick_check")?;
     if rows.len() != 1 || cell(&rows[0], 0)? != "ok" {
@@ -232,6 +248,7 @@ fn read_legacy(db: Db, allow_empty: bool) -> Result<TagStore, String> {
             TagMark {
                 category: parse_ids(cell(&row, 1)?)?,
                 shot: parse_ids(cell(&row, 2)?)?,
+                ..TagMark::default()
             },
         );
     }
@@ -251,7 +268,7 @@ fn read_legacy(db: Db, allow_empty: bool) -> Result<TagStore, String> {
     for path in all_paths(&store) {
         store.media_records.entry(path).or_default();
     }
-    store.clear_reserved_shortcuts();
+    store.history = read_history(db)?;
     store.validate()?;
     validate_media(&store)?;
     Ok(store)
@@ -329,10 +346,7 @@ fn read_normalized(db: Db) -> Result<TagStore, String> {
             .marks
             .entry(PathBuf::from(cell(&row, 0)?))
             .or_default();
-        let selected = match tree {
-            TagTree::Category => &mut mark.category,
-            TagTree::Shot => &mut mark.shot,
-        };
+        let selected = mark.path_mut(tree);
         if !selected.is_empty() {
             return Err("同一素材的标签树存在多个已选节点".into());
         }
@@ -352,7 +366,7 @@ fn read_normalized(db: Db) -> Result<TagStore, String> {
             target.insert(PathBuf::from(cell(&row, 0)?), cell(&row, 1)?.to_owned());
         }
     }
-    store.clear_reserved_shortcuts();
+    store.history = read_history(db)?;
     store.validate()?;
     validate_media(&store)?;
     Ok(store)

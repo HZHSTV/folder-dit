@@ -63,7 +63,7 @@ pub(super) fn apply_theme(cx: &mut App) {
     theme.primary_foreground = rgb(0xffffff).into();
     theme.popover = theme.background;
     theme.popover_foreground = theme.foreground;
-    theme.list = theme.background;
+    theme.colors.list = theme.background;
     theme.list_hover = theme.secondary_hover;
     theme.selection = theme.accent;
 }

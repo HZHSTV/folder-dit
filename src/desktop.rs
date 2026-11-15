@@ -4,6 +4,7 @@ mod icons;
 mod menus;
 mod panels;
 mod search;
+pub(crate) mod video_map;
 mod workspace;
 
 use crate::browser::native::NativeHost;
@@ -33,6 +34,12 @@ enum Panel {
     Organize,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum WorkspacePage {
+    Preview,
+    Map,
+}
+
 struct Desktop {
     host: NativeHost,
     snapshot: Value,
@@ -48,9 +55,14 @@ struct Desktop {
     subscriptions: Vec<Subscription>,
     task: Option<Task<()>>,
     focus: FocusHandle,
+    page: WorkspacePage,
+    page_focus: [FocusHandle; 2],
+    map_view: Option<Entity<video_map::VideoMapView>>,
     panel: Option<Panel>,
     confirm: Option<(String, Value, Value)>,
     rule: Value,
+    active_dimension: String,
+    editing_dimension: Option<(String, Value)>,
     rule_context: Value,
     error: Option<String>,
     filter_baseline: Option<String>,
@@ -65,7 +77,7 @@ struct Desktop {
     english: bool,
     menu: Option<&'static str>,
     #[cfg(target_os = "macos")]
-    platform_menu_state: Option<(bool, [bool; 5])>,
+    platform_menu_state: Option<(bool, [bool; 5], WorkspacePage)>,
     layout_epoch: u64,
     preset: usize,
     visible: [bool; 5],
@@ -94,11 +106,15 @@ struct Desktop {
 
 actions!(folder_desktop, [Quit]);
 
+fn quit(cx: &mut App) {
+    video_map::request_quit(cx);
+}
+
 fn date_save_matches(pending: &Option<String>, current: &str, command: &Value) -> bool {
     pending.as_deref() == Some(current) && command["value"].as_str() == Some(current)
 }
 
-fn shortcut_command(state: &Value, key: &Keystroke) -> Option<Value> {
+fn shortcut_command(state: &Value, dimension: &str, key: &Keystroke) -> Option<Value> {
     if key.key.len() != 1 || !key.key.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         return None;
     }
@@ -114,29 +130,40 @@ fn shortcut_command(state: &Value, key: &Keystroke) -> Option<Value> {
         }
     }
     shortcut.push_str(&key.key.to_ascii_uppercase());
-    let bound = matches!(shortcut.as_str(), "R" | "D" | "I" | "O")
+    let app_command = folder::tagging::is_reserved_shortcut(&shortcut);
+    let bound = app_command
         || state["rules"].as_array().is_some_and(|rules| {
-            rules
-                .iter()
-                .any(|rule| rule["shortcut"].as_str() == Some(shortcut.as_str()))
+            rules.iter().any(|rule| {
+                rule["tree"] == dimension && rule["shortcut"].as_str() == Some(shortcut.as_str())
+            })
         });
-    bound.then(|| json!({"type":"shortcut","key":shortcut}))
+    bound.then(|| {
+        if app_command {
+            json!({"type":"shortcut","key":shortcut})
+        } else {
+            json!({"type":"shortcut","key":shortcut,"tree":dimension})
+        }
+    })
 }
 
 pub(crate) fn run(project: Option<PathBuf>) -> Result<(), String> {
     let host = NativeHost::start(project)?;
     let startup_error = Arc::new(Mutex::new(None));
     let error_slot = Arc::clone(&startup_error);
-    Application::new()
+    gpui_platform::application()
         .with_assets(icons::DesktopAssets)
         .run(move |cx| {
             gpui_component::init(cx);
+            {
+                cx.set_quit_mode(QuitMode::Explicit);
+                video_map::install_cleanup(cx);
+            }
             cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_action(|_: &Quit, cx| quit(cx));
             menus::init_platform_menus(cx);
-            cx.on_window_closed(|cx| {
+            cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
-                    cx.quit();
+                    quit(cx);
                 }
             })
             .detach();
@@ -158,23 +185,31 @@ pub(crate) fn run(project: Option<PathBuf>) -> Result<(), String> {
             );
             if let Err(error) = result {
                 *error_slot.lock().unwrap() = Some(format!("Cannot open Folder DIT: {error}"));
-                cx.quit();
+                quit(cx);
             }
             cx.activate(true);
         });
+    crate::controller::video_map::shutdown();
     startup_error.lock().unwrap().take().map_or(Ok(()), Err)
 }
 
 impl Desktop {
     fn new(host: NativeHost, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let inputs = [
-            "search", "time", "date", "name", "shortcut", "order", "idle",
+            "search",
+            "time",
+            "date",
+            "name",
+            "shortcut",
+            "order",
+            "idle",
+            "dimension",
         ]
         .into_iter()
         .map(|key| (key, cx.new(|cx| InputState::new(window, cx))))
         .collect::<HashMap<_, _>>();
         let focus = cx.focus_handle();
-        focus.focus(window);
+        focus.focus(window, cx);
         let mut view = Self {
             host,
             snapshot: Value::Null,
@@ -190,9 +225,14 @@ impl Desktop {
             subscriptions: Vec::new(),
             task: None,
             focus,
+            page: WorkspacePage::Preview,
+            page_focus: [cx.focus_handle(), cx.focus_handle()],
+            map_view: None,
             panel: None,
             confirm: None,
             rule: Value::Null,
+            active_dimension: "category".into(),
+            editing_dimension: None,
             rule_context: Value::Null,
             error: None,
             filter_baseline: None,
@@ -303,6 +343,132 @@ impl Desktop {
     fn state(&self) -> &Value {
         &self.snapshot["state"]
     }
+    fn switch_page(&mut self, page: WorkspacePage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.native_dialog_pending || self.panel.is_some() || self.state()["organizing"] == true
+        {
+            return;
+        }
+        if page == WorkspacePage::Map && self.map_view.is_none() {
+            if !self.state()["projectRoot"].is_string() {
+                return;
+            }
+            let Some(client) = self.host.client() else {
+                return;
+            };
+            match video_map::project_page(window, cx, self.english, client) {
+                Ok(map) => self.map_view = Some(map),
+                Err(error) => {
+                    self.error = Some(error);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.page = page;
+        self.menu = None;
+        self.timeline_gesture = None;
+        self.scrub_seconds = None;
+        self.dismiss_search_completion(cx);
+        if let Some(map) = &self.map_view {
+            map.update(cx, |map, cx| map.set_active(page == WorkspacePage::Map, cx));
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn page_tabs(&self, cx: &Context<Self>) -> impl IntoElement {
+        let enabled = self.state()["projectRoot"].is_string()
+            && self.state()["organizing"] != true
+            && !self.native_dialog_pending
+            && self.panel.is_none();
+        div()
+            .id("workspace-pages")
+            .role(Role::TabList)
+            .aria_label(self.t("Workspace pages", "工作区页面"))
+            .h_flex()
+            .justify_center()
+            .flex_none()
+            .h(px(44.))
+            .gap_1()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary)
+            .children(
+                [
+                    (
+                        WorkspacePage::Preview,
+                        "workspace-tab-preview",
+                        self.t("Preview", "预览"),
+                    ),
+                    (
+                        WorkspacePage::Map,
+                        "workspace-tab-map",
+                        self.t("Video Map", "视频地图"),
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (page, id, title))| {
+                    div()
+                        .id(id)
+                        .role(Role::Tab)
+                        .aria_label(title)
+                        .aria_selected(self.page == page)
+                        .when(enabled, |tab| tab.track_focus(&self.page_focus[index]))
+                        .h_flex()
+                        .justify_center()
+                        .min_w(px(112.))
+                        .h(px(32.))
+                        .px_4()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_color(if self.page == page {
+                            cx.theme().primary
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .when(self.page == page, |tab| {
+                            tab.bg(cx.theme().accent).font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .when(!enabled, |tab| tab.opacity(0.5))
+                        .when(enabled, |tab| {
+                            tab.hover(|style| style.bg(cx.theme().secondary_hover))
+                        })
+                        .child(title)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if enabled {
+                                this.switch_page(page, window, cx);
+                                this.page_focus[index].focus(window, cx);
+                            }
+                        }))
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                            if !enabled || event.is_held || event.keystroke.modifiers.modified() {
+                                return;
+                            }
+                            let next = match event.keystroke.key.as_str() {
+                                "left" | "right" => 1 - index,
+                                "home" => 0,
+                                "end" => 1,
+                                "enter" | "space" => index,
+                                _ => return,
+                            };
+                            this.switch_page(
+                                if next == 0 {
+                                    WorkspacePage::Preview
+                                } else {
+                                    WorkspacePage::Map
+                                },
+                                window,
+                                cx,
+                            );
+                            this.page_focus[next].focus(window, cx);
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }))
+                }),
+            )
+    }
+
     fn t(&self, english: &'static str, chinese: &'static str) -> &'static str {
         if self.english { english } else { chinese }
     }
@@ -316,6 +482,7 @@ impl Desktop {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let value: SharedString = value.into();
         self.inputs[key].update(cx, |input, cx| input.set_value(value, window, cx));
     }
     fn send(&mut self, command: Value) -> bool {
@@ -397,7 +564,7 @@ impl Desktop {
     }
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.host.stopped() {
-            cx.quit();
+            quit(cx);
             return;
         }
         if !self.native_dialog_pending
@@ -410,8 +577,12 @@ impl Desktop {
                     .spawn(async move { dialog.prepare() })
                     .await;
                 let selected = ready.and_then(|()| {
-                    this.update_in(cx, |_, _, _| dialog.pick())
-                        .unwrap_or_else(|_| Err("应用已关闭".into()))
+                    let picker = this
+                        .update_in(cx, |_, window, _| rfd::FileDialog::new().set_parent(window))
+                        .map_err(|_| "应用已关闭".to_string())?;
+                    // Release GPUI's app/window/entity borrows before entering
+                    // the OS modal loop. It synchronously messages its owner.
+                    dialog.pick(picker)
                 });
                 cx.background_executor()
                     .spawn(async move {
@@ -470,6 +641,17 @@ impl Desktop {
                 self.scrub_seconds = None;
             }
             self.snapshot = snapshot;
+            if !self.state()["dimensions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|d| d["id"] == self.active_dimension)
+            {
+                self.active_dimension = self.state()["dimensions"][0]["id"]
+                    .as_str()
+                    .unwrap_or("category")
+                    .to_owned();
+            }
             if self
                 .pending_idle
                 .is_some_and(|seconds| self.state()["preferences"]["idleSeconds"] == seconds)
@@ -490,6 +672,8 @@ impl Desktop {
                 self.requested.clear();
                 self.tree_collapsed.clear();
                 self.rule = Value::Null;
+                self.editing_dimension = None;
+                self.set_value("dimension", "", window, cx);
                 self.panel = None;
                 self.filter_baseline = None;
                 self.pending_search = None;
@@ -534,6 +718,9 @@ impl Desktop {
                         .starts_with("zh"));
             if previous_english != self.english {
                 self.update_placeholders(window, cx);
+                if let Some(map) = &self.map_view {
+                    map.update(cx, |map, cx| map.set_language(self.english, window, cx));
+                }
             }
             let mode = self.state()["appearance"]["mode"]
                 .as_str()
@@ -682,7 +869,7 @@ impl Desktop {
             if self.panel.is_some() || self.menu.is_some() {
                 self.close_panel();
                 self.menu = None;
-                self.focus.focus(window);
+                self.focus.focus(window, cx);
                 cx.notify();
             } else if window.is_fullscreen() {
                 window.toggle_fullscreen();
@@ -690,6 +877,7 @@ impl Desktop {
             return;
         }
         if self.native_dialog_pending
+            || self.page != WorkspacePage::Preview
             || self.panel.is_some()
             || self.menu.is_some()
             || self
@@ -716,11 +904,10 @@ impl Desktop {
             {
                 json!({"type":"step","forward":key.key=="right"})
             }
-            "d" if plain && !event.is_held => json!({"type":"trash"}),
             "up" | "down" if plain => json!({"type":"navigate","forward":key.key=="down"}),
-            "r" if plain && !event.is_held => json!({"type":"generate_label"}),
             _ if !event.is_held => {
-                let Some(command) = shortcut_command(self.state(), key) else {
+                let Some(command) = shortcut_command(self.state(), &self.active_dimension, key)
+                else {
                     return;
                 };
                 command
@@ -739,6 +926,14 @@ impl Render for Desktop {
             self.viewport = Some(window.viewport_size());
             self.layout_epoch += 1;
         }
+        let content = if self.page == WorkspacePage::Map {
+            self.map_view
+                .as_ref()
+                .map(|map| map.clone().into_any_element())
+        } else {
+            None
+        }
+        .unwrap_or_else(|| self.workspace(window, cx).into_any_element());
         let mut root = div()
             .id("workspace")
             .relative()
@@ -776,13 +971,8 @@ impl Render for Desktop {
                     )
                 },
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(self.workspace(window, cx)),
-            )
+            .child(div().flex_1().min_h_0().w_full().child(content))
+            .child(self.page_tabs(cx))
             .child(
                 div()
                     .h_flex()
@@ -877,26 +1067,66 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
-    fn unbound_keystrokes_leave_the_shared_session_untouched() {
-        let mut state = json!({"rules":[
-            {"shortcut":"N"}, {"shortcut":"Ctrl+Alt+Shift+Cmd+1"}
+    fn label_letters_are_scoped_and_app_letters_require_primary_modifier() {
+        let state = json!({"rules":[
+            {"tree":"dimension:1","shortcut":"A"},
+            {"tree":"dimension:2","shortcut":"A"},
+            {"tree":"dimension:1","shortcut":"R"},
+            {"tree":"dimension:1","shortcut":"I"}
         ]});
-        for key in ["q", "ctrl-q", "shift-n", "/", "left"] {
-            assert!(shortcut_command(&state, &Keystroke::parse(key).unwrap()).is_none());
+        for dimension in ["dimension:1", "dimension:2"] {
+            assert_eq!(
+                shortcut_command(&state, dimension, &Keystroke::parse("a").unwrap()),
+                Some(json!({"type":"shortcut","key":"A","tree":dimension}))
+            );
+        }
+        for letter in ["r", "d", "i", "o"] {
+            assert!(
+                shortcut_command(&state, "dimension:2", &Keystroke::parse(letter).unwrap())
+                    .is_none()
+            );
         }
         for (key, shortcut) in [
-            ("n", "N"),
-            ("ctrl-alt-shift-cmd-1", "Ctrl+Alt+Shift+Cmd+1"),
-            ("i", "I"),
-            ("o", "O"),
+            ("ctrl-r", "Ctrl+R"),
+            ("cmd-r", "Cmd+R"),
+            ("ctrl-d", "Ctrl+D"),
+            ("cmd-d", "Cmd+D"),
+            ("ctrl-i", "Ctrl+I"),
+            ("cmd-i", "Cmd+I"),
+            ("ctrl-o", "Ctrl+O"),
+            ("cmd-o", "Cmd+O"),
         ] {
             assert_eq!(
-                shortcut_command(&state, &Keystroke::parse(key).unwrap()),
+                shortcut_command(&state, "dimension:2", &Keystroke::parse(key).unwrap()),
                 Some(json!({"type":"shortcut","key":shortcut}))
             );
         }
+        assert_eq!(
+            shortcut_command(&state, "dimension:1", &Keystroke::parse("i").unwrap()),
+            Some(json!({"type":"shortcut","key":"I","tree":"dimension:1"}))
+        );
+    }
+
+    #[test]
+    fn unbound_keystrokes_leave_the_shared_session_untouched() {
+        let mut state = json!({"rules":[
+            {"tree":"category","shortcut":"N"}, {"tree":"category","shortcut":"Ctrl+Alt+Shift+Cmd+1"}
+        ]});
+        for key in ["q", "ctrl-q", "shift-n", "/", "left"] {
+            assert!(
+                shortcut_command(&state, "category", &Keystroke::parse(key).unwrap()).is_none()
+            );
+        }
+        for (key, shortcut) in [("n", "N"), ("ctrl-alt-shift-cmd-1", "Ctrl+Alt+Shift+Cmd+1")] {
+            assert_eq!(
+                shortcut_command(&state, "category", &Keystroke::parse(key).unwrap()),
+                Some(json!({"type":"shortcut","key":shortcut,"tree":"category"}))
+            );
+        }
         state["rules"] = json!([]);
-        assert!(shortcut_command(&state, &Keystroke::parse("n").unwrap()).is_none());
-        assert!(shortcut_command(&Value::Null, &Keystroke::parse("q").unwrap()).is_none());
+        assert!(shortcut_command(&state, "category", &Keystroke::parse("n").unwrap()).is_none());
+        assert!(
+            shortcut_command(&Value::Null, "category", &Keystroke::parse("q").unwrap()).is_none()
+        );
     }
 }

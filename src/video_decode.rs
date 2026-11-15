@@ -54,7 +54,7 @@ impl<'a> FrameReader<'a> {
         let Some(permit) = Permit::acquire(cancelled, decoder.is_hardware())? else {
             return Ok(None);
         };
-        let mut command = Command::new(crate::media_tools::executable("ffmpeg"));
+        let mut command = crate::media_tools::command(crate::media_tools::executable("ffmpeg"));
         decoder.append_args(&mut command);
         command
             .args([
@@ -296,7 +296,7 @@ pub fn thumbnail_with_cancel(
         cancelled,
         |hardware| Permit::acquire_typed(cancelled, hardware),
         |decoder| {
-            let mut command = Command::new(crate::media_tools::executable("ffmpeg"));
+            let mut command = crate::media_tools::command(crate::media_tools::executable("ffmpeg"));
             decoder.append_args(&mut command);
             command
                 .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])

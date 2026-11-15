@@ -1,5 +1,8 @@
 /** Source-language keys keep existing Simplified Chinese copy authoritative. */
 export const componentEnglish: Record<string, string> = {
+  "支持 A–Z、0–9 及 Ctrl / Alt / Shift / Cmd 组合，按此顺序填写。Ctrl/Command+R、D、I、O 为应用保留快捷键。": "Use A–Z, 0–9 and Ctrl / Alt / Shift / Cmd in this order. Ctrl/Command+R, D, I and O are app commands.",
+  "Ctrl/Command+R / D / I / O 为应用保留快捷键": "Ctrl/Command+R / D / I / O are reserved for app commands",
+
   "导入标签预设…": "Import tag preset…",
   "导出标签预设…": "Export tag preset…",
   "标签预设保存分类与镜头标签的层级、快捷键、顺序和选项。导入会更新匹配标签并添加缺少的标签，保留素材标记。": "Tag presets save category and shot hierarchies, shortcuts, order and options. Import updates matching tags and adds missing tags, preserving media assignments.",
@@ -136,7 +139,7 @@ export const componentEnglish: Record<string, string> = {
   "未读取到": "Unavailable",
   "名称日期": "Date for display name",
   "媒体分析：": "Media analysis: ",
-  "生成显示名称并保存到 SQLite，保留原文件名": "Save a generated display name while preserving the source filename",
+  "生成显示名称并保存到项目数据库，保留原文件名": "Save a generated display name while preserving the source filename",
   "生成名称": "Generate name",
   "清除显示名称": "Clear display name",
   "手动日期": "Manual date",

@@ -144,8 +144,14 @@ impl Desktop {
             "file" => vec![
                 ("open", self.t("Choose project folder…", "选择项目文件夹…")),
                 ("refresh", self.t("Refresh scan", "刷新扫描")),
-                ("import", self.t("Import SQLite…", "导入 SQLite…")),
-                ("export", self.t("Export SQLite…", "导出 SQLite…")),
+                (
+                    "import",
+                    self.t("Import project database…", "导入项目数据库…"),
+                ),
+                (
+                    "export",
+                    self.t("Export project database…", "导出项目数据库…"),
+                ),
                 ("browser", self.t("Open browser view", "打开浏览器界面")),
                 ("close", self.t("Close application", "关闭应用")),
             ],
@@ -171,6 +177,8 @@ impl Desktop {
             ],
         };
         if menu == "workspace" {
+            entries.push(("workspace-preview", self.t("Preview", "预览")));
+            entries.push(("video-map", self.t("Video Map", "视频地图")));
             entries.extend([
                 ("panel0", self.t("Preview", "预览")),
                 ("panel1", self.t("Media library", "素材管理")),
@@ -190,19 +198,22 @@ impl Desktop {
         let selected = action
             .strip_prefix("panel")
             .and_then(|value| value.parse::<usize>().ok())
-            .is_some_and(|index| self.visible[index]);
+            .is_some_and(|index| self.visible[index])
+            || (action == "workspace-preview" && self.page == WorkspacePage::Preview)
+            || (action == "video-map" && self.page == WorkspacePage::Map);
         format!("{}{}", if selected { "✓  " } else { "" }, title)
     }
 
     pub(super) fn sync_platform_menus(&mut self, _cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         {
-            let state = (self.english, self.visible);
+            let state = (self.english, self.visible, self.page);
             if self.platform_menu_state == Some(state) {
                 return;
             }
             self.platform_menu_state = Some(state);
             let mut menus = vec![Menu {
+                disabled: false,
                 name: "Folder DIT".into(),
                 items: vec![
                     MenuItem::action(
@@ -222,6 +233,7 @@ impl Desktop {
             }];
             for (id, label) in self.menu_headings() {
                 menus.push(Menu {
+                    disabled: false,
                     name: label.into(),
                     items: self
                         .menu_entries(id)
@@ -238,6 +250,7 @@ impl Desktop {
                 });
                 if id == "file" {
                     menus.push(Menu {
+                        disabled: false,
                         name: self.t("Edit", "编辑").into(),
                         items: vec![
                             MenuItem::os_action(
@@ -346,6 +359,8 @@ impl Desktop {
     }
     fn menu_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
         match action {
+            "video-map" => self.switch_page(WorkspacePage::Map, window, cx),
+            "workspace-preview" => self.switch_page(WorkspacePage::Preview, window, cx),
             "open" => self.dialog("chooseProject", false),
             "import" => self.dialog("importDatabase", false),
             "export" => self.dialog("exportDatabase", false),
@@ -359,7 +374,7 @@ impl Desktop {
                 self.send(json!({"type":"prepare_organization"}));
                 self.open_panel(Panel::Organize, window, cx);
             }
-            "close" => cx.quit(),
+            "close" => quit(cx),
             "browser" => {
                 if let Err(error) = self.host.open_browser() {
                     self.error = Some(error);

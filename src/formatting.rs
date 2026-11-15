@@ -18,7 +18,7 @@ pub(crate) fn human_size(bytes: u64) -> String {
         format!("{value:.1} {}", UNITS[unit])
     }
 }
-#[cfg(any(feature = "native-gui", test))]
+#[cfg(feature = "native-gui")]
 pub(crate) fn buffered_seconds(ranges: &[(f64, f64)], duration: Option<f64>) -> f64 {
     let limit = duration.filter(|duration| duration.is_finite() && *duration >= 0.0);
     ranges

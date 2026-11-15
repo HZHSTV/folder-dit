@@ -301,7 +301,7 @@ fn handle(
         );
         return;
     }
-    if guest.is_none() {
+    if guest.is_none() && header(&request, "X-Folder-Companion") != Some("map") {
         bridge.touch();
     }
     // Pair snapshots and the collaboration revision atomically. A client must
@@ -621,6 +621,7 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "clear_tag"
             | "manual_date"
             | "save_rule"
+            | "save_dimension"
             | "delete_rule"
             | "shortcut"
             | "thumbnails"
