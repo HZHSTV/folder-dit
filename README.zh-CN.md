@@ -384,7 +384,7 @@ python3 scripts/ci/run_tests.py
 cargo fmt --all -- --check
 ```
 
-Rust CI 仅运行必要的存储/迁移、素材身份、文件保护、宿主/IPC、软件媒体处理和 Video Map 回归测试，使用 `--no-default-features --lib --bin folder`，避免为测试编译 GUI 框架。Clippy 以默认特性检查生产库和主程序。完整 GUI/硬件测试仍可通过 `cargo test --locked --all-features` 运行；原有 egui 应用测试需要启用 `native-gui`。Windows 的 CI 脚本使用 `python`。CI 禁用开发/测试调试符号，保留失败诊断、超时监管、媒体工具预检及快速的前端和打包/签名保护测试。
+Rust CI 仅运行必要的存储/迁移、素材身份、文件保护、宿主/IPC、软件媒体处理和 Video Map 回归测试，使用 `--no-default-features --lib --bin folder`，避免为测试编译 GUI 框架。Clippy 以默认特性检查生产库和主程序。仅 LadybugDB 依赖在 dev/test 中使用优化且无调试符号的构建，以避免 Windows 链接器限制；应用测试断言保持启用。完整 GUI/硬件测试仍可通过 `cargo test --locked --all-features` 运行；原有 egui 应用测试需要启用 `native-gui`。Windows 的 CI 脚本使用 `python`。CI 禁用开发/测试调试符号，保留失败诊断、超时监管、媒体工具预检及快速的前端和打包/签名保护测试。
 
 运行 `npm run build` 后，可执行 `python3 scripts/browser_smoke.py`，使用临时最近项目索引验证已编译的浏览器宿主，不打开素材项目。使用 `--binary target/release/folder` 可检查 release 可执行文件；Windows 上使用 `python` 及 `.exe` 路径。该测试验证 HTTP/IPC 集成和内嵌资源，不打开原生对话框。`python3 scripts/filters_smoke.py` 需要可用的 FFmpeg 工具，会生成临时素材，检查组合筛选、混合布尔表达式、源磁带映射、无效/过期筛选拒绝及源文件保持不变；它不会开启局域网共享。运行 `python3 scripts/collaboration_smoke.py` 可通过临时素材和设置检查主机/成员权限、并发编辑保护、邀请撤销及持久化。它需要一个私有 IPv4 网卡，会短暂在该网卡开启共享并在结束时清理。两个 HTTP 客户端均在本机运行；这不能证明第二台设备的防火墙或浏览器兼容性。 在有图形桌面的 macOS/Windows 会话中运行 `python3 scripts/collaboration_smoke.py --native`，可通过 GPUI 宿主检查相同协议及由原生窗口管理的生命周期。
 
