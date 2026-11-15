@@ -177,6 +177,8 @@ impl Desktop {
             ],
         };
         if menu == "workspace" {
+            entries.push(("workspace-preview", self.t("Preview", "预览")));
+            entries.push(("video-map", self.t("Video Map", "视频地图")));
             entries.extend([
                 ("panel0", self.t("Preview", "预览")),
                 ("panel1", self.t("Media library", "素材管理")),
@@ -196,14 +198,16 @@ impl Desktop {
         let selected = action
             .strip_prefix("panel")
             .and_then(|value| value.parse::<usize>().ok())
-            .is_some_and(|index| self.visible[index]);
+            .is_some_and(|index| self.visible[index])
+            || (action == "workspace-preview" && self.page == WorkspacePage::Preview)
+            || (action == "video-map" && self.page == WorkspacePage::Map);
         format!("{}{}", if selected { "✓  " } else { "" }, title)
     }
 
     pub(super) fn sync_platform_menus(&mut self, _cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         {
-            let state = (self.english, self.visible);
+            let state = (self.english, self.visible, self.page);
             if self.platform_menu_state == Some(state) {
                 return;
             }
@@ -355,6 +359,8 @@ impl Desktop {
     }
     fn menu_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
         match action {
+            "video-map" => self.switch_page(WorkspacePage::Map, window, cx),
+            "workspace-preview" => self.switch_page(WorkspacePage::Preview, window, cx),
             "open" => self.dialog("chooseProject", false),
             "import" => self.dialog("importDatabase", false),
             "export" => self.dialog("exportDatabase", false),
@@ -368,7 +374,7 @@ impl Desktop {
                 self.send(json!({"type":"prepare_organization"}));
                 self.open_panel(Panel::Organize, window, cx);
             }
-            "close" => cx.quit(),
+            "close" => quit(cx),
             "browser" => {
                 if let Err(error) = self.host.open_browser() {
                     self.error = Some(error);

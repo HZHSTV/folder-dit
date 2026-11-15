@@ -194,6 +194,7 @@ impl Controller {
                                 (!identity_saved).then(|| self.model.message.clone());
                             self.stop_playback();
                             self.model.items = report.items;
+                            self.model.invalidate_video_map();
                             self.model.thumbnails.clear();
                             self.pending_thumbnails.clear();
                             self.failed_thumbnails.clear();
@@ -302,6 +303,7 @@ impl Controller {
                                 item.probe_error = Some(format!("图片无法读取：{error}"));
                             }
                         }
+                        self.model.invalidate_video_map();
                     }
                 }
                 WorkerResult::Preview(generation, path, position, result) => {

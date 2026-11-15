@@ -8,6 +8,7 @@ rust-version = "1.91"
 default = ["gpui-desktop"]
 gpui-desktop = ["dep:gpui", "dep:gpui-platform", "dep:gpui-component", "dep:gpui-component-assets", "dep:sys-locale"]
 native-gui = ["dep:eframe"]
+video-map-prototype = []
 
 [dependencies]
 base64 = "0.23"

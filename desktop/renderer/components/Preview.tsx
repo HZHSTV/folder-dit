@@ -26,6 +26,7 @@ function SourceTapeIcon() {
 }
 
 interface Props {
+  active: boolean;
   state: AppState;
   item: MediaItem | undefined;
   image: ImageEvent | null;
@@ -34,11 +35,12 @@ interface Props {
   isHost: boolean;
 }
 
-function Timeline({ state, send }: Pick<Props, "state" | "send">) {
+function Timeline({ state, send, active }: Pick<Props, "state" | "send" | "active">) {
   const { t, locale } = useI18n();
   const preview = state.preview;
   const length = preview.duration;
   const [scrub, setScrub] = useState<number | null>(null);
+  const gesture = useRef<{ selected: number | null; generation: number } | null>(null);
   const validLength = length !== null && Number.isFinite(length) && length > 0;
   const total = validLength ? length : 1;
   const position = scrub ?? preview.seconds;
@@ -51,10 +53,19 @@ function Timeline({ state, send }: Pick<Props, "state" | "send">) {
   );
   useEffect(() => {
     setScrub(null);
-  }, [state.selected, state.projectGeneration]);
+    gesture.current = null;
+  }, [state.selected, state.projectGeneration, active]);
+  function beginGesture() {
+    if (active) gesture.current = { selected: state.selected, generation: state.projectGeneration };
+  }
   function commit(value: number) {
     setScrub(null);
-    void send({ type: "seek", seconds: value });
+    if (active && validLength) void send({ type: "seek", seconds: value });
+  }
+  function commitGesture(value: number) {
+    const started = gesture.current;
+    gesture.current = null;
+    if (started?.selected === state.selected && started?.generation === state.projectGeneration) commit(value);
   }
   return (
     <div className="timeline-block">
@@ -102,16 +113,19 @@ function Timeline({ state, send }: Pick<Props, "state" | "send">) {
           max={total}
           step={1 / 24}
           value={Math.max(0, Math.min(total, position))}
-          disabled={!validLength}
-          onChange={(event) => setScrub(Number(event.target.value))}
-          onPointerUp={(event) => commit(Number(event.currentTarget.value))}
-          onPointerCancel={() => setScrub(null)}
+          disabled={!active || !validLength}
+          onPointerDown={beginGesture}
+          onKeyDown={(event) => { if (["Home", "End", "PageUp", "PageDown"].includes(event.key)) beginGesture(); }}
+          onChange={(event) => { if (active) setScrub(Number(event.target.value)); }}
+          onPointerUp={(event) => commitGesture(Number(event.currentTarget.value))}
+          onPointerCancel={() => { setScrub(null); gesture.current = null; }}
           onBlur={() => {
-            if (scrub !== null) commit(scrub);
+            if (scrub !== null) commitGesture(scrub);
+            gesture.current = null;
           }}
           onKeyUp={(event) => {
             if (["Home", "End", "PageUp", "PageDown"].includes(event.key))
-              commit(Number(event.currentTarget.value));
+              commitGesture(Number(event.currentTarget.value));
           }}
         />
       </div>
@@ -145,7 +159,7 @@ function Timeline({ state, send }: Pick<Props, "state" | "send">) {
   );
 }
 
-export function Preview({ state, item, image, send, run, isHost }: Props) {
+export function Preview({ state, item, image, send, run, isHost, active }: Props) {
   const { t, locale } = useI18n();
   const stage = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -267,8 +281,8 @@ export function Preview({ state, item, image, send, run, isHost }: Props) {
       {(video || state.preferences.playbackMode === "source_tape") && (
         <div className="video-controls">
           {state.preferences.playbackMode === "source_tape"
-            ? <SourceTapeTimeline state={state} send={send} />
-            : <Timeline state={state} send={send} />}
+            ? <SourceTapeTimeline active={active} state={state} send={send} />
+            : <Timeline active={active} state={state} send={send} />}
           <div className="playback-controls">
             <div className="transport-row" role="group" aria-label={t("播放控件")}>
               <Tooltip title={t("上一预览帧（←）")}>

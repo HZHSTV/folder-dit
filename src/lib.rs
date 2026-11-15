@@ -25,6 +25,7 @@ pub mod system_idle;
 pub mod tagging;
 pub mod video_decode;
 pub mod video_export;
+pub mod video_map;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {

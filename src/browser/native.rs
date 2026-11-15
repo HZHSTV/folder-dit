@@ -55,6 +55,32 @@ pub(crate) struct NativeHost {
     worker: Option<JoinHandle<()>>,
 }
 
+/// A workspace page borrows the owner's session, never its lifetime or DB.
+#[derive(Clone)]
+pub(crate) struct NativeClient {
+    bridge: Arc<Bridge>,
+}
+
+impl NativeClient {
+    pub fn snapshot(&self, previous: Option<(u64, u64)>) -> Option<((u64, u64), Value)> {
+        self.bridge.map_snapshot(previous)
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.bridge.stopping.load(Ordering::Relaxed)
+    }
+
+    /// Called only by the map page's background controller worker.
+    pub fn command(&self, command: Value, context: &Value) -> Result<(), String> {
+        let _serial = self
+            .bridge
+            .command_gate
+            .lock()
+            .map_err(|_| "Session lock failed")?;
+        http::execute_command(&self.bridge, &command_context(command, context), None)
+    }
+}
+
 pub(crate) struct NativeDialog {
     bridge: Arc<Bridge>,
     action: NativeAction,
@@ -85,6 +111,11 @@ impl NativeDialog {
 }
 
 impl NativeHost {
+    pub fn client(&self) -> Option<NativeClient> {
+        self.host.as_ref().map(|host| NativeClient {
+            bridge: Arc::clone(&host.bridge),
+        })
+    }
     pub fn start(project: Option<PathBuf>) -> Result<Self, String> {
         let host = Host::start(project, true)?;
         println!("Folder DIT: {}", host.url());

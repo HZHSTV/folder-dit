@@ -24,6 +24,8 @@ pub(crate) struct AppModel {
     pub(crate) project_input: String,
     pub(crate) project_root: Option<PathBuf>,
     pub(crate) items: Vec<folder::MediaItem>,
+    /// Changes only with the map's media/metadata inputs, never playback ticks.
+    pub(crate) map_revision: u64,
     pub(crate) selected: Option<usize>,
     pub(crate) message: String,
     pub(crate) query: String,
@@ -80,6 +82,7 @@ impl Default for AppModel {
             project_input: String::new(),
             project_root: None,
             items: Vec::new(),
+            map_revision: 0,
             selected: None,
             message: "请选择一个项目文件夹开始".to_string(),
             query: String::new(),
@@ -167,6 +170,10 @@ pub(crate) fn empty_rule(tree: TagTree, parent: Option<u64>) -> TagRule {
 }
 
 impl AppModel {
+    pub(crate) fn invalidate_video_map(&mut self) {
+        self.map_revision = self.map_revision.wrapping_add(1);
+    }
+
     pub(crate) fn item_matches_search(&self, item: &folder::MediaItem) -> bool {
         self.filter_expression.as_ref().map_or_else(
             || {

@@ -24,6 +24,7 @@
 - `src/media_identity.rs` 计算原始素材指纹，识别无歧义的移动并保留稳定素材 ID。
 - `src/video_export.rs` 将选中的源视频范围导出为新 MP4，支持取消并拒绝覆盖已有文件。
 - `src/media_tree.rs` 根据已导入的素材路径构建带索引的纯目录树模型，不进行文件系统 I/O。
+- `src/video_map/` 管理受限通用树投影；`src/controller/video_map.rs` 将真实项目快照及受保护命令适配给 `src/desktop/video_map.rs`。原生和浏览器工作区均有保留状态的预览与视频地图标签；浏览器地图页面位于 `desktop/renderer/components/VideoMap.tsx`。复用主机会话、媒体 ID 和选中状态，不创建第二个数据库写入器或浏览器后端订阅。切换标签时保留地图状态与预览草稿/布局；取消隐藏页面的拖动手势，并禁用隐藏预览页面的快捷键。可选 `video-map-demo` 仍是使用隔离临时数据的独立窗口，原生退出前须等待工作线程结束。保留旧版浏览器地图链接的独立页面生命周期保护。控制器修改素材列表、探测元数据或标签时必须递增 `AppModel.map_revision`，并通过 IPC 快照的 `mapRevision` 传递；地图刷新检查不得在每次播放更新时比较或序列化全部素材。
 - LadybugDB 是默认依赖，锁定为 `lbug` 0.22.3，本地通过 `.cargo/config.toml` 编译随包 C++ 源码；CI 显式使用相同锁定版本且通过校验和验证的原生库。所有 Rust 构建/测试前须准备 CMake、C++ 工具链及 OpenSSL 3。Windows 使用 `OPENSSL_ROOT_DIR` 和指向导入库目录的 `OPENSSL_DIR`；macOS 使用 `openssl@3`。打包 OpenSSL 运行库和许可证，重定位 macOS 加载路径，并在签署应用前签署嵌套运行库。 保留仅针对 `lbug` 的 dev/test 配置覆盖（`opt-level = 1`、`debug = false`），让 CMake 以 Release 模式编译引擎，避免 MSVC 库大小/导出数量限制，同时保留应用测试断言。
 - `src/tagging.rs` 管理用户定义维度、标签层级和基于路径的标记映射。`src/tagging_graph.rs` 管理 LadybugDB 事务持久化、共享句柄及过期保存保护。`src/tagging_sqlite.rs` 和 `src/tagging_schema.sql` 保留旧版 SQLite 兼容性。每个维度可选择一个终点，也可不选；祖先通过推导获得。快捷键仅在同一维度内要求唯一。迁移须保留旧元数据和绑定。
 - `src/file_ops.rs` 负责日期转换、不覆盖目标的文件移动，以及各操作系统的回收站实现。

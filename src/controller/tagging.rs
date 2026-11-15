@@ -73,6 +73,7 @@ impl Controller {
                 self.model.message = format!("标签配置路径失败：{error}");
             }
         }
+        self.model.invalidate_video_map();
     }
     pub(crate) fn commit_tags(&mut self, mut next: TagStore) -> bool {
         if self.organization_guard().is_err() {
@@ -85,6 +86,7 @@ impl Controller {
         match next.save_project_refresh(path) {
             Ok(()) => {
                 self.model.tags = next;
+                self.model.invalidate_video_map();
                 self.model.message = "标签、标记与显示名称已保存".into();
                 true
             }
@@ -257,6 +259,7 @@ impl Controller {
         next.forget_media(&item.relative_path);
         let saved = self.commit_tags(next);
         self.model.items.remove(index);
+        self.model.invalidate_video_map();
         self.model.selected = if self.model.items.is_empty() {
             None
         } else {

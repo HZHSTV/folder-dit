@@ -84,6 +84,7 @@ fn scanned_images_retain_dimensions_for_resolution_filters_and_reject_stale_resu
     );
     assert_eq!(controller.model.visible_media_indices(), vec![0]);
     let generation = controller.model.scan_generation;
+    let map_revision = controller.model.map_revision;
     controller
         .worker_sender
         .send(WorkerResult::ImageValidation(
@@ -94,6 +95,7 @@ fn scanned_images_retain_dimensions_for_resolution_filters_and_reject_stale_resu
         .unwrap();
     controller.poll_workers(&Repaint::default());
     assert_eq!(controller.model.visible_media_indices(), vec![0]);
+    assert_eq!(controller.model.map_revision, map_revision);
     controller
         .worker_sender
         .send(WorkerResult::ImageValidation(
@@ -104,6 +106,7 @@ fn scanned_images_retain_dimensions_for_resolution_filters_and_reject_stale_resu
         .unwrap();
     controller.poll_workers(&Repaint::default());
     assert!(controller.model.visible_media_indices().is_empty());
+    assert!(controller.model.map_revision > map_revision);
 }
 
 #[test]
@@ -409,6 +412,7 @@ fn older_scan_cannot_replace_current_project_inventory() {
     app.controller.poll_workers(&Repaint::default());
     assert!(app.controller.model.scanning);
     assert!(app.controller.model.tag_path.is_none());
+    assert_eq!(app.controller.model.map_revision, 0);
 }
 
 #[test]
@@ -440,6 +444,8 @@ fn later_scans_show_current_status_and_preserve_the_organization_report() {
             "扫描完成：0 个素材",
         ),
     ] {
+        let previous_map_revision = controller.model.map_revision;
+        let changes_media = result.is_ok();
         controller.model.scanning = true;
         controller.model.scan_generation += 1;
         controller
@@ -451,6 +457,10 @@ fn later_scans_show_current_status_and_preserve_the_organization_report() {
             ))
             .unwrap();
         controller.poll_workers(&Repaint::default());
+        assert_eq!(
+            controller.model.map_revision > previous_map_revision,
+            changes_media
+        );
         assert!(!controller.model.scanning);
         assert_eq!(controller.model.message, expected);
         assert_eq!(

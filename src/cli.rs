@@ -9,6 +9,10 @@ fn print_usage() {
     println!(
         "Folder DIT\n\n用法:\n  folder                     打开 GPUI 原生桌面界面（macOS/Windows）\n  folder desktop [--project <项目目录>]\n                             启动原生桌面界面，可直接打开项目\n  folder browser [--no-open] [--project <项目目录>]\n                             启动本地浏览器界面，可直接打开项目\n  folder gui                 打开旧版原生界面（需 native-gui 功能）\n  folder init <项目目录>   注册项目并扫描素材\n  folder scan <项目目录>   重新扫描并输出素材列表\n  folder projects            显示已注册项目\n  folder ipc                 启动本地 JSONL IPC 服务\n  folder help                显示帮助\n"
     );
+    #[cfg(feature = "video-map-prototype")]
+    println!(
+        "  folder video-map-demo       Open the temporary Video Map prototype (macOS/Windows)"
+    );
 }
 
 pub(crate) fn run() {
@@ -45,6 +49,13 @@ pub(crate) fn run() {
             crate::browser::run(options.auto_open, project)
         }),
         "gui" => run_legacy_gui(),
+        "video-map-demo" => {
+            if args.next().is_some() {
+                Err("video-map-demo takes no arguments; it always uses temporary fixtures.".into())
+            } else {
+                run_video_map_demo()
+            }
+        }
         "init" => args
             .next()
             .map(PathBuf::from)
@@ -92,6 +103,25 @@ fn run_desktop(project: Option<PathBuf>) -> Result<(), String> {
     )))]
     {
         crate::browser::run(true, project)
+    }
+}
+
+fn run_video_map_demo() -> Result<(), String> {
+    #[cfg(all(
+        feature = "video-map-prototype",
+        feature = "gpui-desktop",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    {
+        crate::desktop::video_map::run()
+    }
+    #[cfg(not(all(
+        feature = "video-map-prototype",
+        feature = "gpui-desktop",
+        any(target_os = "macos", target_os = "windows")
+    )))]
+    {
+        Err("The Video Map demo requires macOS/Windows and the gpui-desktop + video-map-prototype features.".into())
     }
 }
 

@@ -4,6 +4,7 @@ mod icons;
 mod menus;
 mod panels;
 mod search;
+pub(crate) mod video_map;
 mod workspace;
 
 use crate::browser::native::NativeHost;
@@ -33,6 +34,12 @@ enum Panel {
     Organize,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum WorkspacePage {
+    Preview,
+    Map,
+}
+
 struct Desktop {
     host: NativeHost,
     snapshot: Value,
@@ -48,6 +55,9 @@ struct Desktop {
     subscriptions: Vec<Subscription>,
     task: Option<Task<()>>,
     focus: FocusHandle,
+    page: WorkspacePage,
+    page_focus: [FocusHandle; 2],
+    map_view: Option<Entity<video_map::VideoMapView>>,
     panel: Option<Panel>,
     confirm: Option<(String, Value, Value)>,
     rule: Value,
@@ -67,7 +77,7 @@ struct Desktop {
     english: bool,
     menu: Option<&'static str>,
     #[cfg(target_os = "macos")]
-    platform_menu_state: Option<(bool, [bool; 5])>,
+    platform_menu_state: Option<(bool, [bool; 5], WorkspacePage)>,
     layout_epoch: u64,
     preset: usize,
     visible: [bool; 5],
@@ -95,6 +105,10 @@ struct Desktop {
 }
 
 actions!(folder_desktop, [Quit]);
+
+fn quit(cx: &mut App) {
+    video_map::request_quit(cx);
+}
 
 fn date_save_matches(pending: &Option<String>, current: &str, command: &Value) -> bool {
     pending.as_deref() == Some(current) && command["value"].as_str() == Some(current)
@@ -140,12 +154,16 @@ pub(crate) fn run(project: Option<PathBuf>) -> Result<(), String> {
         .with_assets(icons::DesktopAssets)
         .run(move |cx| {
             gpui_component::init(cx);
+            {
+                cx.set_quit_mode(QuitMode::Explicit);
+                video_map::install_cleanup(cx);
+            }
             cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_action(|_: &Quit, cx| quit(cx));
             menus::init_platform_menus(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
-                    cx.quit();
+                    quit(cx);
                 }
             })
             .detach();
@@ -167,10 +185,11 @@ pub(crate) fn run(project: Option<PathBuf>) -> Result<(), String> {
             );
             if let Err(error) = result {
                 *error_slot.lock().unwrap() = Some(format!("Cannot open Folder DIT: {error}"));
-                cx.quit();
+                quit(cx);
             }
             cx.activate(true);
         });
+    crate::controller::video_map::shutdown();
     startup_error.lock().unwrap().take().map_or(Ok(()), Err)
 }
 
@@ -206,6 +225,9 @@ impl Desktop {
             subscriptions: Vec::new(),
             task: None,
             focus,
+            page: WorkspacePage::Preview,
+            page_focus: [cx.focus_handle(), cx.focus_handle()],
+            map_view: None,
             panel: None,
             confirm: None,
             rule: Value::Null,
@@ -321,6 +343,132 @@ impl Desktop {
     fn state(&self) -> &Value {
         &self.snapshot["state"]
     }
+    fn switch_page(&mut self, page: WorkspacePage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.native_dialog_pending || self.panel.is_some() || self.state()["organizing"] == true
+        {
+            return;
+        }
+        if page == WorkspacePage::Map && self.map_view.is_none() {
+            if !self.state()["projectRoot"].is_string() {
+                return;
+            }
+            let Some(client) = self.host.client() else {
+                return;
+            };
+            match video_map::project_page(window, cx, self.english, client) {
+                Ok(map) => self.map_view = Some(map),
+                Err(error) => {
+                    self.error = Some(error);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.page = page;
+        self.menu = None;
+        self.timeline_gesture = None;
+        self.scrub_seconds = None;
+        self.dismiss_search_completion(cx);
+        if let Some(map) = &self.map_view {
+            map.update(cx, |map, cx| map.set_active(page == WorkspacePage::Map, cx));
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn page_tabs(&self, cx: &Context<Self>) -> impl IntoElement {
+        let enabled = self.state()["projectRoot"].is_string()
+            && self.state()["organizing"] != true
+            && !self.native_dialog_pending
+            && self.panel.is_none();
+        div()
+            .id("workspace-pages")
+            .role(Role::TabList)
+            .aria_label(self.t("Workspace pages", "工作区页面"))
+            .h_flex()
+            .justify_center()
+            .flex_none()
+            .h(px(44.))
+            .gap_1()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary)
+            .children(
+                [
+                    (
+                        WorkspacePage::Preview,
+                        "workspace-tab-preview",
+                        self.t("Preview", "预览"),
+                    ),
+                    (
+                        WorkspacePage::Map,
+                        "workspace-tab-map",
+                        self.t("Video Map", "视频地图"),
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (page, id, title))| {
+                    div()
+                        .id(id)
+                        .role(Role::Tab)
+                        .aria_label(title)
+                        .aria_selected(self.page == page)
+                        .when(enabled, |tab| tab.track_focus(&self.page_focus[index]))
+                        .h_flex()
+                        .justify_center()
+                        .min_w(px(112.))
+                        .h(px(32.))
+                        .px_4()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_color(if self.page == page {
+                            cx.theme().primary
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .when(self.page == page, |tab| {
+                            tab.bg(cx.theme().accent).font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .when(!enabled, |tab| tab.opacity(0.5))
+                        .when(enabled, |tab| {
+                            tab.hover(|style| style.bg(cx.theme().secondary_hover))
+                        })
+                        .child(title)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if enabled {
+                                this.switch_page(page, window, cx);
+                                this.page_focus[index].focus(window, cx);
+                            }
+                        }))
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                            if !enabled || event.is_held || event.keystroke.modifiers.modified() {
+                                return;
+                            }
+                            let next = match event.keystroke.key.as_str() {
+                                "left" | "right" => 1 - index,
+                                "home" => 0,
+                                "end" => 1,
+                                "enter" | "space" => index,
+                                _ => return,
+                            };
+                            this.switch_page(
+                                if next == 0 {
+                                    WorkspacePage::Preview
+                                } else {
+                                    WorkspacePage::Map
+                                },
+                                window,
+                                cx,
+                            );
+                            this.page_focus[next].focus(window, cx);
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }))
+                }),
+            )
+    }
+
     fn t(&self, english: &'static str, chinese: &'static str) -> &'static str {
         if self.english { english } else { chinese }
     }
@@ -416,7 +564,7 @@ impl Desktop {
     }
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.host.stopped() {
-            cx.quit();
+            quit(cx);
             return;
         }
         if !self.native_dialog_pending
@@ -570,6 +718,9 @@ impl Desktop {
                         .starts_with("zh"));
             if previous_english != self.english {
                 self.update_placeholders(window, cx);
+                if let Some(map) = &self.map_view {
+                    map.update(cx, |map, cx| map.set_language(self.english, window, cx));
+                }
             }
             let mode = self.state()["appearance"]["mode"]
                 .as_str()
@@ -726,6 +877,7 @@ impl Desktop {
             return;
         }
         if self.native_dialog_pending
+            || self.page != WorkspacePage::Preview
             || self.panel.is_some()
             || self.menu.is_some()
             || self
@@ -774,6 +926,14 @@ impl Render for Desktop {
             self.viewport = Some(window.viewport_size());
             self.layout_epoch += 1;
         }
+        let content = if self.page == WorkspacePage::Map {
+            self.map_view
+                .as_ref()
+                .map(|map| map.clone().into_any_element())
+        } else {
+            None
+        }
+        .unwrap_or_else(|| self.workspace(window, cx).into_any_element());
         let mut root = div()
             .id("workspace")
             .relative()
@@ -811,13 +971,8 @@ impl Render for Desktop {
                     )
                 },
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(self.workspace(window, cx)),
-            )
+            .child(div().flex_1().min_h_0().w_full().child(content))
+            .child(self.page_tabs(cx))
             .child(
                 div()
                     .h_flex()

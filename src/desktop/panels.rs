@@ -1307,7 +1307,7 @@ impl Desktop {
             .child(content)
     }
 }
-fn timecode(seconds: f64) -> String {
+pub(super) fn timecode(seconds: f64) -> String {
     if !seconds.is_finite() || seconds < 0. {
         return "--:--".into();
     }
@@ -1408,6 +1408,8 @@ mod tests {
 
     #[test]
     fn timecode_rounding_carries_across_seconds_minutes_and_hours() {
+        assert_eq!(super::timecode(65.), "01:05");
+        assert_eq!(super::timecode(3600.), "1:00:00");
         for (seconds, expected) in [
             (1.9996, "00:02.000"),
             (59.9996, "01:00.000"),

@@ -93,6 +93,8 @@ export interface AppState {
   mediaTools: { checking: boolean; error: string | null; platform: string };
   appearance: { mode: AppearanceMode; language: Language; fullscreen: boolean; error: string | null };
   rulesRevision: string;
+  /** Controller media/metadata revision; stable during playback. */
+  mapRevision: string;
   dimensions: TagDimension[];
   /** Host: absolute project root. Guest: display name only, never a filesystem destination. */
   projectRoot: string | null;
