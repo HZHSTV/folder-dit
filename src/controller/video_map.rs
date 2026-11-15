@@ -174,6 +174,8 @@ impl VideoMapController {
                         })();
                         command.and_then(|command| client.command(command, &context))
                     }
+                    // An idle timeout still falls through to snapshot publication:
+                    // the first frame and Preview edits need no map command.
                     Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 };
@@ -257,6 +259,37 @@ fn media_key(item: &serde_json::Value) -> String {
 fn project_snapshot(envelope: &serde_json::Value) -> Snapshot {
     use folder::video_map::{Dimension, DimensionValue, Video};
     use serde_json::Value;
+    fn dimension_values(state: &Value, dimension: &Value) -> Vec<DimensionValue> {
+        fn append(rules: &[&Value], parent: &Value, path: &str, values: &mut Vec<DimensionValue>) {
+            for rule in rules.iter().filter(|r| &r["parent"] == parent) {
+                let id = rule["id"].to_string();
+                if values.iter().any(|value| value.id == id) {
+                    continue;
+                }
+                let name = rule["name"].as_str().unwrap_or_default();
+                let label = if path.is_empty() {
+                    name.into()
+                } else {
+                    format!("{path} / {name}")
+                };
+                values.push(DimensionValue {
+                    id,
+                    label: label.clone(),
+                });
+                append(rules, &rule["id"], &label, values);
+            }
+        }
+        let mut rules = state["rules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|rule| rule["tree"] == dimension["id"])
+            .collect::<Vec<_>>();
+        rules.sort_by_key(|rule| (rule["order"].as_u64(), rule["id"].as_u64()));
+        let mut values = Vec::new();
+        append(&rules, &Value::Null, "", &mut values);
+        values
+    }
     let state = &envelope["state"];
     Snapshot {
         revision: envelope["stateRevision"].as_i64().unwrap_or(0),
@@ -267,16 +300,7 @@ fn project_snapshot(envelope: &serde_json::Value) -> Snapshot {
             .map(|d| Dimension {
                 id: d["id"].as_str().unwrap_or_default().into(),
                 name: d["name"].as_str().unwrap_or_default().into(),
-                values: state["rules"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|r| r["tree"] == d["id"])
-                    .map(|r| DimensionValue {
-                        id: r["id"].to_string(),
-                        label: r["name"].as_str().unwrap_or_default().into(),
-                    })
-                    .collect(),
+                values: dimension_values(state, d),
             })
             .collect(),
         videos: state["items"]
@@ -317,6 +341,50 @@ fn project_snapshot(envelope: &serde_json::Value) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(
+        feature = "gpui-desktop",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    #[test]
+    fn project_groups_follow_rule_order_and_hierarchy_instead_of_media_order() {
+        use serde_json::json;
+        let snapshot = project_snapshot(&json!({"stateRevision":7,"state":{
+            "dimensions":[{"id":"category","name":"Sport"}],
+            "rules":[
+                {"id":1,"tree":"category","name":"Swimming","parent":null,"order":1},
+                {"id":2,"tree":"category","name":"100m","parent":3,"order":0},
+                {"id":3,"tree":"category","name":"Running","parent":null,"order":0}
+            ],
+            "items":[
+                {"index":0,"mediaId":10,"mediaType":"video","assignments":{}},
+                {"index":1,"mediaId":11,"mediaType":"video","assignments":{"category":[1]}},
+                {"index":2,"mediaId":12,"mediaType":"video","assignments":{"category":[3,2]}},
+                {"index":3,"mediaId":13,"mediaType":"video","assignments":{"category":[3]}}
+            ]
+        }}));
+        assert_eq!(
+            snapshot.dimensions[0]
+                .values
+                .iter()
+                .map(|v| v.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Running", "Running / 100m", "Swimming"]
+        );
+        let tree = snapshot.tree(&["category".into()]).unwrap();
+        assert_eq!(
+            tree.children
+                .iter()
+                .map(|node| node.key.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "root/category/3",
+                "root/category/2",
+                "root/category/1",
+                "root/category/~missing"
+            ]
+        );
+    }
 
     #[test]
     fn isolated_worker_applies_edits_and_joins() {

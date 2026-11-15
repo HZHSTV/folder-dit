@@ -827,7 +827,7 @@ impl VideoMapView {
             content = content
                     .child(div().v_flex().gap_2().p_3().rounded_lg().bg(cx.theme().accent)
                         .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(video.title.clone()))
-                        .child(div().text_xs().child(format!("{} · 00:{:02}", video.file_name, video.duration_seconds)))
+                        .child(div().text_xs().child(format!("{} · {}", video.file_name, super::panels::timecode(video.duration_seconds as f64))))
                         .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if self.controller.is_project() { self.t("Switch to Preview to play this video", "切换到预览页面播放此视频") } else { self.t("Synthetic metadata · no playback", "模拟元数据 · 无视频播放") })))
                     .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if self.controller.is_project() { self.t("Choose a label in each dimension, or leave it unassigned. Changes are saved to this project.", "每个维度可选择一个标签，也可留空。更改保存在当前项目中。") } else { self.t("Click values to assign or remove them. Every dimension is optional; multiple values are allowed.", "点击值以添加或移除。所有维度均为可选，支持多个值。") }));
             for (dimension_index, dimension) in snapshot.dimensions.iter().enumerate() {

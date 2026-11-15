@@ -3,7 +3,8 @@ import { Alert, Button, Select, Spin } from "antd";
 import type { AppState, MediaItem, TagTree } from "../../shared/protocol";
 import type { Send } from "../useBackend";
 import { useMapPan } from "../useMapPan";
-import { tagPath } from "../format";
+import { sortedRules, tagPath } from "../format";
+import { groupMapVideos } from "../videoMap";
 import { useI18n, translateBackend } from "../i18n";
 
 interface Node {
@@ -37,11 +38,7 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
       const dim = remaining[0];
       const children: Node[] = [];
       if (dim) {
-        const groups = new Map<number | undefined, MediaItem[]>();
-        for (const video of videos) {
-          const value = video.assignments[dim]?.at(-1);
-          const group = groups.get(value) ?? []; group.push(video); groups.set(value, group);
-        }
+        const groups = groupMapVideos(videos, state.rules, dim);
         for (const [value, group] of groups) children.push(branch(group, remaining.slice(1), `${key}/${dim}:${value ?? "missing"}`, value === undefined ? t("Unassigned", "未分配") : tagPath(value, state.rules)));
       } else {
         for (const video of videos) {
@@ -105,7 +102,7 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
       <Button onClick={fitView} disabled={!graph || "error" in graph}>{t("Fit", "适应")}</Button>
       <Button onClick={() => { setCollapsed(new Set()); setZoom(.9); pan.resetPan(); }}>{t("Reset view", "重置视图")}</Button>
     </div></div><aside className="video-map-inspector"><h2>{selected?.displayLabel ?? selected?.name ?? t("Select a video", "选择视频")}</h2><p className="muted">{selected?.path}</p><p className="muted">{t("Switch to Preview to play the selected video.", "切换到预览页面播放所选视频。")}</p><Select aria-label={t("Assignment dimension", "标记维度")} value={dimension} options={state?.dimensions.map((d) => ({ value: d.id, label: d.name }))} onChange={setDimension} />
-      <div className="map-value-list">{state?.rules.filter((r) => r.tree === dimension).map((r) => <Button key={r.id} type={selected?.assignments[dimension]?.at(-1) === r.id ? "primary" : "default"} disabled={!selected || Boolean(state.tagError) || state.scanning || state.organizing} onClick={() => { void send({ type: "apply_tag", id: r.id }); }}>{tagPath(r.id, state.rules)}</Button>)}</div>
+      <div className="map-value-list">{sortedRules(state.rules, dimension).map((r) => <Button key={r.id} type={selected?.assignments[dimension]?.at(-1) === r.id ? "primary" : "default"} disabled={!selected || Boolean(state.tagError) || state.scanning || state.organizing} onClick={() => { void send({ type: "apply_tag", id: r.id }); }}>{tagPath(r.id, state.rules)}</Button>)}</div>
       <Button disabled={!selected?.assignments[dimension]?.length} onClick={() => { void send({ type: "clear_tag", tree: dimension }); }}>{t("Clear dimension", "清除该维度")}</Button><p className="muted">{t("Dimensions and label shortcuts can be edited in Tag rules.", "可在标签规则中编辑维度和标签快捷键。")}</p>
     </aside></main>
     <footer className="video-map-footer">{t("Drag or scroll to pan · click branches to collapse · Reset view to return", "拖动或滚动以移动视图 · 点击分支以折叠 · 重置视图以返回")}</footer>
