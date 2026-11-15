@@ -1,6 +1,23 @@
 use super::*;
 
 impl Controller {
+    pub(crate) fn save_dimension(
+        &mut self,
+        dimension: folder::tagging::TagDimension,
+        expected_revision: &str,
+    ) -> Result<(), String> {
+        self.organization_guard()?;
+        if expected_revision != self.model.tags.rules_revision() {
+            return Err("标签规则已更新，请重新加载".into());
+        }
+        let mut next = self.model.tags.clone();
+        next.upsert_dimension(dimension)?;
+        if !self.commit_tags(next) {
+            return Err(self.model.message.clone());
+        }
+        Ok(())
+    }
+
     pub(crate) fn merge_duplicate_rules(&mut self, expected: &str) -> Result<(), String> {
         self.organization_guard()?;
         if expected != self.model.tags.rules_revision() {

@@ -52,8 +52,16 @@ fn controller_persists_settings_and_tag_actions_without_a_view() {
     assert_ne!(id, 0);
     assert_eq!(controller.model.tags.rules[0].name, "Nature");
     assert_eq!(controller.model.tags.shortcut_target("N"), Some(id));
-    controller.model.draft_rule.shortcut = Some("Ctrl+I".into());
-    controller.save_draft_rule();
+    for key in ["Ctrl+R", "Cmd+D", "Ctrl+I", "Cmd+O"] {
+        controller.model.draft_rule.shortcut = Some(key.into());
+        controller.save_draft_rule();
+        assert!(
+            controller
+                .model
+                .message
+                .contains("Ctrl/Command+R/D/I/O 已用于应用操作")
+        );
+    }
     let saved = TagStore::load_project_readonly(&database).unwrap();
     assert_eq!(saved.shortcut_target("N"), Some(id));
     assert_eq!(saved.shortcut_target("Ctrl+I"), None);
