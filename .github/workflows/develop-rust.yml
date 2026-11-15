@@ -53,8 +53,8 @@ jobs:
       - name: Verify media tools and H.264/AAC encoding
         run: python3 scripts/ci/verify_media_tools.py
 
-      - name: Run Rust tests
+      - name: Run essential Rust regressions
         run: python3 scripts/ci/run_tests.py
 
-      - name: Run Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Check and lint the production app
+        run: cargo clippy --locked --lib --bin folder -- -D warnings

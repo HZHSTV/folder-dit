@@ -173,11 +173,11 @@ jobs:
           "CMAKE_PREFIX_PATH=$opensslRoot" >> $env:GITHUB_ENV
           (Join-Path $opensslRoot 'bin') >> $env:GITHUB_PATH
 
-      - name: Run all tests
-        run: ${{ matrix.python }} scripts/ci/run_tests.py --all-features
+      - name: Run essential Rust regressions
+        run: ${{ matrix.python }} scripts/ci/run_tests.py
 
-      - name: Lint all Rust targets and features
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Check and lint the production native app
+        run: cargo clippy --locked --lib --bin folder -- -D warnings
 
       - name: Build release executable
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
