@@ -189,7 +189,10 @@ impl Controller {
             }
         };
         match outcome.tags {
-            Ok(tags) => self.model.tags = tags,
+            Ok(tags) => {
+                self.model.tags = tags;
+                self.model.invalidate_video_map();
+            }
             Err(error) => {
                 self.model.tag_path = None;
                 self.model.tag_load_error = Some(error.clone());

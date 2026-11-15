@@ -67,16 +67,14 @@ impl Events {
         }
         self.revision += 1;
         if value["event"] == "state" {
-            // Cache this once when IPC publishes state. Map polling then reads
-            // a scalar instead of cloning and serializing every media item.
+            // The controller advances mapRevision when media/metadata changes.
+            // Playback events need only scalar comparisons, never an items scan.
             if self.state.as_ref().is_none_or(|(_, previous)| {
                 [
                     "projectRoot",
                     "projectGeneration",
                     "selected",
-                    "dimensions",
-                    "rules",
-                    "items",
+                    "mapRevision",
                 ]
                 .iter()
                 .any(|key| previous[key] != value["state"][key])
@@ -826,9 +824,7 @@ mod tests {
             "projectRoot",
             "projectGeneration",
             "selected",
-            "dimensions",
-            "rules",
-            "items",
+            "mapRevision",
         ] {
             let mut state = events.snapshot()["state"].clone();
             state[key] = json!(1);

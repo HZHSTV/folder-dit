@@ -822,6 +822,56 @@ fn ipc_snapshot_preserves_tree_order_and_invalid_duration_state() {
     execute(&mut session, json!({"type": "filters", "query": "no match", "tagQuery": "", "dateFrom": "", "dateTo": "", "expectedRevision":state["filterRevision"]})).unwrap();
     assert_eq!(session.snapshot()["visibleIndices"], json!([]));
 }
+
+#[test]
+fn map_revision_tracks_persisted_edits_and_probe_results_not_playback() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let initial = session.snapshot()["mapRevision"].clone();
+    for tick in 1..50 {
+        session.controller.model.preview_seconds = f64::from(tick) / 10.0;
+        assert_eq!(session.snapshot()["mapRevision"], initial);
+    }
+    execute(&mut session, json!({"type":"save_rule","rule":{
+        "id":0,"tree":"category","parent":null,"name":"Running","shortcut":"A","order":0,"ignoreShortMedia":null
+    }})).unwrap();
+    let rule_revision = session.snapshot()["mapRevision"].clone();
+    assert_ne!(rule_revision, initial);
+    let id = session.controller.model.tags.rules[0].id;
+    execute(&mut session, json!({"type":"apply_tag","id":id})).unwrap();
+    let assigned = session.snapshot()["mapRevision"].clone();
+    assert_ne!(assigned, rule_revision);
+    // Failed persistence must not publish a change that never reached the model.
+    session.controller.model.tag_path = Some(fixture.0.clone());
+    session.controller.clear_tag(
+        std::path::Path::new("source.mp4"),
+        folder::tagging::TagTree::Category,
+    );
+    assert_eq!(session.snapshot()["mapRevision"], assigned);
+    session.controller.model.tag_path = Some(fixture.0.join(".dit-folder/project.lbug"));
+    let path = fixture.0.join("source.mp4");
+    let generation = session.controller.model.scan_generation;
+    let mut metadata = session.controller.model.items[0].metadata.clone().unwrap();
+    metadata.duration_seconds = Some(20.0);
+    session
+        .controller
+        .pending_probes
+        .insert(path.clone(), generation);
+    session
+        .controller
+        .finish_video_probe(generation, &path, Ok(metadata.clone()));
+    let probed = session.snapshot()["mapRevision"].clone();
+    assert_ne!(probed, assigned);
+    assert_eq!(session.snapshot()["items"][0]["duration"], 20.0);
+    session
+        .controller
+        .finish_video_probe(generation, &path, Ok(metadata));
+    assert_eq!(
+        session.snapshot()["mapRevision"],
+        probed,
+        "stale probe ignored"
+    );
+}
 #[test]
 fn ipc_dialogs_block_keyboard_transitions() {
     let fixture = Fixture::new();

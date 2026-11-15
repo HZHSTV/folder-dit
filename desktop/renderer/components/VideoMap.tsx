@@ -30,7 +30,8 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
   useEffect(() => { if (!state.dimensions.some((d) => d.id === dimension)) setDimension(state.dimensions[0]?.id ?? "category"); }, [state.dimensions, dimension]);
   useEffect(() => { setOrder(state?.dimensions.slice(0, 2).map((d) => d.id) ?? []); setCollapsed(new Set()); }, [state?.projectGeneration]);
   const project = state?.projectRoot?.replaceAll("\\", "/").split("/").at(-1) ?? t("No project", "尚未打开项目");
-  const selected = state?.items.find((v) => v.index === state.selected && v.mediaType === "video");
+  const selectedItem = state.items[state.selected ?? -1];
+  const selected = selectedItem?.mediaType === "video" ? selectedItem : undefined;
   const availableDimensions = state?.dimensions.filter((d) => !order.includes(d.id)) ?? [];
   const projectionKey = mapProjectionKey(state);
   const graph = useMemo(() => {

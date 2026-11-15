@@ -1,18 +1,9 @@
 import type { AppState, MediaItem, TagRule, TagTree } from "../shared/protocol";
 import { sortedRules } from "./format";
 
-/** Snapshot arrays are recreated by playback polling. Key only the tree inputs. */
+/** The controller invalidates media/metadata inputs; playback needs no array scan. */
 export function mapProjectionKey(state: AppState): string {
-  return JSON.stringify([
-    state.projectGeneration,
-    state.dimensions.map(({ id, name, order }) => [id, name, order]),
-    state.rules.map(({ id, tree, parent, name, order }) => [id, tree, parent, name, order]),
-    state.items.filter((item) => item.mediaType === "video").map((item) => [
-      item.index, item.mediaId, item.name, item.displayLabel, item.path,
-      Object.entries(item.assignments).sort(([a], [b]) => a.localeCompare(b))
-        .map(([dimension, path]) => [dimension, path?.at(-1)]),
-    ]),
-  ]);
+  return JSON.stringify([state.projectGeneration, state.mapRevision]);
 }
 
 /** Keep sibling groups independent of scan order, with unassigned videos last. */

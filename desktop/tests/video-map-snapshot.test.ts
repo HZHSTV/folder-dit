@@ -47,7 +47,7 @@ test("playback snapshots reuse map layout while selection and changed tree input
     },
   });
   let state = {
-    projectGeneration: 1, projectRoot: "/Sports", selected: 0, preview: { seconds: 0 },
+    projectGeneration: 1, projectRoot: "/Sports", mapRevision: "0", selected: 0, preview: { seconds: 0 },
     dimensions: [{ id: "category", name: "Sport", order: 0 }],
     rules: [{ id: 1, tree: "category", name: "Running", parent: null, order: 0 }],
     items: [0, 1].map((index) => ({ index, mediaId: index + 1, name: `race${index}.mp4`,
@@ -67,6 +67,12 @@ test("playback snapshots reuse map layout while selection and changed tree input
   find(render(), (node) => node.props["aria-label"] === "Add grouping dimension")!.props.onChange("category");
   render();
   const beforePlayback = layouts;
+  // The key reads producer revisions, not any recreated media/rule arrays.
+  const scalarState = new Proxy(state, { get(target, property, receiver) {
+    assert.ok(!["items", "rules", "dimensions"].includes(String(property)));
+    return Reflect.get(target, property, receiver);
+  } });
+  assert.equal(videoMap.mapProjectionKey(scalarState as any), videoMap.mapProjectionKey(state as any));
   for (let tick = 1; tick <= 50; tick++) {
     state = structuredClone(state);
     state.preview.seconds = tick / 10;
@@ -81,11 +87,11 @@ test("playback snapshots reuse map layout while selection and changed tree input
     () => { state.items[1]!.displayLabel = "Finish"; },
     () => { state.rules[0]!.name = "Sprint"; },
     () => { state.dimensions[0]!.name = "Event"; },
-    () => { state.items.reverse(); },
+    () => { state.items.reverse().forEach((item, index) => { item.index = index; }); },
     () => { state.items[0]!.path = "day2/race1.mp4"; },
     () => { state.projectGeneration++; },
   ]) {
-    const before = layouts; change(); render();
+    const before = layouts; change(); state.mapRevision = String(Number(state.mapRevision) + 1); render();
     assert.equal(layouts, before + 1);
   }
   const first = (tree: Node) => find(tree, (node) => node.type === "g" && node.props["aria-label"] === "race0.mp4")!;
