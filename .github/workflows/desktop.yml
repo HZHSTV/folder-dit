@@ -91,6 +91,8 @@ jobs:
           prefix-key: folder-desktop-v1
           key: ${{ matrix.platform }}-${{ matrix.arch }}
           cache-bin: 'false'
+          # Preserve the expensive native dependency build if a later check fails.
+          cache-on-failure: ${{ matrix.platform == 'windows' }}
 
       - name: Install FFmpeg tools on macOS
         if: runner.os == 'macOS'
