@@ -39,6 +39,7 @@ impl Default for FolderApp {
 pub(crate) struct ViewState {
     pub(crate) active_dimension: Option<TagTree>,
     pub(crate) dimension_name: String,
+    pub(crate) dimension_edit: Option<DimensionEdit>,
     pub(crate) tools_open: bool,
     pub(crate) tools_dismissed: bool,
     pub(crate) text_input_focused: bool,
@@ -47,6 +48,11 @@ pub(crate) struct ViewState {
     pub(crate) playback_texture: Option<egui::TextureHandle>,
     pub(crate) thumbnails: std::collections::HashMap<PathBuf, egui::TextureHandle>,
     pub(crate) tag_merge_confirmation: Option<TagMergeConfirmation>,
+}
+pub(crate) struct DimensionEdit {
+    pub(crate) generation: u64,
+    pub(crate) revision: String,
+    pub(crate) dimension: folder::tagging::TagDimension,
 }
 pub(crate) struct TagMergeConfirmation {
     generation: u64,

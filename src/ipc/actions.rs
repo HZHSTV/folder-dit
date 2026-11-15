@@ -342,20 +342,16 @@ impl Session {
                 expected_revision,
             } => {
                 self.require_tags()?;
-                if expected_revision != self.controller.model.tags.rules_revision() {
-                    return Err("标签规则已更新，请重新加载".into());
-                }
-                let mut next = self.controller.model.tags.clone();
-                next.upsert_dimension(folder::tagging::TagDimension {
-                    id: id
-                        .map(Into::into)
-                        .unwrap_or(folder::tagging::TagTree::Dimension(0)),
-                    name,
-                    order,
-                })?;
-                if !self.controller.commit_tags(next) {
-                    return Err(self.controller.model.message.clone());
-                }
+                self.controller.save_dimension(
+                    folder::tagging::TagDimension {
+                        id: id
+                            .map(Into::into)
+                            .unwrap_or(folder::tagging::TagTree::Dimension(0)),
+                        name,
+                        order,
+                    },
+                    &expected_revision,
+                )?;
             }
             Command::SaveRule { rule } => {
                 self.require_tags()?;

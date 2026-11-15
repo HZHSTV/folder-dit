@@ -244,7 +244,7 @@ impl Controller {
                 .iter()
                 .any(|old| old.id == draft.id && old.shortcut == draft.shortcut)
         {
-            Err("I / O 已用于视频范围标记，请选择其他快捷键".into())
+            Err("Ctrl/Command+R/D/I/O 已用于应用操作，请选择其他标签快捷键".into())
         } else {
             next.upsert(draft)
         };

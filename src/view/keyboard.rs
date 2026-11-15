@@ -90,8 +90,7 @@ impl FolderApp {
                 .collect()
         });
         for shortcut in shortcuts {
-            if timeline_focused {
-                self.controller.apply_range_shortcut(&shortcut);
+            if timeline_focused && self.controller.apply_range_shortcut(&shortcut) {
                 return;
             }
             if !folder::tagging::is_reserved_shortcut(&shortcut) {
