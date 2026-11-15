@@ -182,9 +182,9 @@ impl VideoMapController {
                 let error = result.err();
                 context = client.snapshot();
                 let snapshot = project_snapshot(&context);
-                // Ignore unrelated playback revisions while still publishing the
-                // exact guard envelope paired with each map update.
-                let signature = serde_json::to_string(&json!([context["state"]["projectGeneration"],context["state"]["selected"],context["state"]["dimensions"],context["state"]["rules"],context["state"]["items"]])).unwrap();
+                // Ignore autonomous playback ticks, but refresh command guards
+                // after shared commands even when the projection is unchanged.
+                let signature = serde_json::to_string(&json!([context["session"]["commandRevision"],context["state"]["projectGeneration"],context["state"]["selected"],context["state"]["dimensions"],context["state"]["rules"],context["state"]["items"]])).unwrap();
                 if last.as_ref() != Some(&signature) {
                     *published.lock().unwrap() = context.clone();
                     last = Some(signature);
