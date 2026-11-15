@@ -20,6 +20,7 @@ struct ProjectScope {
 #[derive(Default)]
 pub(super) struct Events {
     revision: u64,
+    map_revision: u64,
     state: Option<(u64, Value)>,
     images: VecDeque<(u64, Value)>,
     error: Option<String>,
@@ -66,6 +67,22 @@ impl Events {
         }
         self.revision += 1;
         if value["event"] == "state" {
+            // Cache this once when IPC publishes state. Map polling then reads
+            // a scalar instead of cloning and serializing every media item.
+            if self.state.as_ref().is_none_or(|(_, previous)| {
+                [
+                    "projectRoot",
+                    "projectGeneration",
+                    "selected",
+                    "dimensions",
+                    "rules",
+                    "items",
+                ]
+                .iter()
+                .any(|key| previous[key] != value["state"][key])
+            }) {
+                self.map_revision = self.revision;
+            }
             if self.state.as_ref().is_some_and(|(_, previous)| {
                 previous["projectGeneration"] != value["state"]["projectGeneration"]
             }) {
@@ -356,6 +373,27 @@ impl Bridge {
         capture_response(&self.events, kind, || {
             super::sharing::session(self, guest, addresses)
         })
+    }
+
+    #[cfg(all(
+        feature = "gpui-desktop",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    pub(super) fn map_snapshot(&self, previous: Option<(u64, u64)>) -> Option<((u64, u64), Value)> {
+        // Match command -> events lock order and capture the guard with its
+        // state. No state is copied for unchanged projection/command revisions.
+        let _serial = self.command_gate.lock().unwrap();
+        let events = self.events.lock().unwrap();
+        let revision = (
+            events.map_revision,
+            self.command_revision.load(Ordering::Acquire),
+        );
+        if previous == Some(revision) {
+            return None;
+        }
+        let mut snapshot = events.snapshot();
+        snapshot["session"] = json!({"commandRevision": revision.1});
+        Some((revision, snapshot))
     }
 
     pub(super) fn touch(&self) {
@@ -770,6 +808,7 @@ mod tests {
         assert_eq!(events.since(0)["stateRevision"], 0);
         events.accept(json!({"event":"state","state":{"preview":{"seconds":1}}}));
         let delayed = events.snapshot();
+        let map_revision = events.map_revision;
         // Preview ticks need no command acknowledgement or commandRevision
         // change, but must make the previously captured response distinguishable.
         events.accept(json!({"event":"state","state":{"preview":{"seconds":5}}}));
@@ -779,6 +818,27 @@ mod tests {
         assert_eq!(current["stateRevision"], 2);
         assert_eq!(current["state"]["preview"]["seconds"], 5);
         assert_eq!(events.since(0)["stateRevision"], current["stateRevision"]);
+        assert_eq!(
+            events.map_revision, map_revision,
+            "playback does not rebuild the map"
+        );
+        for key in [
+            "projectRoot",
+            "projectGeneration",
+            "selected",
+            "dimensions",
+            "rules",
+            "items",
+        ] {
+            let mut state = events.snapshot()["state"].clone();
+            state[key] = json!(1);
+            events.accept(json!({"event":"state", "state":state}));
+            assert_eq!(
+                events.map_revision,
+                events.state_revision(),
+                "{key} refreshes the map"
+            );
+        }
     }
 
     #[test]

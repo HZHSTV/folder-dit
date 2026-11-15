@@ -26,6 +26,35 @@ const DEFAULT_ZOOM: f32 = 0.85;
 static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
+enum MapCommand {
+    Loading,
+    Idle,
+    Select,
+    Edit(Change),
+}
+
+impl MapCommand {
+    fn pending(&self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+
+    /// Only a successful command acknowledgement may clear an input draft.
+    fn accept(&mut self, result: Option<Result<(), String>>) -> Result<Option<Change>, String> {
+        let Some(result) = result else {
+            if matches!(self, Self::Loading) {
+                *self = Self::Idle;
+            }
+            return Ok(None);
+        };
+        let previous = std::mem::replace(self, Self::Idle);
+        result?;
+        Ok(match previous {
+            Self::Edit(change) => Some(change),
+            _ => None,
+        })
+    }
+}
+
 #[derive(Default)]
 struct MapPan {
     offset: Point<Pixels>,
@@ -233,6 +262,7 @@ fn open_controller(
 pub(super) struct VideoMapView {
     controller: VideoMapController,
     snapshot: Option<Snapshot>,
+    project_state: Option<serde_json::Value>,
     project_generation: Option<u64>,
     tree: Option<MapNode>,
     order: Vec<String>,
@@ -245,9 +275,8 @@ pub(super) struct VideoMapView {
     zoom: f32,
     map_size: gpui::Size<Pixels>,
     english: bool,
-    pending: bool,
+    command: MapCommand,
     closing: bool,
-    submitted: Option<Change>,
     error: Option<String>,
     task: Option<Task<()>>,
 }
@@ -286,6 +315,7 @@ impl VideoMapView {
         let mut view = Self {
             controller,
             snapshot: None,
+            project_state: None,
             project_generation: None,
             tree: None,
             order: vec!["day".into(), "sport".into()],
@@ -310,9 +340,8 @@ impl VideoMapView {
             zoom: DEFAULT_ZOOM,
             map_size: gpui::Size::default(),
             english,
-            pending: true,
+            command: MapCommand::Loading,
             closing: false,
-            submitted: None,
             error: None,
             task: None,
         };
@@ -351,13 +380,12 @@ impl VideoMapView {
             return;
         }
         loop {
-            let result = match self.controller.events.try_recv() {
+            let update = match self.controller.events.try_recv() {
                 Ok(result) => result,
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    if self.pending {
-                        self.pending = false;
-                        self.submitted = None;
+                    if self.command.pending() {
+                        self.command = MapCommand::Idle;
                         self.error = Some(
                             self.t("The graph worker stopped.", "图数据库工作线程已停止。")
                                 .into(),
@@ -367,10 +395,12 @@ impl VideoMapView {
                     break;
                 }
             };
-            self.pending = false;
-            match result {
+            let completed = update.command_result.is_some();
+            let submitted = self.command.accept(update.command_result);
+            match update.snapshot {
                 Ok(snapshot) => {
-                    if let Some(envelope) = self.controller.project_state() {
+                    self.project_state = update.project;
+                    if let Some(envelope) = &self.project_state {
                         let state = &envelope["state"];
                         let generation = state["projectGeneration"].as_u64();
                         if generation != self.project_generation {
@@ -402,28 +432,34 @@ impl VideoMapView {
                             })
                             .unwrap_or_default();
                     }
-                    match self.submitted.take() {
-                        Some(Change::AddDimension { .. }) => {
-                            if let Some(dimension) = snapshot.dimensions.last() {
+                    match &submitted {
+                        Ok(Some(Change::AddDimension { name })) => {
+                            if let Some(dimension) =
+                                snapshot.dimensions.iter().find(|d| d.name == name.trim())
+                            {
                                 self.editing_dimension = dimension.id.clone();
                             }
                             self.dimension_input
                                 .update(cx, |input, cx| input.set_value("", window, cx));
                         }
-                        Some(Change::AddValue { .. }) => {
+                        Ok(Some(Change::AddValue { .. })) => {
                             self.value_input
                                 .update(cx, |input, cx| input.set_value("", window, cx));
                         }
                         _ => {}
                     }
                     self.snapshot = Some(snapshot);
-                    self.error = None;
+                    if completed && submitted.is_ok() {
+                        self.error = None;
+                    }
                     self.rebuild();
                 }
                 Err(error) => {
-                    self.submitted = None;
                     self.error = Some(error);
                 }
+            }
+            if let Err(error) = submitted {
+                self.error = Some(error);
             }
             cx.notify();
         }
@@ -458,7 +494,7 @@ impl VideoMapView {
     }
 
     fn submit(&mut self, change: Change, cx: &mut Context<Self>) {
-        if self.pending || self.closing {
+        if self.command.pending() || self.closing {
             return;
         }
         if let Some(snapshot) = &self.snapshot {
@@ -467,8 +503,7 @@ impl VideoMapView {
                 .and_then(|_| self.controller.apply(snapshot.revision, change.clone()))
             {
                 Ok(()) => {
-                    self.pending = true;
-                    self.submitted = Some(change);
+                    self.command = MapCommand::Edit(change);
                     self.error = None;
                 }
                 Err(error) => self.error = Some(error),
@@ -478,8 +513,8 @@ impl VideoMapView {
     }
 
     fn project_title(&self) -> String {
-        self.controller
-            .project_state()
+        self.project_state
+            .as_ref()
             .and_then(|v| {
                 v["state"]["projectRoot"].as_str().map(|s| {
                     std::path::Path::new(s)
@@ -740,13 +775,13 @@ impl VideoMapView {
             .child(
                 Input::new(&self.dimension_input)
                     .small()
-                    .disabled(self.pending),
+                    .disabled(self.command.pending()),
             )
             .child(
                 Button::new("add-dimension")
                     .label(self.t("Add dimension", "添加维度"))
                     .small()
-                    .disabled(self.pending)
+                    .disabled(self.command.pending())
                     .on_click(cx.listener(|this, _, _, cx| {
                         let name = this.dimension_input.read(cx).value().to_string();
                         this.submit(Change::AddDimension { name }, cx);
@@ -778,12 +813,16 @@ impl VideoMapView {
                                 .child(value.label.clone())
                         })),
                 )
-                .child(Input::new(&self.value_input).small().disabled(self.pending))
+                .child(
+                    Input::new(&self.value_input)
+                        .small()
+                        .disabled(self.command.pending()),
+                )
                 .child(
                     Button::new("add-value")
                         .label(self.t("Add value", "添加值"))
                         .small()
-                        .disabled(self.pending)
+                        .disabled(self.command.pending())
                         .on_click(cx.listener(|this, _, _, cx| {
                             let label = this.value_input.read(cx).value().to_string();
                             this.submit(
@@ -854,7 +893,7 @@ impl VideoMapView {
                         ))
                         .small()
                         .selected(assigned)
-                        .disabled(self.pending)
+                        .disabled(self.command.pending())
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.submit(change.clone(), cx)),
                         ),
@@ -1026,6 +1065,8 @@ impl VideoMapView {
                     })
                     .cursor(if self.pan.dragging() {
                         CursorStyle::ClosedHand
+                    } else if leaf && self.command.pending() {
+                        CursorStyle::Arrow
                     } else {
                         CursorStyle::PointingHand
                     })
@@ -1133,14 +1174,18 @@ impl VideoMapView {
     fn activate_node(&mut self, kind: &NodeKind, key: &str, cx: &mut Context<Self>) {
         match kind {
             NodeKind::Video(id) => {
-                if let Err(error) = self
+                if self.command.pending() || self.closing {
+                    return;
+                }
+                match self
                     .controller
                     .select(self.snapshot.as_ref().map_or(0, |s| s.revision), id.clone())
                 {
-                    self.error = Some(error);
-                }
-                if !self.controller.is_project() {
-                    self.selected = id.clone();
+                    Err(error) => self.error = Some(error),
+                    Ok(()) if self.controller.is_project() => {
+                        self.command = MapCommand::Select;
+                    }
+                    Ok(()) => self.selected = id.clone(),
                 }
             }
             _ => {
@@ -1346,7 +1391,7 @@ impl Render for VideoMapView {
                     .text_color(cx.theme().muted_foreground)
                     .child(if self.closing {
                         self.t("Closing Video Map…", "正在关闭视频地图…")
-                    } else if self.pending {
+                    } else if self.command.pending() {
                         self.t("Saving graph…", "正在保存图数据…")
                     } else if self.controller.is_project() {
                         self.t("Saved to project", "已保存到项目")
@@ -1367,9 +1412,45 @@ impl Render for VideoMapView {
 
 #[cfg(test)]
 mod tests {
-    use super::{MapPan, layout};
+    use super::{MapCommand, MapPan, layout};
+    use folder::video_map::Change;
     use gpui::{point, px};
     use std::collections::HashSet;
+
+    #[test]
+    fn map_refreshes_do_not_acknowledge_pending_edits_or_selections() {
+        let mut command = MapCommand::Loading;
+        assert!(command.accept(None).unwrap().is_none());
+        assert!(!command.pending());
+        command = MapCommand::Edit(Change::AddDimension {
+            name: "Draft".into(),
+        });
+        assert!(command.accept(None).unwrap().is_none());
+        assert!(command.pending());
+        assert!(matches!(command, MapCommand::Edit(_)));
+        assert_eq!(
+            command
+                .accept(Some(Err("Rules changed".into())))
+                .unwrap_err(),
+            "Rules changed"
+        );
+        assert!(!command.pending());
+        // A failed save never returns a draft for the view to clear. Only a
+        // later successful retry can clear it; idle snapshots cannot do so.
+        assert!(command.accept(None).unwrap().is_none());
+        command = MapCommand::Edit(Change::AddDimension {
+            name: "Draft".into(),
+        });
+        assert!(
+            matches!(command.accept(Some(Ok(()))).unwrap(), Some(Change::AddDimension { name }) if name == "Draft")
+        );
+        command = MapCommand::Select;
+        assert!(command.pending());
+        assert!(command.accept(None).unwrap().is_none());
+        assert!(command.pending());
+        assert!(command.accept(Some(Ok(()))).unwrap().is_none());
+        assert!(!command.pending());
+    }
 
     #[test]
     fn map_pan_moves_freely_and_does_not_turn_drags_into_node_clicks() {

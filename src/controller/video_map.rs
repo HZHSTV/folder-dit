@@ -33,10 +33,29 @@ enum MapRequest {
     Select(i64, String),
 }
 
+pub(crate) struct MapUpdate {
+    pub snapshot: Result<Snapshot, String>,
+    pub project: Option<serde_json::Value>,
+    /// None denotes a background refresh, not an acknowledgement of a UI edit.
+    pub command_result: Option<Result<(), String>>,
+}
+
+impl MapUpdate {
+    #[cfg(any(feature = "video-map-prototype", test))]
+    fn demo(snapshot: Result<Snapshot, String>, completed: bool) -> Self {
+        let command_result = completed.then(|| snapshot.as_ref().map(|_| ()).map_err(Clone::clone));
+        Self {
+            snapshot,
+            project: None,
+            command_result,
+        }
+    }
+}
+
 pub(crate) struct VideoMapController {
-    project: Option<Arc<Mutex<serde_json::Value>>>,
+    project: bool,
     commands: SyncSender<MapRequest>,
-    pub events: Receiver<Result<Snapshot, String>>,
+    pub events: Receiver<MapUpdate>,
     stop: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
 }
@@ -61,14 +80,19 @@ impl VideoMapController {
                         .map_err(|e| e.to_string())?;
                     let mut graph = GraphStore::open(&directory.path().join("meeting.lbug"))?;
                     // graph drops before directory, including on all error paths.
-                    let connected = updates.send(graph.snapshot()).is_ok();
+                    let connected = updates
+                        .send(MapUpdate::demo(graph.snapshot(), false))
+                        .is_ok();
                     while connected && !stopping.load(Ordering::Acquire) {
                         match requests.recv_timeout(Duration::from_millis(40)) {
                             Ok(MapRequest::Edit(revision, change)) => {
                                 if stopping.load(Ordering::Acquire) {
                                     break;
                                 }
-                                if updates.send(graph.apply(revision, change)).is_err() {
+                                if updates
+                                    .send(MapUpdate::demo(graph.apply(revision, change), true))
+                                    .is_err()
+                                {
                                     break;
                                 }
                             }
@@ -81,7 +105,9 @@ impl VideoMapController {
                     directory.close().map_err(|e| e.to_string())
                 })();
                 if let Err(error) = result
-                    && updates.send(Err(error.clone())).is_err()
+                    && updates
+                        .send(MapUpdate::demo(Err(error.clone()), false))
+                        .is_err()
                 {
                     eprintln!("Video Map worker: {error}");
                 }
@@ -102,7 +128,7 @@ impl VideoMapController {
         });
         *workers = active;
         Ok(Self {
-            project: None,
+            project: false,
             commands,
             events,
             stop,
@@ -111,12 +137,7 @@ impl VideoMapController {
     }
 
     pub fn is_project(&self) -> bool {
-        self.project.is_some()
-    }
-    pub fn project_state(&self) -> Option<serde_json::Value> {
         self.project
-            .as_ref()
-            .map(|state| state.lock().unwrap().clone())
     }
     pub fn select(&self, revision: i64, id: String) -> Result<(), String> {
         if self.is_project() {
@@ -139,8 +160,6 @@ impl VideoMapController {
         let finished = Arc::new(AtomicBool::new(false));
         let completion = Completion(Arc::clone(&finished));
         let stopping = Arc::clone(&stop);
-        let state = Arc::new(Mutex::new(Value::Null));
-        let published = Arc::clone(&state);
         let join = thread::Builder::new().name("project-video-map".into()).spawn(move || {
             let _completion = completion;
             let mut context = Value::Null;
@@ -172,28 +191,25 @@ impl VideoMapController {
                                 }
                             }
                         })();
-                        command.and_then(|command| client.command(command, &context))
+                        Some(command.and_then(|command| client.command(command, &context)))
                     }
                     // An idle timeout still falls through to snapshot publication:
                     // the first frame and Preview edits need no map command.
-                    Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 };
-                let error = result.err();
-                context = client.snapshot();
-                let snapshot = project_snapshot(&context);
-                // Ignore autonomous playback ticks, but refresh command guards
-                // after shared commands even when the projection is unchanged.
-                let signature = serde_json::to_string(&json!([context["session"]["commandRevision"],context["state"]["projectGeneration"],context["state"]["selected"],context["state"]["dimensions"],context["state"]["rules"],context["state"]["items"]])).unwrap();
-                if last.as_ref() != Some(&signature) {
-                    *published.lock().unwrap() = context.clone();
-                    last = Some(signature);
-                    if updates.send(Ok(snapshot)).is_err() { break; }
-                } else {
-                    // Edits are guarded by the snapshot actually displayed.
-                    context = published.lock().unwrap().clone();
+                // The host caches projection and command revisions. Idle
+                // playback polls neither copy nor serialize the media array.
+                if let Some((revision, latest)) = client.snapshot(last) {
+                    context = latest;
+                    last = Some(revision);
+                    if updates.send(MapUpdate {
+                        snapshot: Ok(project_snapshot(&context)),
+                        project: Some(context.clone()),
+                        command_result: result,
+                    }).is_err() { break; }
                 }
-                if let Some(error) = error { let _ = updates.send(Err(error)); }
+                // Unchanged idle refreshes retain the context actually displayed.
             }
         }).map_err(|e| e.to_string())?;
         WORKERS.lock().unwrap().push(Worker {
@@ -201,7 +217,7 @@ impl VideoMapController {
             join,
         });
         Ok(Self {
-            project: Some(state),
+            project: true,
             commands,
             events,
             stop,
@@ -389,11 +405,12 @@ mod tests {
     #[test]
     fn isolated_worker_applies_edits_and_joins() {
         let controller = VideoMapController::start().unwrap();
-        let snapshot = controller
+        let initial = controller
             .events
             .recv_timeout(Duration::from_secs(30))
-            .unwrap()
             .unwrap();
+        assert!(initial.command_result.is_none());
+        let snapshot = initial.snapshot.unwrap();
         controller
             .apply(
                 snapshot.revision,
@@ -405,9 +422,26 @@ mod tests {
         let next = controller
             .events
             .recv_timeout(Duration::from_secs(10))
-            .unwrap()
             .unwrap();
-        assert_eq!(next.dimensions.last().unwrap().name, "Team");
+        assert_eq!(next.command_result, Some(Ok(())));
+        assert_eq!(
+            next.snapshot.unwrap().dimensions.last().unwrap().name,
+            "Team"
+        );
+        controller
+            .apply(
+                snapshot.revision,
+                Change::AddDimension {
+                    name: "Stale draft".into(),
+                },
+            )
+            .unwrap();
+        let rejected = controller
+            .events
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        assert!(rejected.command_result.unwrap().is_err());
+        assert!(rejected.snapshot.is_err());
         controller.stop();
         shutdown();
         assert!(controller.is_finished());
