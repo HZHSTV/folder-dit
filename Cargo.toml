@@ -43,6 +43,17 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_Threading"] }
 
+# lbug's CMake build infers Release from nonzero optimization + no debug info.
+# Its unoptimized C++ archive exceeds MSVC's 4 GiB COFF limit; optimize only
+# this dependency so application code and test assertions retain dev settings.
+[profile.dev.package.lbug]
+opt-level = 1
+debug = false
+
+[profile.test.package.lbug]
+opt-level = 1
+debug = false
+
 [patch.crates-io]
 # gpui-pre-util 0.3.12 uses slice::as_array, which is unavailable on Rust 1.91.
 gpui-pre-util = { path = "vendor/gpui-pre-util" }
