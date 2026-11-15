@@ -401,6 +401,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
         </Modal>
         {state && rulesOpen && (
           <RulesDialog
+            key={state.projectGeneration}
             state={state}
             nativeAction={nativeAction}
             close={() => setRulesOpen(false)}

@@ -13,7 +13,7 @@ type Node = { type: string; props: Record<string, any> };
 
 // Run the actual dialog handlers with controlled hook commits and native-picker
 // completion, without opening a real system dialog in the test runner.
-function mount(importPreset: () => Promise<boolean>) {
+function mount(importPreset: () => Promise<boolean>, command: (value: unknown) => Promise<void> = async () => {}) {
   const slots: any[] = [];
   let index = 0;
   const react = {
@@ -30,7 +30,7 @@ function mount(importPreset: () => Promise<boolean>) {
   const module = { exports: {} as { RulesDialog: (props: unknown) => Node } };
   vm.runInNewContext(component, {
     module, exports: module.exports, Error,
-    window: { folder: { importPreset } },
+    window: { folder: { importPreset, command } },
     require(name: string) {
       const imports: Record<string, unknown> = {
         react, "react/jsx-runtime": { jsx, jsxs: jsx },
@@ -51,10 +51,12 @@ function mount(importPreset: () => Promise<boolean>) {
       const found = find(type, label, child); if (found) return found;
     }
   }
-  function render() {
+  let state = { dimensions: [{id:"category",name:"Category",order:0},{id:"shot",name:"Shot",order:1}], rules: [], rulesRevision: "1", projectGeneration: 1 };
+  function render(next?: Partial<typeof state>) {
+    state = { ...state, ...next };
     index = 0;
     tree = module.exports.RulesDialog({
-      state: { dimensions: [{id:"category",name:"Category",order:0},{id:"shot",name:"Shot",order:1}], rules: [], rulesRevision: "1", projectGeneration: 1 },
+      state,
       nativeAction: <T>(action: () => Promise<T>) => action(), close() {},
     });
   }
@@ -86,4 +88,26 @@ test("a preset import does not clear a newer edit made while the picker is pendi
   await new Promise<void>((resolve) => setImmediate(resolve));
   view.render();
   assert.equal(view.name(), "Newer draft");
+});
+
+test("dimension rename keeps the revision from edit start and retains a rejected draft", async () => {
+  const commands: any[] = [];
+  const view = mount(async () => false, async (command) => {
+    commands.push(command);
+    throw new Error("Rules changed; reload before saving");
+  });
+  view.find("Select", "Edit dimension")!.props.onChange("category");
+  view.render();
+  view.find("Input", "Dimension name")!.props.onChange({ target: { value: "My sport" } });
+  view.render({ rulesRevision: "2", dimensions: [{ id: "category", name: "Collaborator's sport", order: 5 }] });
+  view.find("Button", "保存")!.props.onClick();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  view.render();
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].id, "category");
+  assert.equal(commands[0].name, "My sport");
+  assert.equal(commands[0].expectedRevision, "1");
+  assert.equal(commands[0].order, 0);
+  assert.equal(view.find("Input", "Dimension name")!.props.value, "My sport");
+  assert.equal(view.find("Alert")!.props.title, "Rules changed; reload before saving");
 });

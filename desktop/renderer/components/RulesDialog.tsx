@@ -41,7 +41,7 @@ export function RulesDialog({
 }) {
   const { t, locale } = useI18n();
   const [dimensionName, setDimensionName] = useState("");
-  const [dimensionEdit, setDimensionEdit] = useState<TagTree | null>(null);
+  const [dimensionEdit, setDimensionEdit] = useState<{ id: TagTree; order: number; revision: string } | null>(null);
   const [draft, setDraft] = useState<TagRule>(blank());
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);
@@ -130,10 +130,10 @@ export function RulesDialog({
     >
       <p className="dialog-help">{locale === "en" ? "Create dimensions in any order. Plain letter shortcuts belong to the active dimension; the same letter can be reused in another dimension. App commands use Ctrl/Command." : "按需创建维度。普通字母快捷键只作用于当前维度，可在不同维度重复使用。应用操作使用 Ctrl/Command。"}</p>
       <div className="dimension-editor">
-        <Select value={dimensionEdit ?? "new"} options={[{ value: "new", label: locale === "en" ? "New dimension" : "新建维度" }, ...state.dimensions.map((d) => ({ value: d.id, label: d.name }))]} onChange={(value) => { const d = state.dimensions.find((d) => d.id === value); setDimensionEdit(d?.id ?? null); setDimensionName(d?.name ?? ""); }} />
-        <Input aria-label={locale === "en" ? "Dimension name" : "维度名称"} placeholder={locale === "en" ? "Day, Sport, Athlete…" : "日期、运动、运动员…"} value={dimensionName} onChange={(e) => setDimensionName(e.target.value)} maxLength={128} />
+        <Select disabled={saving} aria-label={locale === "en" ? "Edit dimension" : "编辑维度"} value={dimensionEdit?.id ?? "new"} options={[{ value: "new", label: locale === "en" ? "New dimension" : "新建维度" }, ...state.dimensions.map((d) => ({ value: d.id, label: d.name }))]} onChange={(value) => { const d = state.dimensions.find((d) => d.id === value); setDimensionEdit(d ? { id: d.id, order: d.order, revision: state.rulesRevision } : null); setDimensionName(d?.name ?? ""); }} />
+        <Input disabled={saving} aria-label={locale === "en" ? "Dimension name" : "维度名称"} placeholder={locale === "en" ? "Day, Sport, Athlete…" : "日期、运动、运动员…"} value={dimensionName} onChange={(e) => setDimensionName(e.target.value)} maxLength={128} />
         <Button disabled={saving || !dimensionName.trim()} onClick={() => { void perform(async () => {
-          await window.folder.command({ type: "save_dimension", id: dimensionEdit, name: dimensionName, order: state.dimensions.find((d) => d.id === dimensionEdit)?.order ?? state.dimensions.length, expectedRevision: state.rulesRevision });
+          await window.folder.command({ type: "save_dimension", id: dimensionEdit?.id ?? null, name: dimensionName, order: dimensionEdit?.order ?? state.dimensions.length, expectedRevision: dimensionEdit?.revision ?? state.rulesRevision });
           setDimensionName(""); setDimensionEdit(null);
         }); }}>{dimensionEdit ? t("保存") : (locale === "en" ? "Add dimension" : "添加维度")}</Button>
       </div>

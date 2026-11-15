@@ -386,8 +386,7 @@ impl FolderApp {
                             ui.add_space(12.0);
                             ui.heading("分类与镜头标记");
                             let dimensions = self.controller.model.tags.dimensions.clone();
-                            let mut active =
-                                self.view.active_dimension.unwrap_or(TagTree::Category);
+                            let mut active = self.active_dimension();
                             egui::ScrollArea::horizontal()
                                 .id_salt("dimensions")
                                 .show(ui, |ui| {

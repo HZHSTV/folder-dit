@@ -484,10 +484,14 @@ impl Desktop {
             let title = dimension["name"].as_str().unwrap_or_default().to_owned();
             let key = tree.clone();
             let edit_id = tree.clone();
-            let edit_name = title.clone();
             list = list.child(dialog_row().px_2().justify_between().child(title)
                 .child(dialog_action(SharedString::from(format!("edit-dimension-{tree}"))).small().label(self.t("Edit", "编辑")).on_click(cx.listener(move |this, _, window, cx| {
-                    this.editing_dimension = Some(edit_id.clone()); this.set_value("dimension", edit_name.clone(), window, cx); cx.notify();
+                    if let Some(dimension) = this.state()["dimensions"].as_array().into_iter().flatten().find(|d| d["id"] == edit_id) {
+                        let name = dimension["name"].as_str().unwrap_or_default().to_owned();
+                        this.editing_dimension = Some((edit_id.clone(), this.snapshot.clone()));
+                        this.set_value("dimension", name, window, cx);
+                    }
+                    cx.notify();
                 })))
                 .child(dialog_action(SharedString::from(format!("new-{tree}"))).small().label(self.t("+ Label", "+ 标签")).on_click(cx.listener(move |this, _, window, cx| {
                     this.edit_rule(json!({"id":0,"tree":key,"parent":null,"name":"","shortcut":null,"order":0,"ignoreShortMedia":null}),window,cx);
@@ -619,9 +623,13 @@ impl Desktop {
                 .child(Input::new(&self.inputs["dimension"]).h(px(36.)).flex_1())
                 .child(dialog_action("save-dimension").label(if self.editing_dimension.is_some() { self.t("Save dimension", "保存维度") } else { self.t("Add dimension", "添加维度") }).on_click(cx.listener(|this, _, window, cx| {
                     let name = this.value("dimension", cx);
-                    let order = this.state()["dimensions"].as_array().into_iter().flatten().find(|d| d["id"].as_str() == this.editing_dimension.as_deref()).and_then(|d| d["order"].as_u64()).unwrap_or_else(|| this.state()["dimensions"].as_array().map_or(0, Vec::len) as u64);
-                    if this.send(json!({"type":"save_dimension","id":this.editing_dimension,"name":name,"order":order,"expectedRevision":this.state()["rulesRevision"]})) {
-                        this.editing_dimension = None; this.set_value("dimension", "", window, cx);
+                    let id = this.editing_dimension.as_ref().map(|(id, _)| id.as_str());
+                    let context = this.editing_dimension.as_ref().map(|(_, context)| context).unwrap_or(&this.snapshot);
+                    let state = &context["state"];
+                    let order = state["dimensions"].as_array().into_iter().flatten().find(|d| d["id"].as_str() == id).and_then(|d| d["order"].as_u64()).unwrap_or_else(|| state["dimensions"].as_array().map_or(0, Vec::len) as u64);
+                    match this.host.command(json!({"type":"save_dimension","id":id,"name":name,"order":order,"expectedRevision":state["rulesRevision"]}), context) {
+                        Ok(()) => { this.editing_dimension = None; this.set_value("dimension", "", window, cx); }
+                        Err(error) => this.error = Some(error),
                     }
                     cx.notify();
                 })))

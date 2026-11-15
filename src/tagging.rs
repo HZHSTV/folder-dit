@@ -222,7 +222,10 @@ impl TagStore {
             let verified = Self::load_project_readonly(&staged)?;
             source.verify_migration(&verified)?;
         }
-        fs::File::open(&staged)
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&staged)
             .and_then(|f| f.sync_all())
             .map_err(|e| e.to_string())?;
         crate::file_ops::publish_file_without_overwrite(&staged, destination)

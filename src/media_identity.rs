@@ -254,7 +254,7 @@ pub fn reconcile_media_identities(
                 && store
                     .marks
                     .get(&path)
-                    .is_none_or(|mark| mark.category.is_empty() && mark.shot.is_empty())
+                    .is_none_or(|mark| mark.paths().iter().all(|(_, path)| path.is_empty()))
         });
         if (!known.contains(&path) || empty_placeholder)
             && let Some(candidates) = old_by_fingerprint.get(fingerprint)
@@ -618,22 +618,41 @@ mod tests {
     fn provisional_destination_with_user_metadata_is_never_merged_on_retry() {
         let fixture = Fixture::new();
         let old = fixture.file("old.mov", b"same file");
-        let mut store = tracked(&old);
         let new = fixture.file("new.mov", b"same file");
-        store
-            .media_records
-            .insert("new.mov".into(), MediaRecord::default());
-        store
-            .display_labels
-            .insert("new.mov".into(), "保留此标签".into());
-        let report = reconcile_media_identities(&mut store, &scan_media_identities(&[new]));
-        assert_eq!(report.relocated, 0);
-        assert_eq!(
-            store.display_label(Path::new("new.mov")),
-            Some("保留此标签")
-        );
-        assert_eq!(store.display_label(Path::new("old.mov")), Some("海边镜头"));
-        assert_eq!(report.fingerprinted, 1);
+        for custom_dimension_only in [false, true] {
+            let mut store = tracked(&old);
+            store
+                .media_records
+                .insert("new.mov".into(), MediaRecord::default());
+            if custom_dimension_only {
+                store.marks.insert(
+                    "new.mov".into(),
+                    TagMark {
+                        dimensions: HashMap::from([(7, vec![42])]),
+                        ..TagMark::default()
+                    },
+                );
+            } else {
+                store
+                    .display_labels
+                    .insert("new.mov".into(), "保留此标签".into());
+            }
+            let report = reconcile_media_identities(
+                &mut store,
+                &scan_media_identities(std::slice::from_ref(&new)),
+            );
+            assert_eq!(report.relocated, 0);
+            if custom_dimension_only {
+                assert_eq!(store.marks[Path::new("new.mov")].dimensions[&7], [42]);
+            } else {
+                assert_eq!(
+                    store.display_label(Path::new("new.mov")),
+                    Some("保留此标签")
+                );
+            }
+            assert_eq!(store.display_label(Path::new("old.mov")), Some("海边镜头"));
+            assert_eq!(report.fingerprinted, 1);
+        }
     }
 
     #[test]
