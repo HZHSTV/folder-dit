@@ -66,17 +66,26 @@ class RunnerTests(unittest.TestCase):
             process.wait.assert_called_once_with(timeout=5)
 
     def test_compile_failure_does_not_start_tests(self):
-        with patch.object(run_tests, "run_bounded", return_value=2) as execute:
-            self.assertEqual(run_tests.main(), 2)
-            execute.assert_called_once_with(["cargo", "test", "--locked", "--no-run"], 1800)
+        for platform in ("darwin", "win32"):
+            with self.subTest(platform=platform), \
+                    patch.object(run_tests.sys, "platform", platform), \
+                    patch.object(run_tests, "run_bounded", return_value=2) as execute:
+                self.assertEqual(run_tests.main(), 2)
+                options = ["--no-run", "-vv"] if platform == "win32" else ["--no-run"]
+                execute.assert_called_once_with(
+                    ["cargo", "test", "--locked", *options], 3600 if platform == "win32" else 1800,
+                )
 
     def test_all_tests_run_with_captured_failures_visible(self):
-        for all_features in (False, True):
-            with self.subTest(all_features=all_features), \
+        for platform, all_features in (("darwin", False), ("darwin", True), ("win32", True)):
+            with self.subTest(platform=platform, all_features=all_features), \
+                    patch.object(run_tests.sys, "platform", platform), \
                     patch.object(run_tests, "run_bounded", side_effect=[0, 0]) as execute:
                 self.assertEqual(run_tests.main(all_features), 0)
                 command = ["cargo", "test", "--locked"] + (["--all-features"] if all_features else [])
-                self.assertEqual(execute.call_args_list[0].args, ([*command, "--no-run"], 1800))
+                options = ["--no-run", "-vv"] if platform == "win32" else ["--no-run"]
+                self.assertEqual(execute.call_args_list[0].args,
+                                 ([*command, *options], 3600 if platform == "win32" else 1800))
                 self.assertEqual(execute.call_args.args, ([*command, "--", "--nocapture"], 600))
                 self.assertEqual(execute.call_args.kwargs, {"diagnostic_after": 60})
 
