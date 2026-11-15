@@ -547,7 +547,11 @@ fn timeline_focus_keeps_plain_labels_scoped_to_the_active_dimension() {
     let context = egui::Context::default();
     let timeline_id = egui::Id::new("label-test-timeline");
     app.view.timeline_slider_id = Some(timeline_id);
-    for tree in [TagTree::Category, TagTree::Shot] {
+    for (tree, expected_tree) in [
+        (TagTree::Category, TagTree::Category),
+        (TagTree::Shot, TagTree::Shot),
+        (TagTree::Dimension(999), TagTree::Category),
+    ] {
         app.view.active_dimension = Some(tree);
         for key in [egui::Key::A, egui::Key::I, egui::Key::O] {
             let _ = context.run(arrow_input(key, false, egui::Modifiers::NONE), |ctx| {
@@ -558,12 +562,13 @@ fn timeline_focus_keeps_plain_labels_scoped_to_the_active_dimension() {
                 .controller
                 .model
                 .tags
-                .shortcut_target_in(tree, key.name())
+                .shortcut_target_in(expected_tree, key.name())
                 .unwrap();
             assert_eq!(
-                app.controller.model.tags.marks[&path].path(tree),
+                app.controller.model.tags.marks[&path].path(expected_tree),
                 &[expected]
             );
+            assert_eq!(app.view.active_dimension, Some(expected_tree));
             assert!(app.controller.model.split_in.is_none());
             assert!(app.controller.model.split_out.is_none());
             let mut released = arrow_input(key, false, egui::Modifiers::NONE);

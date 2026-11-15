@@ -62,7 +62,7 @@ struct Desktop {
     confirm: Option<(String, Value, Value)>,
     rule: Value,
     active_dimension: String,
-    editing_dimension: Option<String>,
+    editing_dimension: Option<(String, Value)>,
     rule_context: Value,
     error: Option<String>,
     filter_baseline: Option<String>,
@@ -672,6 +672,8 @@ impl Desktop {
                 self.requested.clear();
                 self.tree_collapsed.clear();
                 self.rule = Value::Null;
+                self.editing_dimension = None;
+                self.set_value("dimension", "", window, cx);
                 self.panel = None;
                 self.filter_baseline = None;
                 self.pending_search = None;

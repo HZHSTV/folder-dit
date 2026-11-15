@@ -86,7 +86,10 @@ pub fn open_project_database(
         let verified = TagStore::load_project_readonly(&staged_graph)?;
         store.verify_migration(&verified)?;
     }
-    fs::File::open(&staged_graph)
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&staged_graph)
         .and_then(|file| file.sync_all())
         .map_err(|e| e.to_string())?;
     match crate::file_ops::publish_file_without_overwrite(&staged_graph, &destination) {
