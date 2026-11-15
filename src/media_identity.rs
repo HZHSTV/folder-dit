@@ -409,6 +409,7 @@ mod tests {
             TagMark {
                 category: vec![1, 2],
                 shot: vec![3],
+                ..TagMark::default()
             },
         );
         store

@@ -321,7 +321,7 @@ export function Preview({ state, item, image, send, run, isHost }: Props) {
               <span aria-live="polite">{state.preferences.playbackSpeed}×</span>
             </Button></Tooltip>
           </div>
-          {video && <details className="range-disclosure"><summary>{t("片段范围与导出")}{" "}<span className="muted">I / O</span></summary><div className="range-controls">
+          {video && <details className="range-disclosure"><summary>{t("片段范围与导出")}{" "}<span className="muted">{navigator.platform.includes("Mac") ? "⌘I / ⌘O" : "Ctrl+I / Ctrl+O"}</span></summary><div className="range-controls">
             {state.preferences.playbackMode === "source_tape" && <span className="muted export-caption">{t("入点、出点与导出仅作用于当前素材")}</span>}
             <div className="button-row">
               <Button

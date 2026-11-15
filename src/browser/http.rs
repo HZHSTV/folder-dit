@@ -621,6 +621,7 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "clear_tag"
             | "manual_date"
             | "save_rule"
+            | "save_dimension"
             | "delete_rule"
             | "shortcut"
             | "thumbnails"

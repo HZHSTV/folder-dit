@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+from graph_runtime import bundle_macos, bundle_windows
 
 
 def main():
@@ -48,6 +49,7 @@ def main():
             executables.mkdir(parents=True)
             shutil.copy2(binary, executables / "folder")
             (executables / "folder").chmod(0o755)
+            bundle_macos(executables / "folder", contents)
             launcher = executables / "launch"
             subprocess.run([
                 "xcrun", "--sdk", "macosx", "clang", "-arch", args.arch,
@@ -81,6 +83,7 @@ def main():
             )
         else:
             shutil.copy2(binary, package / "folder.exe")
+            bundle_windows(package)
             platform_notes = (
                 "Built and tested on Windows Server 2025 (x86_64).\n"
                 "Install FFmpeg, for example with Chocolatey: choco install ffmpeg\n"
@@ -95,7 +98,7 @@ def main():
             "FFmpeg is a separate runtime dependency and is not included in this archive.\n"
             "Video features require ffmpeg, ffprobe and ffplay, with H.264/AAC support.\n"
             "FOLDER_FFMPEG, FOLDER_FFPROBE and FOLDER_FFPLAY can each specify a full\n"
-            "executable path. No Rust toolchain or SQLite installation is required.\n"
+            "executable path. No Rust toolchain or database installation is required. OpenSSL 3 is bundled.\n"
             "See README.md and README.zh-CN.md for use, storage and preview behavior.\n\n"
             "Commit: " + os.environ.get("GITHUB_SHA", "local packaging check") + "\n"
         )

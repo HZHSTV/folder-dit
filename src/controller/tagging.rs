@@ -46,7 +46,7 @@ impl Controller {
             Ok((path, tags)) => {
                 self.model.tags = tags;
                 self.model.tag_load_error = None;
-                self.model.message = "项目数据库已加载（.dit-folder/project.sqlite3）".into();
+                self.model.message = "项目数据库已加载（.dit-folder/project.lbug）".into();
                 self.model.tag_path = Some(path);
             }
             Err(error) => {
@@ -65,7 +65,7 @@ impl Controller {
             self.model.message = "请先选择项目文件夹，或修复无法读取的标签配置".into();
             return false;
         };
-        match next.save_sqlite_refresh(path) {
+        match next.save_project_refresh(path) {
             Ok(()) => {
                 self.model.tags = next;
                 self.model.message = "标签、标记与显示名称已保存".into();
@@ -90,7 +90,7 @@ impl Controller {
             return;
         }
 
-        match TagStore::load_sqlite_readonly(&source) {
+        match TagStore::load_project_readonly(&source) {
             Ok(imported) => {
                 if self.commit_tags(imported) {
                     self.model.draft_rule = empty_rule(TagTree::Category, None);
@@ -109,7 +109,7 @@ impl Controller {
             return;
         }
 
-        match self.model.tags.save_sqlite(&destination) {
+        match self.model.tags.export_project(&destination) {
             Ok(()) => self.model.message = format!("标签数据库已导出：{}", destination.display()),
             Err(error) => self.model.message = format!("导出失败：{error}"),
         }

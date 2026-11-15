@@ -59,8 +59,10 @@ impl Controller {
 
     /// Video range commands take precedence over legacy tag shortcuts.
     pub(crate) fn apply_range_shortcut(&mut self, shortcut: &str) -> bool {
-        if matches!(shortcut, "I" | "O") && self.selected_video_duration().is_some() {
-            self.mark_video_range(shortcut == "I");
+        if matches!(shortcut, "Ctrl+I" | "Cmd+I" | "Ctrl+O" | "Cmd+O")
+            && self.selected_video_duration().is_some()
+        {
+            self.mark_video_range(shortcut.ends_with("+I"));
             true
         } else {
             false
@@ -73,11 +75,11 @@ impl Controller {
             return true;
         }
         match shortcut {
-            "R" => {
+            "Ctrl+R" | "Cmd+R" => {
                 self.rename_selected();
                 return true;
             }
-            "D" => {
+            "Ctrl+D" | "Cmd+D" => {
                 self.delete_selected();
                 return true;
             }

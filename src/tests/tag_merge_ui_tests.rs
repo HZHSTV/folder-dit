@@ -36,11 +36,12 @@ impl Fixture {
             TagMark {
                 category: vec![10, 11, 12],
                 shot: vec![],
+                ..TagMark::default()
             },
         );
         tags.display_labels
             .insert("clip.mov".into(), "Preserved label".into());
-        tags.save_sqlite_refresh(&database).unwrap();
+        tags.save_project_refresh(&database).unwrap();
         let mut app = FolderApp::default();
         app.controller.model.project_root = Some(root.clone());
         app.controller.model.tag_path = Some(database);
@@ -126,7 +127,7 @@ fn native_tag_merge_requires_confirmation_and_preserves_cancelled_draft() {
     assert!(fixture.app.view.tag_merge_confirmation.is_none());
     assert!(fixture.app.controller.model.draft_rule.name.is_empty());
     let saved =
-        TagStore::load_sqlite_readonly(fixture.app.controller.model.tag_path.as_ref().unwrap())
+        TagStore::load_project_readonly(fixture.app.controller.model.tag_path.as_ref().unwrap())
             .unwrap();
     assert_eq!(saved.rules.len(), 3);
     assert_eq!(

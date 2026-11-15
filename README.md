@@ -14,7 +14,7 @@ Prerequisites:
 
 - Rust 1.91 or newer with Cargo. The project uses Rust edition 2024 and declares `rust-version = "1.91"`; Rust 1.91.0 is the locally verified baseline.
 - Node.js 22.12 or newer with npm to build the browser interface; Node.js is not required to run the built application.
-- Xcode Command Line Tools, including a C compiler for the bundled SQLite dependency.
+- Xcode Command Line Tools, including C++ support, CMake and OpenSSL 3 for LadybugDB.
 - FFmpeg tools for video features: `ffprobe` reads metadata, `ffmpeg` generates previews and proxy chunks, and `ffplay` plays audio.
 - A graphical desktop session with GPU support and native folder/file dialogs; a browser for the optional browser view and LAN guests.
 
@@ -23,11 +23,14 @@ If needed, install Apple's build tools with `xcode-select --install`. With Homeb
 From the repository root, install the frontend dependencies and launch the native interface:
 
 ```sh
+brew install cmake openssl@3
+export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+export CMAKE_PREFIX_PATH="$OPENSSL_ROOT_DIR"
 npm install
 npm run dev
 ```
 
-`npm run dev` builds the TypeScript/React interface and Rust executable, then opens the native GPUI interface on macOS/Windows (the browser interface on other platforms). The Rust host serves compiled local files; this command does not provide hot reload, so rerun it after source changes. The initial screen waits for a project folder and does not automatically scan a directory. The first build downloads dependencies and compiles bundled SQLite. Use **文件 → 关闭应用** (File → Close app) to stop the local host and its media workers. For terminal launches, keep the command running while using the application; Ctrl+C in that terminal also stops the app.
+`npm run dev` builds the TypeScript/React interface and Rust executable, then opens the native GPUI interface on macOS/Windows (the browser interface on other platforms). The Rust host serves compiled local files; this command does not provide hot reload, so rerun it after source changes. The initial screen waits for a project folder and does not automatically scan a directory. The first build downloads dependencies and compiles LadybugDB and the legacy SQLite migration reader. Use **文件 → 关闭应用** (File → Close app) to stop the local host and its media workers. For terminal launches, keep the command running while using the application; Ctrl+C in that terminal also stops the app.
 
 To build without launching, then open the built native interface:
 
@@ -82,13 +85,21 @@ Pushes to `main` automatically sign, notarize, and package the macOS app using t
 
 [Dependency audit](.github/workflows/dependency-audit.yml) runs `npm audit` on every pull request, pushes to `main`, manual runs, and a Friday 00:00 UTC schedule. The RustSec job runs only on that weekly schedule, installing a pinned prebuilt `cargo-audit` 0.22.2 binary to audit the complete Cargo lockfile. Both audits include development dependencies; the Cargo lockfile also includes optional Rust dependencies. Known vulnerabilities fail the corresponding job, while RustSec informational warnings remain visible. The workflow uses read-only repository permissions and checks dependency metadata without running application code. Desktop CI still tests and runs Clippy on dependency-update pull requests on macOS and Windows.
 
+## Project dimensions
+
+Project metadata is stored locally in embedded LadybugDB (`.dit-folder/project.lbug`). No database server is required. Opening an existing project migrates its SQLite or legacy TSV metadata through a checked backup and a staged graph, preserving tag IDs, hierarchy, assignments, display labels, original names, manual dates, media IDs/fingerprints, and operation history. The original database and recovery backup remain intact. An invalid existing graph is reported, never replaced with old metadata.
+
+In **Tag rules**, add or rename dimensions such as Day, Sport, Athlete, or Location, then add their labels and shortcuts. Category and Shot are the initial dimensions for compatibility. Classification shows horizontally scrollable dimension cells; select a cell to highlight the active dimension, then choose a label. Plain letters apply only within that dimension, so Day and Sport can both use A. Each video has an optional selected label in each dimension; choosing a child also records its ancestors. Dimensions can be skipped independently.
+
+LadybugDB is pinned to `lbug` 0.22.3 and compiled from bundled C++ source, with CMake and OpenSSL **3.x**. The first build can take several minutes. On macOS, run `brew install cmake openssl@3`, then export `OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"` and `CMAKE_PREFIX_PATH="$OPENSSL_ROOT_DIR"` before Cargo/npm builds. Windows requires MSVC C++, CMake, and OpenSSL 3 development libraries; CI sets `OPENSSL_ROOT_DIR` and `OPENSSL_DIR` to the installation and import-library directories. Packaged apps include the OpenSSL runtime and license.
+
 ## Use the desktop app
 
 1. Click **选择项目文件夹** (Choose project folder). The app registers the folder and recursively lists recognized images and videos. If the project has no saved proxy location, choose whether to store proxies inside the project or in another folder. Use **设置 → 代理位置** (Settings → Proxy location) to change this choice later.
 2. Select a file to view its preview and available metadata. Videos play automatically by default. Turn off **设置 → 偏好设置 → 自动播放视频** (Settings → Preferences → Autoplay videos) to show a still preview on selection; the setting is saved for this project across launches. Click the preview or **播放** (Play) to start playback, and use the time slider to seek. Metadata and previews load in background workers.
 3. Open **项目 → 标签规则** (Project → Tag rules) to create a hierarchy of **分类** (Category) tags and a separate **镜头类别** (Shot type) hierarchy. Rules can have keyboard shortcuts.
 4. Apply tags to the selected file using its tag buttons or assigned shortcuts. Search by source filename/path or display name, applied tag, or an inclusive `YYYYMMDD` date range.
-5. Use **生成名称 (R)** (Generate name) for the selected categorized file, or **批量生成名称** (Generate names in bulk) for all categorized files in the project. Bulk generation skips uncategorized files and is not limited to the current search results. These actions save display names in SQLite without changing files on disk.
+5. Use **生成名称 (Ctrl/Command+R)** (Generate name) for the selected categorized file, or **批量生成名称** (Generate names in bulk) for all categorized files in the project. Bulk generation skips uncategorized files and is not limited to the current search results. These actions save display names in the project graph without changing files on disk.
 
 The native and browser workspaces place a compact preview at upper left and media management at upper right, with a full-width media strip beneath them. Classification controls sit below the preview; additional metadata is collapsed by default on the right. Source paths and display labels remain separate. The top **文件** (File), **项目** (Project), **工作区** (Workspace), and **设置** (Settings) menus hold project operations, layout controls, and infrequently changed settings.
 
@@ -106,9 +117,9 @@ Category and shot tags must have unique names within the same parent and tree, i
 
 The optional native GUI exposes the same **查看并合并** (Review and merge) action in **标签规则** (Tag rules), with a confirmation dialog before saving. Cancel keeps existing tags and unsaved edits intact.
 
-**Settings → Tag rules → Import tag preset / Export tag preset** uses portable JSON files containing category/shot tag hierarchies, shortcuts, order and tag options. Import recreates these tags in another project without entering them again. It restores matching tag shortcuts/order, adds missing tags by hierarchy, and keeps other tags, local tag IDs and all media assignments. Importing the same preset again does not create duplicate tags. Conflicting shortcuts or invalid presets are rejected before changes; merge existing duplicate tags before exporting. Presets contain no system, appearance, playback or proxy preferences, media files, display labels, paths or workspace layout. Import changes only tag preferences and leaves playback and media assignments intact. Exports refuse to overwrite an existing file. Preset actions are host-only and use native file dialogs.
+**Settings → Tag rules → Import tag preset / Export tag preset** uses portable JSON files containing user-defined dimensions and label hierarchies, shortcuts, order and tag options. Import recreates these tags in another project without entering them again. It restores matching tag shortcuts/order, adds missing tags by hierarchy, and keeps other tags, local tag IDs and all media assignments. Importing the same preset again does not create duplicate tags. Conflicting shortcuts or invalid presets are rejected before changes; merge existing duplicate tags before exporting. Presets contain no system, appearance, playback or proxy preferences, media files, display labels, paths or workspace layout. Import changes only tag preferences and leaves playback and media assignments intact. Exports refuse to overwrite an existing file. Preset actions are host-only and use native file dialogs.
 
-Legacy unmodified `I` / `O` shortcuts are omitted from exported presets because those keys now mark video ranges. Their tags, hierarchy and other options are retained, modified shortcuts such as `Ctrl+I` are preserved, and the source project is unchanged. The dialog explains this when legacy bindings exist, and the export status reports the omission.
+Plain I/O/R/D bindings are preserved in presets. Reserved Ctrl/Command+I/O/R/D bindings are omitted from exported presets while retaining their tags and other options; the original project is unchanged.
 
 The media panel defaults to **目录树** (Directory tree), with expandable folders built from the imported media paths. Switch to **列表** (List) for a flat view; the choice is remembered for the project. Searches show only branches containing matching files. In tree view, next/previous keyboard navigation follows the tree's file order and opens the selected file's parent folders.
 
@@ -145,7 +156,7 @@ The host runs the installed Folder DIT application and opens a project. Click **
 
 Everyone shares one selection, playback position, filters, and tag/display-name state. Guests can browse, control preview playback, set range markers, and edit the selected media's classification and display labels. The host retains project opening, settings, tag-rule editing, database import/export, range export, file organization, Trash, and application shutdown. Conflicting stale edits are rejected so a delayed command cannot silently apply to another selected source. This is a shared workspace, not independent per-user playheads or multiple app instances writing directly to a NAS database.
 
-The host centrally generates, caches, and decodes proxies; guest browsers receive the resulting preview images and thumbnails. Guests do not generate proxies or download the original media. Audio plays on the host through `ffplay`; guest browsers currently receive no audio stream. Project files and SQLite stay on the host, with all durable edits routed through its Rust controller.
+The host centrally generates, caches, and decodes proxies; guest browsers receive the resulting preview images and thumbnails. Guests do not generate proxies or download the original media. Audio plays on the host through `ffplay`; guest browsers currently receive no audio stream. Project files and the graph stay on the host, with all durable edits routed through its Rust controller.
 
 Guest responses contain the project name and relative media paths. Host filesystem locations, organization plans/reports, and detailed process/database diagnostics remain on the host; guests are directed there for error details.
 
@@ -181,7 +192,7 @@ Proxy generation and playback are local; the app does not upload proxies to a cl
 
 ### Export a video range
 
-Select a video with a known duration, seek to its start point, and press **I** or **标记入点 (I)** (Mark in). Seek to its end point and press **O** or **标记出点 (O)** (Mark out). The timeline fills the available preview-panel width and resizes with it; compact current-time and duration readouts appear on a separate row. Compact white opposing brackets mark In and Out around a neutral range band, with a distinct red playhead showing the current position. Both points must be marked within the video duration. Reversed points swap automatically, whether you mark Out before an existing In or In after an existing Out; equal points remain invalid for export. Use **清除入点** (Clear in) or **清除出点** (Clear out) to remove one marker, or **清除范围** (Clear range) to remove both. Marking and clearing only change the range selection; they do not alter the media file.
+Select a video with a known duration, seek to its start point, and press **Ctrl/Command+I** or **标记入点 (Ctrl/Command+I)** (Mark in). Seek to its end point and press **Ctrl/Command+O** or **标记出点 (Ctrl/Command+O)** (Mark out). The timeline fills the available preview-panel width and resizes with it; compact current-time and duration readouts appear on a separate row. Compact white opposing brackets mark In and Out around a neutral range band, with a distinct red playhead showing the current position. Both points must be marked within the video duration. Reversed points swap automatically, whether you mark Out before an existing In or In after an existing Out; equal points remain invalid for export. Use **清除入点** (Clear in) or **清除出点** (Clear out) to remove one marker, or **清除范围** (Clear range) to remove both. Marking and clearing only change the range selection; they do not alter the media file.
 
 While paused, use **Left/Right** to refine the playhead by one 24 fps preview frame (`1/24` second) before marking a boundary. This advances preview time rather than indexing native source frames. Holding an arrow repeats the step, including with timeline focus; Clip mode clamps steps at the video start and end; Source Tape steps can cross into the previous or next eligible video. Arrows do not seek during playback, text editing, or open dialogs.
 
@@ -200,7 +211,7 @@ Tag hierarchy components are joined with hyphens. A category is required; shot t
 
 The tree and list show the display name when one is set, with the source filename/path shown separately. The details panel shows **磁盘文件** (Disk file) and **显示名称** (Display name), or **未设置** (Not set). Use **清除显示名称** (Clear display name) to return to showing the source name. Search matches both source paths and display names.
 
-Generating or clearing a display name only updates the SQLite mapping. It does not rename or move the original file. Folder hierarchy, playback, proxies, and tag assignments continue to use the actual source paths. Bulk generation saves the label changes in one database transaction.
+Generating or clearing a display name only updates the project graph mapping. It does not rename or move the original file. Folder hierarchy, playback, proxies, and tag assignments continue to use the actual source paths. Bulk generation saves the label changes in one database transaction.
 
 Dates use the video's parsed capture time when available, otherwise the file modification time, and finally a saved manual date. Capture times are displayed in the laptop's current system timezone, including the UTC offset and daylight-saving rules for that timestamp. A timestamp without a valid source timezone stays visible as its marked original value instead of receiving an assumed timezone. Generated names and date filters use the same local date. The manual date field appears only when no automatic date is available. In the native window, **Reload** discards a manual-date draft and restores the current saved value after a conflicting edit.
 
@@ -212,12 +223,12 @@ Dates use the video's parsed capture time when available, otherwise the file mod
 | Up or Shift+Enter | Select the previous matching file in the current view's order |
 | Space | Toggle play/pause for the selected video, including when the timeline has focus |
 | Left / Right | While paused, step backward / forward by one 24 fps preview frame (`1/24` second); hold to repeat |
-| R | Generate a display name for the selected categorized file |
-| D | Move the selected file to the system Trash |
-| I / O | Mark the selected video's in / out point at the current playhead |
+| Ctrl/Command+R | Generate a display name for the selected categorized file |
+| Ctrl/Command+D | Move the selected file to the system Trash |
+| Ctrl/Command+I / O | Mark the selected video's in / out point at the current playhead |
 | Configured tag shortcut | Apply its tag to the selected file |
 
-Space toggles once per press; it ignores held-key repeats, modifier combinations, text inputs, and open dialogs. Shortcuts are suppressed while editing text or tag rules. Plain `R` and `D` are reserved. The tag editor also prevents new `I`/`O` bindings; existing bindings are retained, but video range controls take precedence when a video is selected. **D** and the **移入回收站** button act immediately; the app does not show its own confirmation dialog. On macOS, the Trash action uses Finder through `osascript` and may trigger an Automation permission prompt.
+Space toggles once per press and ignores repeats, modifiers, text inputs, and dialogs. App letter commands use Ctrl on Windows/Linux and Command on macOS. Plain R, D, I, and O are available as labels in the active dimension. Ctrl/Command+D and the Trash button act immediately; macOS may request Finder Automation permission.
 
 ## Command-line interface
 
@@ -262,18 +273,18 @@ Each media project keeps its active database, settings, default proxies, and mig
 ```text
 <project>/.dit-folder/
   config.json
-  project.sqlite3
+  project.lbug
   proxies/
   backups/
 ```
 
-SQLite may also create WAL and shared-memory sidecar files. The recent-project index is stored at `~/.folder/projects.tsv` (`HOME`, falling back to `USERPROFILE`); it records project names and paths, not active tag metadata. Project IDs in that index are derived from the project path.
+LadybugDB may also create write-ahead-log sidecars; keep these with an active graph. The recent-project index is stored at `~/.folder/projects.tsv` (`HOME`, falling back to `USERPROFILE`); it records project names and paths, not active tag metadata. Project IDs in that index are derived from the project path.
 
 Global appearance and host-language preferences are stored separately at `~/.folder/appearance.json`, for example `{"version":1,"mode":"auto","language":"auto","fullscreen":false}`. The supported appearance modes are `"auto"`, `"light"`, and `"dark"`; `language` accepts `"auto"`, `"zh-CN"`, and `"en"`. Older version-1 files without `language` follow the browser. Missing settings default to Auto for both fields; invalid existing data is preserved and reported as an error. Changing appearance preserves language, and changing language preserves appearance. Appearance does not change project configuration or the database schema; active media metadata remains inside each project.
 
 For isolated development or smoke-test sessions, set `FOLDER_PROJECT_REGISTRY` and `FOLDER_APPEARANCE_CONFIG` to separate absolute temporary file paths. The first changes only the recent-project index, and the second changes only the appearance preference file. Leave both unset for normal use.
 
-On first opening an older project, the app migrates its old home-directory database or legacy TSV into `.dit-folder`. SQLite migration uses the online backup API, including committed WAL data, and validates the snapshot before publishing the upgraded database. A recovery copy is saved in `.dit-folder/backups`. The old home-directory database is left untouched for recovery; once the local database exists, it is authoritative and the app no longer reads or writes the old database. Invalid local metadata produces an error instead of being silently replaced.
+Opening an older project first checks its local SQLite database, then legacy home-directory SQLite/TSV. A checked snapshot includes committed WAL data and is retained under `.dit-folder/backups`. The staged graph is validated and atomically published without overwriting. The original SQLite source stays untouched; future opens use the graph. Invalid local metadata is preserved and reported.
 
 An old root-level `dit-config.json` is validated, backed up, and moved into `.dit-folder/config.json` without overwriting an existing local config. Its saved relative or custom proxy location is preserved. The old config is removed only after the migrated replacement has been checked. Read-only scans can read legacy settings without migrating them.
 
@@ -301,51 +312,11 @@ Playback, media view, and proxy settings use `.dit-folder/config.json`. For exam
 
 The scanner skips `.dit-folder`, legacy `dit-config.json`, `.folder-dit-proxies` directories, temporary `.folder-dit-export-*.tmp.mp4`, `.folder-encoder-*`, and `.folder-preset-*.tmp` files, and the configured cache location, so generated metadata, proxy chunks, and temporary media files do not appear as source media. Proxy data is disposable; the database, config, and backups are not. A config is created when project settings are saved or migrated, rather than during compilation.
 
-**导出 SQLite** (Export SQLite) exports the current tag data and display-name mappings. **导入 SQLite** (Import SQLite) replaces the current project's tag data and mappings with the imported data; it does not merge records, import media files, or rename source files.
+**Export project database** writes a checked `.lbug` snapshot without overwriting. **Import project database** accepts LadybugDB and legacy SQLite, replacing project metadata while leaving source media untouched. Tag presets carry dimension definitions and label rules without media metadata.
 
 ### Database relationships
 
-The canonical schema is [src/tagging_schema.sql](src/tagging_schema.sql), with SQLite `user_version = 2`. It follows third normal form: the source path and optional fingerprint belong to `media`; tag-tree ownership is stored only for roots, with descendants derived through parent links; each tag assignment stores only the selected endpoint, reconstructing its ancestor path when loaded. A selected endpoint can itself have children. The byte count hashed is derived as `min(file size, 1 MiB)` rather than stored redundantly.
-
-Media identity, optional metadata, and history:
-
-```mermaid
-erDiagram
-    media ||--o| media_labels : media_id
-    media ||--o| media_origins : media_id
-    media ||--o| manual_dates : media_id
-    media |o--o{ directory_operations : media_id
-```
-
-Tag hierarchy and root ownership; descendant membership is derived:
-
-```mermaid
-erDiagram
-    tag_trees ||--o{ tag_tree_roots : tree_code
-    tag_rules ||--o| tag_tree_roots : tag_id
-    tag_rules |o--o{ tag_rules : parent_id
-```
-
-Assignments store a selected endpoint, which may itself have children:
-
-```mermaid
-erDiagram
-    media ||--o{ media_tag_assignments : media_id
-    tag_rules ||--o{ media_tag_assignments : tag_id
-```
-
-| Table | Stored facts and relationships |
-| --- | --- |
-| `media` | Stable `id`, unique project-relative source path, optional source size and first-chunk SHA-256 |
-| `tag_trees` / `tag_tree_roots` | Category (`C`) and shot (`S`) trees; roots reference a rule and its tree |
-| `tag_rules` | Tag attributes and optional parent rule; descendant tree membership is derived |
-| `media_tag_assignments` | Media/rule foreign-key pair for each selected endpoint; no duplicated tree, position, or ancestor list |
-| `media_labels` / `media_origins` / `manual_dates` | Optional display name, legacy original stem, and manual date, each keyed by media ID |
-| `directory_operations` | Optional media reference plus historical old/new paths, status, error, and timestamp |
-
-Foreign keys are enabled for writes, and schema migration and saves use checked transactions. Application validation also rejects cycles, invalid roots, and multiple selected endpoints in the same tree for one media record. Historical `old_path` and `new_path` are deliberately snapshots, not foreign keys: they survive a media record being removed, when the optional `media_id` becomes null. Read-only imports accept supported older databases without modifying them; unsupported future versions are rejected.
-
-For recognizing a file moved within the project, the app hashes up to the first **1 MiB of the original source** with SHA-256 and stores its full file size. A unique match between one missing path and one newly discovered path can retain the same media identity and metadata. This is a lightweight fingerprint, not a full-file content hash. Ambiguous copies are not automatically associated; hash-read failures preserve the previous identity rather than clearing metadata.
+`src/tagging_graph.rs` owns the versioned project graph. `Media → Assigned → Tag → InDimension → Dimension` stores classification; `Tag → Parent → Tag` preserves label hierarchies. Media nodes retain stable IDs, relative paths, fingerprints, display names, original stems, and manual dates. History nodes preserve operation snapshots and media references. Writes are transactional, and stale saves are rejected. Tree grouping is a view projection, independent of the stored relationships. `src/tagging_schema.sql` remains the canonical legacy SQLite schema for migration.
 
 ### Media executables
 
@@ -379,7 +350,7 @@ flowchart LR
     React[Optional owner browser: React + TypeScript + Ant Design] <-->|Authenticated loopback HTTP| Host
     Guests[Guest browsers] <-->|Opt-in restricted private-network HTTP| Host
     Host <-->|JSON Lines over stdin/stdout| Rust[Rust controller + model]
-    Rust --> Services[SQLite + media services + FFmpeg]
+    Rust --> Services[LadybugDB + media services + FFmpeg]
 ```
 
 The Rust host serves static assets on loopback and manages native file dialogs and the backend child process. The GPUI adapter sends the same validated commands on a bounded worker queue and uploads decoded images into view-owned GPU resources. The browser adapter exposes a typed `window.folder` API and authenticates same-origin requests with a per-launch token from the URL fragment. The browser has no direct Node.js, filesystem, or shell access. Optional collaboration adds a restricted listener on a chosen private IPv4 interface. Both owner views and guests share the controller, project/selection guards, and stale-edit checks. No cloud service is required.
@@ -398,7 +369,7 @@ The source responsibilities are:
 | Original view | `src/view/` | egui panels, dialogs, textures, timeline rendering, and input adaptation |
 | Media services | `src/services/` | GUI-independent RGBA decoding and playback subprocesses |
 
-All views invoke controller actions when the user changes application state or saved data. The browser bridge passes commands to the Rust controller; it does not reimplement SQLite, proxy encoding, playback, or export rules in JavaScript. The controller owns cancellation and shutdown cleanup, and its `navigation.rs` handles selection, navigation, and shortcut actions. The original view renders panels in `toolbar.rs`, `sidebar.rs`, and `preview.rs`; `textures.rs` transfers decoded images into GPU textures. `src/presentation.rs` supplies a GUI-independent repaint callback; `src/main.rs` wires startup, while `src/cli.rs` handles CLI dispatch. Existing domain and storage modules retain their public library APIs.
+All views invoke controller actions when the user changes application state or saved data. The browser bridge passes commands to the Rust controller; it does not reimplement persistence, proxy encoding, playback, or export rules in JavaScript. The controller owns cancellation and shutdown cleanup, and its `navigation.rs` handles selection, navigation, and shortcut actions. The original view renders panels in `toolbar.rs`, `sidebar.rs`, and `preview.rs`; `textures.rs` transfers decoded images into GPU textures. `src/presentation.rs` supplies a GUI-independent repaint callback; `src/main.rs` wires startup, while `src/cli.rs` handles CLI dispatch. Existing domain and storage modules retain their public library APIs.
 
 Useful checks:
 

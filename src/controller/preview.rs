@@ -34,7 +34,11 @@ impl Controller {
         }
         self.model.message = format!(
             "已标记{}：{position:.3} 秒",
-            if mark_in { "入点 (I)" } else { "出点 (O)" }
+            if mark_in {
+                "入点 (Ctrl/Command+I)"
+            } else {
+                "出点 (Ctrl/Command+O)"
+            }
         );
     }
     pub(crate) fn selected_video_range(&self) -> Option<(f64, f64)> {

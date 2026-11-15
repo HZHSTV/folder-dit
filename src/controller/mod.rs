@@ -175,7 +175,7 @@ impl Drop for Controller {
         self.drain_thumbnails();
         self.finish_organization_on_drop();
         if let Some(path) = &self.model.tag_path
-            && let Err(error) = self.model.tags.save_sqlite(path)
+            && let Err(error) = self.model.tags.save_project(path)
         {
             eprintln!("退出前保存项目数据库失败：{error}");
         }

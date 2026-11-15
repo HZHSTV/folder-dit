@@ -119,6 +119,32 @@ jobs:
       - name: Verify media tools and H.264/AAC encoding
         run: ${{ matrix.python }} scripts/ci/verify_media_tools.py
 
+      # Build the pinned LadybugDB engine locally with OpenSSL 3.
+      - name: Prepare graph dependencies on macOS
+        if: runner.os == 'macOS'
+        run: |
+          brew install openssl@3
+          cmake --version
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+
+      - name: Prepare graph dependencies on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $opensslRoot = Join-Path $env:ProgramFiles 'OpenSSL'
+          $opensslLib = Join-Path $opensslRoot 'lib\VC\x64\MD'
+          $version = & (Join-Path $opensslRoot 'bin\openssl.exe') version
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^OpenSSL 3\.') { throw 'LadybugDB requires OpenSSL 3.x' }
+          foreach ($library in @('libssl.lib', 'libcrypto.lib')) {
+            if (-not (Test-Path (Join-Path $opensslLib $library))) { throw "Missing $library in $opensslLib" }
+          }
+          cmake --version
+          "OPENSSL_ROOT_DIR=$opensslRoot" >> $env:GITHUB_ENV
+          "OPENSSL_DIR=$opensslLib" >> $env:GITHUB_ENV
+          "CMAKE_PREFIX_PATH=$opensslRoot" >> $env:GITHUB_ENV
+          (Join-Path $opensslRoot 'bin') >> $env:GITHUB_PATH
+
       - name: Run all tests
         run: ${{ matrix.python }} scripts/ci/run_tests.py --all-features
 

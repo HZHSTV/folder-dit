@@ -38,6 +38,11 @@ jobs:
           prefix-key: folder-develop-v1
           cache-bin: 'false'
 
+      - name: Install graph build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends cmake g++ libssl-dev
+
       - name: Install FFmpeg tools if needed
         run: |
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null || ! command -v ffplay >/dev/null; then

@@ -335,6 +335,28 @@ impl Session {
                 self.controller.model.manual_date_input = value;
                 self.controller.save_manual_date(&path);
             }
+            Command::SaveDimension {
+                id,
+                name,
+                order,
+                expected_revision,
+            } => {
+                self.require_tags()?;
+                if expected_revision != self.controller.model.tags.rules_revision() {
+                    return Err("标签规则已更新，请重新加载".into());
+                }
+                let mut next = self.controller.model.tags.clone();
+                next.upsert_dimension(folder::tagging::TagDimension {
+                    id: id
+                        .map(Into::into)
+                        .unwrap_or(folder::tagging::TagTree::Dimension(0)),
+                    name,
+                    order,
+                })?;
+                if !self.controller.commit_tags(next) {
+                    return Err(self.controller.model.message.clone());
+                }
+            }
             Command::SaveRule { rule } => {
                 self.require_tags()?;
                 if rule.id > MAX_SAFE_ID
@@ -350,7 +372,10 @@ impl Session {
                     .shortcut
                     .map(|key| key.trim().to_string())
                     .filter(|key| !key.is_empty());
-                if matches!(rule.shortcut.as_deref(), Some("I" | "O"))
+                if rule
+                    .shortcut
+                    .as_deref()
+                    .is_some_and(folder::tagging::is_reserved_shortcut)
                     && !self
                         .controller
                         .model
@@ -359,7 +384,7 @@ impl Session {
                         .iter()
                         .any(|old| old.id == rule.id && old.shortcut == rule.shortcut)
                 {
-                    return Err("I / O 已用于视频范围标记".into());
+                    return Err("Ctrl/Command+R/D/I/O 已用于应用操作".into());
                 }
                 let mut checked = self.controller.model.tags.clone();
                 let id = checked.upsert(rule)?;
@@ -389,17 +414,24 @@ impl Session {
                     .ok_or("标签不存在")?;
                 self.controller.delete_draft_rule();
             }
-            Command::Shortcut { key } => {
+            Command::Shortcut { key, tree } => {
                 let key = key.trim();
-                // Keep established modifier spelling (Ctrl/Alt/Shift/Cmd).
-                // R/D are application actions, intentionally reserved by the
-                // tag-rule validator but still valid keyboard commands.
-                if !matches!(key, "R" | "D") {
-                    folder::tagging::validate_shortcut(key)?;
-                }
+                folder::tagging::validate_shortcut(key)?;
                 self.require_tags()?;
                 self.selected_path()?;
-                self.controller.apply_shortcut(key);
+                if let Some(tree) = tree {
+                    if let Some(id) = self
+                        .controller
+                        .model
+                        .tags
+                        .shortcut_target_in(tree.into(), key)
+                    {
+                        let path = self.selected_path()?;
+                        self.controller.apply_tag(&path, id);
+                    }
+                } else {
+                    self.controller.apply_shortcut(key);
+                }
             }
             Command::Thumbnails { indices } => {
                 if indices.len() > 128

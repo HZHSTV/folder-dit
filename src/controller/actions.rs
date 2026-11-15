@@ -233,7 +233,10 @@ impl Controller {
             .shortcut
             .map(|key| key.trim().to_string())
             .filter(|key| !key.is_empty());
-        let result = if matches!(draft.shortcut.as_deref(), Some("I" | "O"))
+        let result = if draft
+            .shortcut
+            .as_deref()
+            .is_some_and(folder::tagging::is_reserved_shortcut)
             && !self
                 .model
                 .tags

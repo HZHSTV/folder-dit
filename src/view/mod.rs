@@ -37,6 +37,8 @@ impl Default for FolderApp {
 }
 #[derive(Default)]
 pub(crate) struct ViewState {
+    pub(crate) active_dimension: Option<TagTree>,
+    pub(crate) dimension_name: String,
     pub(crate) tools_open: bool,
     pub(crate) tools_dismissed: bool,
     pub(crate) text_input_focused: bool,

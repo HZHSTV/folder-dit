@@ -17,6 +17,11 @@ const copyErrors: Record<string, string> = {
 };
 
 export const backendEnglish: Record<string, string> = {
+  "维度名称不能为空或超过 128 字节": "Dimension names must contain 1–128 bytes and no control characters",
+  "最多支持 64 个维度": "A project supports up to 64 dimensions",
+  "维度不存在": "The dimension no longer exists",
+  "维度名称或 ID 无效、重复": "Dimension names and IDs must be valid and unique",
+  "自定义维度需要 LadybugDB 格式，请导出 .lbug 数据库": "Custom dimensions require LadybugDB; export a .lbug database",
   "同一上级下已存在同名标签，请选择已有标签或合并重复标签": "A sibling tag already has this name. Select it or merge duplicate tags.",
   "标签 ID 已耗尽": "No more tag IDs are available",
   "标签规则已更新，请重新查看后再合并": "Tag rules changed. Review them again before merging.",
@@ -388,7 +393,7 @@ export const backendPatterns: readonly BackendPattern[] = [
   [/^已移入回收站：(.+)$/s, (m) => `Moved to Trash: ${m[1]}`],
   [/^已导出选中范围：(.+)（原视频未修改）$/s, (m) => `Selected range exported: ${m[1]} (source video unchanged)`],
   [/^已自动交换入点和出点：([\d.]+) → ([\d.]+) 秒$/, (m) => `In and Out points reordered: ${m[1]} → ${m[2]} s`],
-  [/^已标记(入点 \(I\)|出点 \(O\))：([\d.]+) 秒$/, (m) => `${m[1].startsWith("入") ? "In (I)" : "Out (O)"} marked: ${m[2]} s`],
+  [/^已标记(入点 \(Ctrl\/Command\+I\)|出点 \(Ctrl\/Command\+O\))：([\d.]+) 秒$/, (m) => `${m[1].startsWith("入") ? "In (Ctrl/Command+I)" : "Out (Ctrl/Command+O)"} marked: ${m[2]} s`],
   [/^正在导出 ([\d.]+)–([\d.]+) 秒，原视频保持不变…$/, (m) => `Exporting ${m[1]}–${m[2]} s; the source video will remain unchanged…`],
   [/^出点超过源视频时长（([\d.]+) 秒）$/, (m) => `The Out point exceeds the source duration (${m[1]} s)`],
   [/^显示名称已保存 (\d+) 个，未完成 (\d+) 个，未分类跳过 (\d+) 个；原文件名未改变(.*)$/s, (m) => `Saved ${m[1]} display names; ${m[2]} unfinished; skipped ${m[3]} uncategorized items. Source filenames unchanged${m[4]}`],

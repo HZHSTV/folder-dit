@@ -353,7 +353,7 @@ fn completed_scan_relocates_labels_and_persists_same_media_id() {
     reconcile_media_identities(&mut tags, &inventory);
     tags.display_labels
         .insert(PathBuf::from("old.mov"), "My clip".into());
-    tags.save_sqlite_refresh(&database).unwrap();
+    tags.save_project_refresh(&database).unwrap();
     let id = tags.media_records[&PathBuf::from("old.mov")].id;
     fs::rename(fixture.0.join("old.mov"), fixture.0.join("new.mov")).unwrap();
     let item = fixture.media("new.mov");
@@ -379,7 +379,7 @@ fn completed_scan_relocates_labels_and_persists_same_media_id() {
         ))
         .unwrap();
     app.controller.poll_workers(&Repaint::default());
-    let saved = TagStore::load_sqlite_readonly(&database).unwrap();
+    let saved = TagStore::load_project_readonly(&database).unwrap();
     assert_eq!(
         saved.display_label(std::path::Path::new("new.mov")),
         Some("My clip")
@@ -542,7 +542,7 @@ fn io_shortcuts_mark_video_but_respect_text_entry() {
                 physical_key: None,
                 pressed: true,
                 repeat: false,
-                modifiers: egui::Modifiers::NONE,
+                modifiers: egui::Modifiers::CTRL,
             }],
             ..Default::default()
         };
@@ -557,7 +557,7 @@ fn io_shortcuts_mark_video_but_respect_text_entry() {
                     physical_key: None,
                     pressed: false,
                     repeat: false,
-                    modifiers: egui::Modifiers::NONE,
+                    modifiers: egui::Modifiers::CTRL,
                 }],
                 ..Default::default()
             },

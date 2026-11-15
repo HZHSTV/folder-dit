@@ -16,7 +16,7 @@ import { workspacePanelMenuItems } from "./workspaceMenu";
 import { I18nProvider, useI18n, resolveLocale, translateBackend } from "./i18n";
 import { Workspace, useWorkspaceLayout } from "./components/Workspace";
 import type { WorkspacePanel, WorkspacePreset } from "./workspace";
-import type { AccelerationMode, AppearanceMode } from "../shared/protocol";
+import type { AccelerationMode, AppearanceMode, TagTree } from "../shared/protocol";
 import {
   CheckOutlined,
   FolderOpenOutlined,
@@ -71,6 +71,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
     run,
     requestThumbnail,
   } = useBackend();
+  const [activeDimension, setActiveDimension] = useState<TagTree>("category");
+  useEffect(() => { if (state && !state.dimensions.some((d) => d.id === activeDimension)) setActiveDimension(state.dimensions[0]?.id ?? "category"); }, [state?.dimensions, activeDimension]);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [nativeBusy, setNativeBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState<AppMenu | null>(null);
@@ -111,7 +113,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   const localDialogOpen =
     rulesOpen || proxyOpen || organizeOpen || settingsOpen || sharingOpen || appearanceOpen || videoOpen || toolsVisible;
   const dialogOpen = localDialogOpen || menuOpen !== null || nativeBusy || closed || Boolean(state?.organizing);
-  useKeyboard(state, dialogOpen, send, isHost);
+  useKeyboard(state, dialogOpen, send, isHost, activeDimension);
   useEffect(() => {
     // Native pickers own their backend dialog guard; restore local modal state
     // after they close, and never queue work after shutdown.
@@ -160,8 +162,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 { key: "open", label: t("选择项目文件夹…"), disabled: !isHost || nativeBusy || closed || state?.organizing },
                 { key: "refresh", label: t("刷新扫描"), disabled: !isHost || !projectReady || state?.scanning },
                 { type: "divider" },
-                { key: "import", label: t("导入 SQLite…"), disabled: !isHost || !tagReady },
-                { key: "export", label: t("导出 SQLite…"), disabled: !isHost || !tagReady },
+                { key: "import", label: (locale === "en" ? "Import project database…" : "导入项目数据库…"), disabled: !isHost || !tagReady },
+                { key: "export", label: (locale === "en" ? "Export project database…" : "导出项目数据库…"), disabled: !isHost || !tagReady },
                 { type: "divider" },
                 { key: "close", label: t("关闭应用"), disabled: !isHost || closed },
               ],
@@ -328,8 +330,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
               preview: <Preview state={state} item={selected} image={preview} send={send} run={native} isHost={isHost} />,
               library: <Library key={state.projectGeneration} state={state} send={send} thumbnails={thumbnails} requestThumbnail={requestThumbnail} isHost={isHost} />,
               strip: <MediaStrip state={state} send={send} thumbnails={thumbnails} requestThumbnail={requestThumbnail} />,
-              classification: <Details key={`tags:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="classification" isHost={isHost} />,
-              information: <Details key={`info:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="information" isHost={isHost} />,
+              classification: <Details activeDimension={activeDimension} setActiveDimension={setActiveDimension} key={`tags:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="classification" isHost={isHost} />,
+              information: <Details activeDimension={activeDimension} setActiveDimension={setActiveDimension} key={`info:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="information" isHost={isHost} />,
             }} />
           </main>
         )}

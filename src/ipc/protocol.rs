@@ -136,6 +136,12 @@ pub(super) enum Command {
     ManualDate {
         value: String,
     },
+    SaveDimension {
+        id: Option<WireTree>,
+        name: String,
+        order: u32,
+        expected_revision: String,
+    },
     SaveRule {
         rule: WireRule,
     },
@@ -144,6 +150,7 @@ pub(super) enum Command {
     },
     Shortcut {
         key: String,
+        tree: Option<WireTree>,
     },
     Thumbnails {
         indices: Vec<usize>,
@@ -173,25 +180,16 @@ pub(super) enum Command {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum WireTree {
-    Category,
-    Shot,
-}
+#[serde(transparent)]
+pub(super) struct WireTree(pub TagTree);
 impl From<WireTree> for TagTree {
     fn from(value: WireTree) -> Self {
-        match value {
-            WireTree::Category => Self::Category,
-            WireTree::Shot => Self::Shot,
-        }
+        value.0
     }
 }
 impl From<TagTree> for WireTree {
     fn from(value: TagTree) -> Self {
-        match value {
-            TagTree::Category => Self::Category,
-            TagTree::Shot => Self::Shot,
-        }
+        Self(value)
     }
 }
 

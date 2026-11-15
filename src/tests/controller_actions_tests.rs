@@ -52,11 +52,11 @@ fn controller_persists_settings_and_tag_actions_without_a_view() {
     assert_ne!(id, 0);
     assert_eq!(controller.model.tags.rules[0].name, "Nature");
     assert_eq!(controller.model.tags.shortcut_target("N"), Some(id));
-    controller.model.draft_rule.shortcut = Some("I".into());
+    controller.model.draft_rule.shortcut = Some("Ctrl+I".into());
     controller.save_draft_rule();
-    let saved = TagStore::load_sqlite_readonly(&database).unwrap();
+    let saved = TagStore::load_project_readonly(&database).unwrap();
     assert_eq!(saved.shortcut_target("N"), Some(id));
-    assert_eq!(saved.shortcut_target("I"), None);
+    assert_eq!(saved.shortcut_target("Ctrl+I"), None);
 
     let path = PathBuf::from("clip.mov");
     controller.apply_tag(&path, id);
@@ -65,13 +65,13 @@ fn controller_persists_settings_and_tag_actions_without_a_view() {
     controller.model.manual_date_input = "20260230".into();
     controller.save_manual_date(&path);
     assert_eq!(
-        TagStore::load_sqlite_readonly(&database)
+        TagStore::load_project_readonly(&database)
             .unwrap()
             .manual_dates[&path],
         "20260102"
     );
     controller.clear_tag(&path, TagTree::Category);
-    let saved = TagStore::load_sqlite_readonly(&database).unwrap();
+    let saved = TagStore::load_project_readonly(&database).unwrap();
     assert!(
         saved
             .marks
@@ -148,7 +148,7 @@ fn organization_moves_categorized_files_without_overwriting_or_losing_metadata()
         tags.display_labels
             .insert(path.into(), format!("label for {path}"));
     }
-    tags.save_sqlite_refresh(&database).unwrap();
+    tags.save_project_refresh(&database).unwrap();
     let old_id = tags.media_records[std::path::Path::new("imports/clip.jpg")].id;
     assert!(old_id.is_some());
 
@@ -220,7 +220,7 @@ fn organization_moves_categorized_files_without_overwriting_or_losing_metadata()
         fs::read(fixture.0.join("uncategorized/keep.jpg")).unwrap(),
         b"keep"
     );
-    let saved = TagStore::load_sqlite_readonly(&database).unwrap();
+    let saved = TagStore::load_project_readonly(&database).unwrap();
     let moved = std::path::Path::new("Nature/Close/clip_1.jpg");
     assert_eq!(saved.media_records[moved].id, old_id);
     assert_eq!(

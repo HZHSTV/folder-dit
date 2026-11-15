@@ -51,6 +51,8 @@ struct Desktop {
     panel: Option<Panel>,
     confirm: Option<(String, Value, Value)>,
     rule: Value,
+    active_dimension: String,
+    editing_dimension: Option<String>,
     rule_context: Value,
     error: Option<String>,
     filter_baseline: Option<String>,
@@ -98,7 +100,7 @@ fn date_save_matches(pending: &Option<String>, current: &str, command: &Value) -
     pending.as_deref() == Some(current) && command["value"].as_str() == Some(current)
 }
 
-fn shortcut_command(state: &Value, key: &Keystroke) -> Option<Value> {
+fn shortcut_command(state: &Value, dimension: &str, key: &Keystroke) -> Option<Value> {
     if key.key.len() != 1 || !key.key.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         return None;
     }
@@ -114,13 +116,20 @@ fn shortcut_command(state: &Value, key: &Keystroke) -> Option<Value> {
         }
     }
     shortcut.push_str(&key.key.to_ascii_uppercase());
-    let bound = matches!(shortcut.as_str(), "R" | "D" | "I" | "O")
+    let app_command = folder::tagging::is_reserved_shortcut(&shortcut);
+    let bound = app_command
         || state["rules"].as_array().is_some_and(|rules| {
-            rules
-                .iter()
-                .any(|rule| rule["shortcut"].as_str() == Some(shortcut.as_str()))
+            rules.iter().any(|rule| {
+                rule["tree"] == dimension && rule["shortcut"].as_str() == Some(shortcut.as_str())
+            })
         });
-    bound.then(|| json!({"type":"shortcut","key":shortcut}))
+    bound.then(|| {
+        if app_command {
+            json!({"type":"shortcut","key":shortcut})
+        } else {
+            json!({"type":"shortcut","key":shortcut,"tree":dimension})
+        }
+    })
 }
 
 pub(crate) fn run(project: Option<PathBuf>) -> Result<(), String> {
@@ -168,7 +177,14 @@ pub(crate) fn run(project: Option<PathBuf>) -> Result<(), String> {
 impl Desktop {
     fn new(host: NativeHost, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let inputs = [
-            "search", "time", "date", "name", "shortcut", "order", "idle",
+            "search",
+            "time",
+            "date",
+            "name",
+            "shortcut",
+            "order",
+            "idle",
+            "dimension",
         ]
         .into_iter()
         .map(|key| (key, cx.new(|cx| InputState::new(window, cx))))
@@ -193,6 +209,8 @@ impl Desktop {
             panel: None,
             confirm: None,
             rule: Value::Null,
+            active_dimension: "category".into(),
+            editing_dimension: None,
             rule_context: Value::Null,
             error: None,
             filter_baseline: None,
@@ -475,6 +493,17 @@ impl Desktop {
                 self.scrub_seconds = None;
             }
             self.snapshot = snapshot;
+            if !self.state()["dimensions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|d| d["id"] == self.active_dimension)
+            {
+                self.active_dimension = self.state()["dimensions"][0]["id"]
+                    .as_str()
+                    .unwrap_or("category")
+                    .to_owned();
+            }
             if self
                 .pending_idle
                 .is_some_and(|seconds| self.state()["preferences"]["idleSeconds"] == seconds)
@@ -721,11 +750,10 @@ impl Desktop {
             {
                 json!({"type":"step","forward":key.key=="right"})
             }
-            "d" if plain && !event.is_held => json!({"type":"trash"}),
             "up" | "down" if plain => json!({"type":"navigate","forward":key.key=="down"}),
-            "r" if plain && !event.is_held => json!({"type":"generate_label"}),
             _ if !event.is_held => {
-                let Some(command) = shortcut_command(self.state(), key) else {
+                let Some(command) = shortcut_command(self.state(), &self.active_dimension, key)
+                else {
                     return;
                 };
                 command
@@ -882,26 +910,66 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
-    fn unbound_keystrokes_leave_the_shared_session_untouched() {
-        let mut state = json!({"rules":[
-            {"shortcut":"N"}, {"shortcut":"Ctrl+Alt+Shift+Cmd+1"}
+    fn label_letters_are_scoped_and_app_letters_require_primary_modifier() {
+        let state = json!({"rules":[
+            {"tree":"dimension:1","shortcut":"A"},
+            {"tree":"dimension:2","shortcut":"A"},
+            {"tree":"dimension:1","shortcut":"R"},
+            {"tree":"dimension:1","shortcut":"I"}
         ]});
-        for key in ["q", "ctrl-q", "shift-n", "/", "left"] {
-            assert!(shortcut_command(&state, &Keystroke::parse(key).unwrap()).is_none());
+        for dimension in ["dimension:1", "dimension:2"] {
+            assert_eq!(
+                shortcut_command(&state, dimension, &Keystroke::parse("a").unwrap()),
+                Some(json!({"type":"shortcut","key":"A","tree":dimension}))
+            );
+        }
+        for letter in ["r", "d", "i", "o"] {
+            assert!(
+                shortcut_command(&state, "dimension:2", &Keystroke::parse(letter).unwrap())
+                    .is_none()
+            );
         }
         for (key, shortcut) in [
-            ("n", "N"),
-            ("ctrl-alt-shift-cmd-1", "Ctrl+Alt+Shift+Cmd+1"),
-            ("i", "I"),
-            ("o", "O"),
+            ("ctrl-r", "Ctrl+R"),
+            ("cmd-r", "Cmd+R"),
+            ("ctrl-d", "Ctrl+D"),
+            ("cmd-d", "Cmd+D"),
+            ("ctrl-i", "Ctrl+I"),
+            ("cmd-i", "Cmd+I"),
+            ("ctrl-o", "Ctrl+O"),
+            ("cmd-o", "Cmd+O"),
         ] {
             assert_eq!(
-                shortcut_command(&state, &Keystroke::parse(key).unwrap()),
+                shortcut_command(&state, "dimension:2", &Keystroke::parse(key).unwrap()),
                 Some(json!({"type":"shortcut","key":shortcut}))
             );
         }
+        assert_eq!(
+            shortcut_command(&state, "dimension:1", &Keystroke::parse("i").unwrap()),
+            Some(json!({"type":"shortcut","key":"I","tree":"dimension:1"}))
+        );
+    }
+
+    #[test]
+    fn unbound_keystrokes_leave_the_shared_session_untouched() {
+        let mut state = json!({"rules":[
+            {"tree":"category","shortcut":"N"}, {"tree":"category","shortcut":"Ctrl+Alt+Shift+Cmd+1"}
+        ]});
+        for key in ["q", "ctrl-q", "shift-n", "/", "left"] {
+            assert!(
+                shortcut_command(&state, "category", &Keystroke::parse(key).unwrap()).is_none()
+            );
+        }
+        for (key, shortcut) in [("n", "N"), ("ctrl-alt-shift-cmd-1", "Ctrl+Alt+Shift+Cmd+1")] {
+            assert_eq!(
+                shortcut_command(&state, "category", &Keystroke::parse(key).unwrap()),
+                Some(json!({"type":"shortcut","key":shortcut,"tree":"category"}))
+            );
+        }
         state["rules"] = json!([]);
-        assert!(shortcut_command(&state, &Keystroke::parse("n").unwrap()).is_none());
-        assert!(shortcut_command(&Value::Null, &Keystroke::parse("q").unwrap()).is_none());
+        assert!(shortcut_command(&state, "category", &Keystroke::parse("n").unwrap()).is_none());
+        assert!(
+            shortcut_command(&Value::Null, "category", &Keystroke::parse("q").unwrap()).is_none()
+        );
     }
 }

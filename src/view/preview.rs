@@ -174,13 +174,19 @@ impl FolderApp {
                                 ui.horizontal_wrapped(|ui| {
                                     let ready = self.controller.selected_video_duration().is_some();
                                     if ui
-                                        .add_enabled(ready, egui::Button::new("标记入点 (I)"))
+                                        .add_enabled(
+                                            ready,
+                                            egui::Button::new("标记入点 (Ctrl/⌘ I)"),
+                                        )
                                         .clicked()
                                     {
                                         self.controller.mark_video_range(true);
                                     }
                                     if ui
-                                        .add_enabled(ready, egui::Button::new("标记出点 (O)"))
+                                        .add_enabled(
+                                            ready,
+                                            egui::Button::new("标记出点 (Ctrl/⌘ O)"),
+                                        )
                                         .clicked()
                                     {
                                         self.controller.mark_video_range(false);
@@ -337,7 +343,7 @@ impl FolderApp {
                                 .is_some()
                                 && ui
                                     .button("清除显示名称")
-                                    .on_hover_text("删除 SQLite 中的名称映射，显示原文件名")
+                                    .on_hover_text("删除项目数据库中的名称映射，显示原文件名")
                                     .clicked()
                             {
                                 self.controller.clear_display_label(&item.relative_path);
@@ -379,9 +385,26 @@ impl FolderApp {
                             }
                             ui.add_space(12.0);
                             ui.heading("分类与镜头标记");
-                            for (tree, title) in
-                                [(TagTree::Category, "分类"), (TagTree::Shot, "镜头类别")]
-                            {
+                            let dimensions = self.controller.model.tags.dimensions.clone();
+                            let mut active =
+                                self.view.active_dimension.unwrap_or(TagTree::Category);
+                            egui::ScrollArea::horizontal()
+                                .id_salt("dimensions")
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        for dimension in &dimensions {
+                                            ui.selectable_value(
+                                                &mut active,
+                                                dimension.id,
+                                                &dimension.name,
+                                            );
+                                        }
+                                    });
+                                });
+                            self.view.active_dimension = Some(active);
+                            for dimension in dimensions.into_iter().filter(|d| d.id == active) {
+                                let tree = dimension.id;
+                                let title = dimension.name;
                                 ui.horizontal(|ui| {
                                     ui.label(format!(
                                         "{title}：{}",
