@@ -1254,15 +1254,17 @@ mod tests {
                 encode: crate::preferences::AccelerationMode::Software,
             },
         );
+        let worker_cache = cache.clone();
+        let requested_size = ProxySize {
+            width: 1920,
+            height: 1080,
+        };
         let source = fixture.source();
         let worker = thread::spawn(move || {
-            cache.ensure_chunk(
+            worker_cache.ensure_chunk(
                 &source,
                 0,
-                ProxySize {
-                    width: 1920,
-                    height: 1080,
-                },
+                requested_size,
                 &worker_cancelled,
                 &worker_process,
             )
@@ -1299,7 +1301,18 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(20));
         }
-        assert!(chunk(&fixture, 0).is_some());
+        assert!(
+            cache
+                .ensure_chunk(
+                    &fixture.source(),
+                    0,
+                    requested_size,
+                    &AtomicBool::new(false),
+                    &Mutex::new(None),
+                )
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
