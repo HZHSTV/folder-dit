@@ -409,6 +409,8 @@ cargo test --locked
 cargo fmt --all -- --check
 ```
 
+Rust CI 在桌面平台单次运行所有功能测试，在 develop 保留默认功能测试。CI 禁用开发/测试调试符号以减少链接和缓存体积，同时保留失败诊断、超时监管和媒体工具预检。
+
 运行 `npm run build` 后，可执行 `python3 scripts/browser_smoke.py`，使用临时最近项目索引验证已编译的浏览器宿主，不打开素材项目。使用 `--binary target/release/folder` 可检查 release 可执行文件；Windows 上使用 `python` 及 `.exe` 路径。该测试验证 HTTP/IPC 集成和内嵌资源，不打开原生对话框。`python3 scripts/filters_smoke.py` 需要可用的 FFmpeg 工具，会生成临时素材，检查组合筛选、混合布尔表达式、源磁带映射、无效/过期筛选拒绝及源文件保持不变；它不会开启局域网共享。运行 `python3 scripts/collaboration_smoke.py` 可通过临时素材和设置检查主机/成员权限、并发编辑保护、邀请撤销及持久化。它需要一个私有 IPv4 网卡，会短暂在该网卡开启共享并在结束时清理。两个 HTTP 客户端均在本机运行；这不能证明第二台设备的防火墙或浏览器兼容性。 在有图形桌面的 macOS/Windows 会话中运行 `python3 scripts/collaboration_smoke.py --native`，可通过 GPUI 宿主检查相同协议及由原生窗口管理的生命周期。
 
 应用回归测试位于 `src/tests/`；库测试使用内联模块，以及 `src/tagging_schema_tests.rs` 等独立文件。媒体测试通过 FFmpeg 生成临时视频，以验证代理生成、播放和范围导出。在 FFmpeg 无法启动时提前返回的测试，不能证明该环境中的对应媒体功能可用。修改桌面流程后，应在实际运行且受改动影响的界面中检查选择素材、时长标记、跳转、播放控制、范围导出、显示名称和设置保存。前端类型检查和 IPC 测试不能替代可见浏览器验证或实际分发包检查。行为变化时，请同步维护英文与简体中文 README 和仓库指南。
