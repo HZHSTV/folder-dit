@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run every Rust test, retaining diagnostics for stalled macOS media workers."""
 
+import argparse
 import os
 import re
 import signal
@@ -102,13 +103,16 @@ def run_bounded(arguments, timeout, diagnostic_after=None):
         raise
 
 
-def main():
+def main(all_features=False):
     # Compilation has its own deadline; test diagnostics measure execution time.
-    compiled = run_bounded(["cargo", "test", "--locked", "--no-run"], 1800)
+    command = ["cargo", "test", "--locked"]
+    if all_features:
+        command.append("--all-features")
+    compiled = run_bounded([*command, "--no-run"], 1800)
     if compiled:
         return compiled
     return run_bounded(
-        ["cargo", "test", "--locked", "--", "--nocapture"],
+        [*command, "--", "--nocapture"],
         600, diagnostic_after=60,
     )
 
@@ -118,9 +122,12 @@ def interrupt_program(_signal, _frame):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--all-features", action="store_true")
+    arguments = parser.parse_args()
     signal.signal(signal.SIGTERM, interrupt_program)
     try:
-        sys.exit(main())
+        sys.exit(main(arguments.all_features))
     except TimeoutError as error:
         print(str(error), file=sys.stderr, flush=True)
         sys.exit(124)

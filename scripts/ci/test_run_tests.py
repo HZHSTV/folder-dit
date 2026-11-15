@@ -71,10 +71,14 @@ class RunnerTests(unittest.TestCase):
             execute.assert_called_once_with(["cargo", "test", "--locked", "--no-run"], 1800)
 
     def test_all_tests_run_with_captured_failures_visible(self):
-        with patch.object(run_tests, "run_bounded", side_effect=[0, 0]) as execute:
-            self.assertEqual(run_tests.main(), 0)
-            self.assertEqual(execute.call_args.args, (["cargo", "test", "--locked", "--", "--nocapture"], 600))
-            self.assertEqual(execute.call_args.kwargs, {"diagnostic_after": 60})
+        for all_features in (False, True):
+            with self.subTest(all_features=all_features), \
+                    patch.object(run_tests, "run_bounded", side_effect=[0, 0]) as execute:
+                self.assertEqual(run_tests.main(all_features), 0)
+                command = ["cargo", "test", "--locked"] + (["--all-features"] if all_features else [])
+                self.assertEqual(execute.call_args_list[0].args, ([*command, "--no-run"], 1800))
+                self.assertEqual(execute.call_args.args, ([*command, "--", "--nocapture"], 600))
+                self.assertEqual(execute.call_args.kwargs, {"diagnostic_after": 60})
 
 
 if __name__ == "__main__":
