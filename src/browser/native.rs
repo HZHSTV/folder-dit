@@ -63,6 +63,8 @@ pub(crate) struct NativeClient {
 
 impl NativeClient {
     pub fn snapshot(&self) -> Value {
+        // Pair the command revision with the state published by that command.
+        let _serial = self.bridge.command_gate.lock().unwrap();
         self.bridge.response(ResponseKind::Snapshot, false)
     }
 

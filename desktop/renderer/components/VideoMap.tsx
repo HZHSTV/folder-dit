@@ -4,7 +4,7 @@ import type { AppState, MediaItem, TagTree } from "../../shared/protocol";
 import type { Send } from "../useBackend";
 import { useMapPan } from "../useMapPan";
 import { sortedRules, tagPath } from "../format";
-import { groupMapVideos } from "../videoMap";
+import { groupMapVideos, mapProjectionKey } from "../videoMap";
 import { useI18n, translateBackend } from "../i18n";
 
 interface Node {
@@ -30,6 +30,7 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
   const project = state?.projectRoot?.replaceAll("\\", "/").split("/").at(-1) ?? t("No project", "尚未打开项目");
   const selected = state?.items.find((v) => v.index === state.selected && v.mediaType === "video");
   const availableDimensions = state?.dimensions.filter((d) => !order.includes(d.id)) ?? [];
+  const projectionKey = mapProjectionKey(state);
   const graph = useMemo(() => {
     if (!state) return null;
     let budget = 2048;
@@ -61,7 +62,9 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
       visit(root, 0);
       return { nodes, width: Math.max(...nodes.map((n) => n.x)) + 224, height: Math.max(1, row) * 72 + 40 };
     } catch (e) { return { error: String(e) }; }
-  }, [state?.items, state?.rules, state?.dimensions, order, collapsed, project, english]);
+  // Transient playback snapshots must not rebuild grouping or layout. Selection
+  // and inspector controls still read the current state outside this memo.
+  }, [projectionKey, order, collapsed, project, english]);
   function activate(node: Node) {
     if (node.video) void send({ type: "select", index: node.video.index });
     else setCollapsed((previous) => { const next = new Set(previous); if (!next.delete(node.key)) next.add(node.key); return next; });
