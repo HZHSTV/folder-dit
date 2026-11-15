@@ -1244,7 +1244,16 @@ mod tests {
         let process = Arc::new(Mutex::new(None));
         let worker_cancelled = Arc::clone(&cancelled);
         let worker_process = Arc::clone(&process);
-        let cache = fixture.cache();
+        // Test subprocess cancellation independently of host GPU drivers, which
+        // can delay a killed hardware process's exit beyond this test's bound.
+        // Hardware admission/fallback has its own controlled-wrapper coverage.
+        let cache = ProxyCache::with_video_preferences(
+            fixture.0.join("cache"),
+            VideoPreferences {
+                decode: crate::preferences::AccelerationMode::Software,
+                encode: crate::preferences::AccelerationMode::Software,
+            },
+        );
         let source = fixture.source();
         let worker = thread::spawn(move || {
             cache.ensure_chunk(
