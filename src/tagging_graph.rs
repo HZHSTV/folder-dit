@@ -675,6 +675,27 @@ mod tests {
                 .iter()
                 .any(|r| r.name == "Running" && r.shortcut.as_deref() == Some("A"))
         );
+        let local_dimensions = imported.dimensions.clone();
+        let running = imported
+            .rules
+            .iter()
+            .find(|rule| rule.name == "Running")
+            .unwrap()
+            .id;
+        imported.apply(Path::new("keep.mov"), running).unwrap();
+        let assignments = imported.marks.clone();
+        for dimension in &mut imported.dimensions {
+            dimension.order = 100 - dimension.order;
+        }
+        imported
+            .dimensions
+            .sort_by_key(|dimension| (dimension.order, dimension.id));
+        preset.apply(&mut imported).unwrap();
+        assert_eq!(
+            imported.dimensions, local_dimensions,
+            "preset order must replace the local order while keeping local IDs"
+        );
+        assert_eq!(imported.marks, assignments);
     }
 
     #[test]

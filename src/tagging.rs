@@ -972,9 +972,10 @@ impl TagStore {
         for dimension in dimensions {
             let id = if let Some(local) = next
                 .dimensions
-                .iter()
+                .iter_mut()
                 .find(|d| tag_name_key(&d.name) == tag_name_key(&dimension.name))
             {
+                local.order = dimension.order;
                 local.id
             } else {
                 next.upsert_dimension(TagDimension {
@@ -985,6 +986,8 @@ impl TagStore {
             };
             mapping.insert(dimension.id, id);
         }
+        next.dimensions
+            .sort_by_key(|dimension| (dimension.order, dimension.id));
         let mapped: Vec<_> = rules
             .iter()
             .map(|rule| {

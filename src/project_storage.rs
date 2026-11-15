@@ -49,7 +49,10 @@ pub fn open_project_database(
         sqlite_snapshot(&source, &backup.path)?;
         make_standalone(&backup.path)?;
         let store = TagStore::load_sqlite_readonly(&backup.path)?;
-        fs::File::open(&backup.path)
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&backup.path)
             .and_then(|file| file.sync_all())
             .map_err(|e| e.to_string())?;
         sync_directory(&backups)?;
