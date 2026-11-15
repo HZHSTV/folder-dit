@@ -6,3 +6,4 @@ product.md
 /target
 /node_modules/
 /desktop/dist/
+/.cache/lbug-native/
