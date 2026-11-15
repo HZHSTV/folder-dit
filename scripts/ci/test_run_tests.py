@@ -90,6 +90,13 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(execute.call_args.args,
                                  ([*command, "--", "--nocapture", *run_tests.ESSENTIAL_TESTS], 600))
                 self.assertEqual(execute.call_args.kwargs, {"diagnostic_after": 60})
+        for phase, expected_command in (("compile", "--no-run"), ("test", "--nocapture")):
+            with self.subTest(phase=phase), patch.dict(run_tests.os.environ, {"LBUG_LIBRARY_DIR": "verified"}), \
+                    patch.object(run_tests, "run_bounded", return_value=0) as execute:
+                self.assertEqual(run_tests.main(phase), 0)
+                self.assertEqual(execute.call_count, 1)
+                self.assertIn(expected_command, execute.call_args.args[0])
+                self.assertEqual(execute.call_args.args[1], 1200 if phase == "compile" else 600)
 
 
 if __name__ == "__main__":

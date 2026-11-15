@@ -141,7 +141,7 @@ def run_bounded(arguments, timeout, diagnostic_after=None):
         raise
 
 
-def main():
+def main(phase="all"):
     # Compilation has its own deadline; test diagnostics measure execution time.
     # Keep both GUI frameworks out of test linking; Clippy checks the production
     # native app separately with default features.
@@ -151,9 +151,11 @@ def main():
     # give compilation more time without relaxing the test execution watchdog.
     windows = sys.platform == "win32"
     compile_options = ["--no-run", "-vv"] if windows else ["--no-run"]
-    compiled = run_bounded([*command, *compile_options], 3600 if windows else 1800)
-    if compiled:
-        return compiled
+    if phase != "test":
+        timeout = 1200 if os.environ.get("LBUG_LIBRARY_DIR") else (3600 if windows else 1800)
+        compiled = run_bounded([*command, *compile_options], timeout)
+        if compiled or phase == "compile":
+            return compiled
     return run_bounded(
         [*command, "--", "--nocapture", *ESSENTIAL_TESTS],
         600, diagnostic_after=60,
@@ -166,10 +168,11 @@ def interrupt_program(_signal, _frame):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args()
+    parser.add_argument("--phase", choices=("all", "compile", "test"), default="all")
+    arguments = parser.parse_args()
     signal.signal(signal.SIGTERM, interrupt_program)
     try:
-        sys.exit(main())
+        sys.exit(main(arguments.phase))
     except TimeoutError as error:
         print(str(error), file=sys.stderr, flush=True)
         sys.exit(124)

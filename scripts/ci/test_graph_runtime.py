@@ -1,9 +1,15 @@
 """Check packaged graph dependencies without downloading or using signing keys."""
 import os
+import hashlib
+import io
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+import tarfile
+import zipfile
+
+import prepare_graph
 
 import graph_runtime
 
@@ -72,6 +78,52 @@ class GraphRuntimeTests(unittest.TestCase):
                 with self.subTest(libraries=libraries), patch.object(graph_runtime, "linked_libraries", return_value=libraries):
                     with self.assertRaises(RuntimeError):
                         graph_runtime.bundle_macos(root / "folder", root)
+
+
+class GraphArtifactTests(unittest.TestCase):
+    def test_verified_cache_restores_native_files_without_extracting_other_paths(self):
+        for platform, asset, library in [("windows", "native.zip", "lbug.lib"),
+                                         ("macos", "native.tar.gz", "liblbug.a")]:
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                archive = root / asset
+                files = {"nested/lbug.hpp": b"header", "lbug.h": b"C header", library: b"native library", "../outside": b"ignored"}
+                if platform == "windows":
+                    with zipfile.ZipFile(archive, "w") as output:
+                        for name, data in files.items():
+                            output.writestr(name, data)
+                else:
+                    with tarfile.open(archive, "w:gz") as output:
+                        for name, data in files.items():
+                            member = tarfile.TarInfo(name)
+                            member.size = len(data)
+                            output.addfile(member, io.BytesIO(data))
+                digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+                archive.rename(root / f"{digest[:12]}-{asset}")
+                with patch.dict(prepare_graph.ASSETS, {(platform, "arm64"): (asset, digest)}), \
+                        patch.object(prepare_graph.urllib.request, "urlopen", side_effect=AssertionError("unexpected download")):
+                    target = prepare_graph.prepare(platform, "arm64", root)
+                    self.assertEqual({p.name for p in target.iterdir()}, {"lbug.h", "lbug.hpp", library})
+                    (target / library).write_bytes(b"tampered cached library")
+                    prepare_graph.prepare(platform, "arm64", root)
+                    self.assertEqual((target / library).read_bytes(), b"native library")
+                    self.assertEqual((target / "lbug.hpp").read_bytes(), b"header")
+                    self.assertFalse((root / "outside").exists())
+
+    def test_bad_checksum_and_incomplete_archive_fail_before_native_publication(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive = root / "native.zip"
+            with zipfile.ZipFile(archive, "w") as output:
+                output.writestr("lbug.hpp", b"header without library")
+            with self.assertRaisesRegex(RuntimeError, "checksum"):
+                prepare_graph.verify(archive, "0" * 64)
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            archive.rename(root / f"{digest[:12]}-native.zip")
+            with patch.dict(prepare_graph.ASSETS, {("windows", "x86_64"): ("native.zip", digest)}):
+                with self.assertRaisesRegex(RuntimeError, "missing"):
+                    prepare_graph.prepare("windows", "x86_64", root)
+            self.assertFalse(any(root.rglob("lbug.lib")))
 
 
 if __name__ == "__main__":

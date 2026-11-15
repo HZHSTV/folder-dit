@@ -36,9 +36,9 @@ jobs:
     name: ${{ matrix.platform }} / ${{ matrix.arch }}
     if: github.event_name != 'pull_request' || github.head_ref != 'develop' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ${{ matrix.runner }}
-    # Cold Windows builds include LadybugDB's bundled C++ engine. Leave room
-    # after the one-hour compile deadline for tests, Clippy and cache upload.
-    timeout-minutes: ${{ matrix.platform == 'windows' && 90 || 60 }}
+    # PRs use verified native dependency binaries; main packaging/signing retains
+    # its longer budget for release optimization and notarization.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 35 || 90 }}
     env:
       SIGN_MACOS: ${{ matrix.platform == 'macos' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.sign_macos)) }}
     strategy:
@@ -88,9 +88,10 @@ jobs:
       - name: Cache Rust dependencies and their build outputs
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          prefix-key: folder-desktop-v1
+          prefix-key: folder-desktop-v2
           key: ${{ matrix.platform }}-${{ matrix.arch }}
           cache-bin: 'false'
+          cache-directories: .cache/lbug-native
           # Preserve the expensive native dependency build if a later check fails.
           cache-on-failure: ${{ matrix.platform == 'windows' }}
 
@@ -173,8 +174,14 @@ jobs:
           "CMAKE_PREFIX_PATH=$opensslRoot" >> $env:GITHUB_ENV
           (Join-Path $opensslRoot 'bin') >> $env:GITHUB_PATH
 
+      - name: Prepare checksum-pinned LadybugDB library
+        run: ${{ matrix.python }} scripts/ci/prepare_graph.py --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
+
+      - name: Compile essential Rust regressions
+        run: ${{ matrix.python }} scripts/ci/run_tests.py --phase compile
+
       - name: Run essential Rust regressions
-        run: ${{ matrix.python }} scripts/ci/run_tests.py
+        run: ${{ matrix.python }} scripts/ci/run_tests.py --phase test
 
       - name: Check and lint the production native app
         run: cargo clippy --locked --lib --bin folder -- -D warnings
