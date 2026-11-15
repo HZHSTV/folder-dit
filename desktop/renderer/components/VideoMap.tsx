@@ -79,6 +79,10 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
     if (node.video) command({ type: "select", index: node.video.index });
     else setCollapsed((previous) => { const next = new Set(previous); if (!next.delete(node.key)) next.add(node.key); return next; });
   }
+  function changeOrder(next: TagTree[]) {
+    setOrder(next);
+    setCollapsed(new Set());
+  }
   function zoomBy(factor: number) {
     const viewport = pan.canvas.current;
     if (!viewport) return;
@@ -97,9 +101,9 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
   }
   return <div className="video-map-page">
     <header className="video-map-header"><div><h1>{t("Video Map", "视频地图")}</h1><span>{project}</span></div>
-      <div className="button-row"><Button onClick={() => setOrder([...order].reverse())}>{t("Reverse order", "反转顺序")}</Button><Button onClick={() => setOrder([])}>{t("All videos", "所有视频")}</Button></div>
+      <div className="button-row"><Button onClick={() => changeOrder([...order].reverse())}>{t("Reverse order", "反转顺序")}</Button><Button onClick={() => changeOrder([])}>{t("All videos", "所有视频")}</Button></div>
     </header>
-    <div className="video-map-order"><span>{t("Group videos by", "视频分组顺序")}</span>{order.map((id, i) => <Button key={id} onClick={() => setOrder(order.filter((_, n) => n !== i))}>{i + 1}. {state?.dimensions.find((d) => d.id === id)?.name} ×</Button>)}<Select aria-label={t("Add grouping dimension", "添加分组维度")} placeholder={t("Add dimension…", "添加维度…")} value={null} disabled={availableDimensions.length === 0} options={availableDimensions.map((d) => ({ value: d.id, label: d.name }))} onChange={(id: TagTree) => setOrder([...order, id])} /></div>
+    <div className="video-map-order"><span>{t("Group videos by", "视频分组顺序")}</span>{order.map((id, i) => <Button key={id} onClick={() => changeOrder(order.filter((_, n) => n !== i))}>{i + 1}. {state?.dimensions.find((d) => d.id === id)?.name} ×</Button>)}<Select aria-label={t("Add grouping dimension", "添加分组维度")} placeholder={t("Add dimension…", "添加维度…")} value={null} disabled={availableDimensions.length === 0} options={availableDimensions.map((d) => ({ value: d.id, label: d.name }))} onChange={(id: TagTree) => changeOrder([...order, id])} /></div>
     {state?.tagError && <Alert type="error" title={translateBackend(state.tagError, locale)} />}
     <main className="video-map-body"><div className="video-map-viewport"><div ref={pan.canvas} className={`video-map-canvas${pan.dragging ? " is-dragging" : ""}`}>
       {!graph ? <Spin /> : "error" in graph ? <Alert type="info" title={graph.error} /> : <svg style={{ transform: `translate(${pan.offset.x}px, ${pan.offset.y}px)` }} width={graph.width * zoom} height={graph.height * zoom} viewBox={`0 0 ${graph.width} ${graph.height}`} aria-label={t("Project video tree", "项目视频树")}>

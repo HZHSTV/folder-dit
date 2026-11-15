@@ -115,4 +115,18 @@ test("playback snapshots reuse map layout while selection and changed tree input
   assert.equal(branch(render()).props["aria-expanded"], false);
   branch(render()).props.onClick();
   assert.equal(branch(render()).props["aria-expanded"], true);
+  for (const changeGrouping of [
+    (tree: Node) => find(tree, (node) => node.type === "Button" && node.props.children === "All videos")!.props.onClick(),
+    (tree: Node) => find(tree, (node) => node.props["aria-label"] === "Add grouping dimension")!.props.onChange("category"),
+    (tree: Node) => find(tree, (node) => node.type === "Button" && node.props.children === "Reverse order")!.props.onClick(),
+    (tree: Node) => find(tree, (node) => node.type === "Button" && Array.isArray(node.props.children) && node.props.children.at(-1) === " ×")!.props.onClick(),
+  ]) {
+    branch(render()).props.onClick();
+    assert.equal(branch(render()).props["aria-expanded"], false);
+    changeGrouping(render());
+    const regrouped = render();
+    assert.equal(branch(regrouped).props["aria-expanded"], true, "regrouping opens the new tree");
+    assert.ok(first(regrouped));
+    assert.ok(second(regrouped));
+  }
 });
