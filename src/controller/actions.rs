@@ -155,7 +155,7 @@ impl Controller {
         }
     }
 
-    #[cfg(any(feature = "native-gui", test))]
+    #[cfg(feature = "native-gui")]
     pub(crate) fn prepare_video_export(&mut self) -> Option<(PathBuf, f64, f64)> {
         if self.organization_guard().is_err() {
             return None;
@@ -224,7 +224,7 @@ impl Controller {
         self.commit_tags(next);
     }
 
-    #[cfg(any(feature = "native-gui", test))]
+    #[cfg(feature = "native-gui")]
     pub(crate) fn save_draft_rule(&mut self) {
         let mut next = self.model.tags.clone();
         let mut draft = self.model.draft_rule.clone();

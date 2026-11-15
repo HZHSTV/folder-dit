@@ -107,7 +107,7 @@ impl Default for Controller {
 impl Controller {
     /// The legacy native timeline only represents the current source. Keep its
     /// runtime behavior local without changing the project's saved browser mode.
-    #[cfg(any(feature = "native-gui", test))]
+    #[cfg(feature = "native-gui")]
     pub(crate) fn clip_only() -> Self {
         let mut controller = Self::default();
         controller.source_tape_supported = false;
@@ -128,7 +128,7 @@ pub(crate) struct SelectedProxyScope {
     pub(crate) scan_generation: u64,
     pub(crate) source: BufferedProxySource,
     pub(crate) cache: Arc<ProxyCache>,
-    #[cfg(any(feature = "native-gui", test))]
+    #[cfg(feature = "native-gui")]
     pub(crate) start_chunk: u64,
 }
 

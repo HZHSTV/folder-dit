@@ -44,9 +44,6 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_Threading"] }
 
-[dev-dependencies]
-eframe = "0.33.3"
-
 [patch.crates-io]
 # gpui-pre-util 0.3.12 uses slice::as_array, which is unavailable on Rust 1.91.
 gpui-pre-util = { path = "vendor/gpui-pre-util" }

@@ -96,7 +96,7 @@ impl Controller {
             }
         }
     }
-    #[cfg(any(feature = "native-gui", test))]
+    #[cfg(feature = "native-gui")]
     pub(crate) fn item_matches_search(&self, item: &folder::MediaItem) -> bool {
         self.model.item_matches_search(item)
     }
@@ -280,7 +280,7 @@ impl Controller {
             );
         }
     }
-    #[cfg(any(feature = "native-gui", test))]
+    #[cfg(feature = "native-gui")]
     pub(crate) fn tag_depth(&self, id: u64) -> usize {
         self.model.tag_depth(id)
     }

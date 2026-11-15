@@ -21,12 +21,12 @@ mod presentation;
 ))]
 mod search_query;
 mod services;
-#[cfg(any(feature = "native-gui", test))]
+#[cfg(feature = "native-gui")]
 mod view;
 #[cfg(windows)]
 mod windows_console;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native-gui"))]
 mod tests;
 
 fn main() {

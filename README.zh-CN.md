@@ -71,9 +71,9 @@ SQLite 通过 `libsqlite3-sys` 的 `bundled` 功能链接，无需单独安装 S
 
 ### 自动测试构建
 
-[Desktop CI](.github/workflows/desktop.yml) 在推送到 `main`、来源不是本仓库 `develop` 分支的拉取请求及手动触发时运行。它先测试打包和签名保护逻辑，再使用 Node.js 22 安装锁定的前端依赖、检查 TypeScript、构建浏览器资源并测试前端桥接层，之后编译 Rust。在原生 macOS 15 ARM64 和 Windows Server 2025 x86_64 runner 上，Rust 1.91.0 运行锁定依赖的测试及 `cargo clippy --locked --all-targets --all-features -- -D warnings`。Rust 依赖及其编译产物按平台分别缓存。拉取请求不构建 release 可执行文件。每个任务都安装并检查 `ffmpeg`、`ffprobe` 和 `ffplay`；缺少媒体工具时任务失败。跨平台验证应以实际工作流结果为准。推送到 `main` 或从 `main` 手动触发时，还会用当前浏览器资源构建 release 可执行文件、运行内嵌宿主冒烟测试并打包可下载的构建。后续推送不会取消手动运行。Node.js 仅为构建工具，不随应用分发。
+[Desktop CI](.github/workflows/desktop.yml) 在推送到 `main`、来源不是本仓库 `develop` 分支的拉取请求及手动触发时运行。它先测试打包和签名保护逻辑，再使用 Node.js 22 安装锁定的前端依赖、检查 TypeScript、构建浏览器资源并测试前端桥接层，之后编译 Rust。在原生 macOS 15 ARM64 和 Windows Server 2025 x86_64 runner 上，Rust 1.91.0 运行必要的无界面回归测试，并通过以下命令检查生产原生应用： `cargo clippy --locked --lib --bin folder -- -D warnings`。Rust 依赖及其编译产物按平台分别缓存。拉取请求不构建 release 可执行文件。每个任务都安装并检查 `ffmpeg`、`ffprobe` 和 `ffplay`；缺少媒体工具时任务失败。跨平台验证应以实际工作流结果为准。推送到 `main` 或从 `main` 手动触发时，还会用当前浏览器资源构建 release 可执行文件、运行内嵌宿主冒烟测试并打包可下载的构建。后续推送不会取消手动运行。Node.js 仅为构建工具，不随应用分发。
 
-推送到 `develop` 时运行 [Develop Rust checks](.github/workflows/develop-rust.yml)：一个 Ubuntu 24.04 任务使用独立 Rust 缓存和经过验证的 FFmpeg 工具，执行锁定依赖的 Rust 测试及默认特性的 Clippy。不安装 Node.js，不构建浏览器资源、release 可执行文件或安装包，也不上传二进制。当前端、包文件、浏览器宿主或 IPC/模型桥接文件变化时，[Develop frontend checks](.github/workflows/develop-node.yml) 还会在单个 Ubuntu runner 上使用 npm 缓存执行 `npm ci`、`npm run build:ui` 和 `npm test`，不构建 Rust 可执行文件或可下载产物。来源为本仓库 `develop` 分支的拉取请求跳过 Desktop 构建任务，避免重复执行跨平台检查。
+推送到 `develop` 时运行 [Develop Rust checks](.github/workflows/develop-rust.yml)：一个 Ubuntu 24.04 任务使用独立 Rust 缓存和经过验证的 FFmpeg 工具，执行相同的必要无界面回归测试及默认特性生产目标的 Clippy。不安装 Node.js，不构建浏览器资源、release 可执行文件或安装包，也不上传二进制。当前端、包文件、浏览器宿主或 IPC/模型桥接文件变化时，[Develop frontend checks](.github/workflows/develop-node.yml) 还会在单个 Ubuntu runner 上使用 npm 缓存执行 `npm ci`、`npm run build:ui` 和 `npm test`，不构建 Rust 可执行文件或可下载产物。来源为本仓库 `develop` 分支的拉取请求跳过 Desktop 构建任务，避免重复执行跨平台检查。
 
 推送到 `main` 触发的 **Desktop builds** 运行成功后，可从产物中下载已签名并公证的 macOS 包 `folder-dit-macos-arm64-signed-notarized`，或 Windows 包 `folder-dit-windows-x86_64`。从 `main` 手动运行并设置 `sign_macos=true` 时提供同样的已签名 macOS 产物；否则提供未签名的 `folder-dit-macos-arm64` 产物。ZIP 包包含 macOS `.app` 或 Windows `.exe` 及运行说明，产物还附有独立的 SHA-256 校验文件。FFmpeg 仍需单独安装。保持默认 `sign_macos=false` 的手动运行生成未签名测试包；这些 macOS 应用未经公证。拉取请求运行不生成安装包。
 
@@ -380,14 +380,14 @@ Rust 宿主通过回环地址提供静态资源，并管理原生文件对话框
 ```sh
 npm run typecheck
 npm test
-cargo test --locked
+python3 scripts/ci/run_tests.py
 cargo fmt --all -- --check
 ```
 
-Rust CI 在桌面平台单次运行所有功能测试，在 develop 保留默认功能测试。CI 禁用开发/测试调试符号以减少链接和缓存体积，同时保留失败诊断、超时监管和媒体工具预检。
+Rust CI 仅运行必要的存储/迁移、素材身份、文件保护、宿主/IPC、软件媒体处理和 Video Map 回归测试，使用 `--no-default-features --lib --bin folder`，避免为测试编译 GUI 框架。Clippy 以默认特性检查生产库和主程序。完整 GUI/硬件测试仍可通过 `cargo test --locked --all-features` 运行；原有 egui 应用测试需要启用 `native-gui`。Windows 的 CI 脚本使用 `python`。CI 禁用开发/测试调试符号，保留失败诊断、超时监管、媒体工具预检及快速的前端和打包/签名保护测试。
 
 运行 `npm run build` 后，可执行 `python3 scripts/browser_smoke.py`，使用临时最近项目索引验证已编译的浏览器宿主，不打开素材项目。使用 `--binary target/release/folder` 可检查 release 可执行文件；Windows 上使用 `python` 及 `.exe` 路径。该测试验证 HTTP/IPC 集成和内嵌资源，不打开原生对话框。`python3 scripts/filters_smoke.py` 需要可用的 FFmpeg 工具，会生成临时素材，检查组合筛选、混合布尔表达式、源磁带映射、无效/过期筛选拒绝及源文件保持不变；它不会开启局域网共享。运行 `python3 scripts/collaboration_smoke.py` 可通过临时素材和设置检查主机/成员权限、并发编辑保护、邀请撤销及持久化。它需要一个私有 IPv4 网卡，会短暂在该网卡开启共享并在结束时清理。两个 HTTP 客户端均在本机运行；这不能证明第二台设备的防火墙或浏览器兼容性。 在有图形桌面的 macOS/Windows 会话中运行 `python3 scripts/collaboration_smoke.py --native`，可通过 GPUI 宿主检查相同协议及由原生窗口管理的生命周期。
 
-应用回归测试位于 `src/tests/`；库测试使用内联模块，以及 `src/tagging_schema_tests.rs` 等独立文件。媒体测试通过 FFmpeg 生成临时视频，以验证代理生成、播放和范围导出。在 FFmpeg 无法启动时提前返回的测试，不能证明该环境中的对应媒体功能可用。修改桌面流程后，应在实际运行且受改动影响的界面中检查选择素材、时长标记、跳转、播放控制、范围导出、显示名称和设置保存。前端类型检查和 IPC 测试不能替代可见浏览器验证或实际分发包检查。行为变化时，请同步维护英文与简体中文 README 和仓库指南。
+原有 egui 应用回归测试位于 `src/tests/`；库测试使用内联模块，以及 `src/tagging_schema_tests.rs` 等独立文件。媒体测试通过 FFmpeg 生成临时视频，以验证代理生成、播放和范围导出。在 FFmpeg 无法启动时提前返回的测试，不能证明该环境中的对应媒体功能可用。修改桌面流程后，应在实际运行且受改动影响的界面中检查选择素材、时长标记、跳转、播放控制、范围导出、显示名称和设置保存。前端类型检查和 IPC 测试不能替代可见浏览器验证或实际分发包检查。行为变化时，请同步维护英文与简体中文 README 和仓库指南。
 
 尚未完成的功能：短素材警告设置可以保存，但目前不会据此显示警告。
