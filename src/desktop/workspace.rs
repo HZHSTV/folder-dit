@@ -114,8 +114,9 @@ impl Desktop {
         ];
         let rows = visible_fractions(weights, visible);
         let active: Vec<_> = (0..3).filter(|i| visible[*i]).collect();
-        let height = (window.viewport_size().height.as_f32() - 112.).max(444.);
-        let minimum = [200. / height, 104. / height, 140. / height];
+        let height = (window.viewport_size().height.as_f32() - 112. * self.ui_scale)
+            .max(444. * self.ui_scale);
+        let minimum = [200., 104., 140.].map(|size| size * self.ui_scale / height);
         let mut content = div().v_flex().gap_4().child(self.t(
             "Adjust panels without dragging. Each button changes the boundary by 1%.",
             "无需拖动即可调整面板。每次点击将分隔线移动 1%。",
@@ -162,7 +163,7 @@ impl Desktop {
             }
             content = content.child(row);
         }
-        let minimum = (220. / window.viewport_size().width.as_f32()).min(0.5);
+        let minimum = (220. * self.ui_scale / window.viewport_size().width.as_f32()).min(0.5);
         for (index, name, initial, shown) in [
             (
                 0,
