@@ -71,6 +71,55 @@ fn execute(session: &mut Session, value: Value) -> Result<(), String> {
 }
 
 #[test]
+fn ipc_stale_tag_drafts_cannot_overwrite_or_delete_newer_rules() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let rule = json!({"id":0,"tree":"category","parent":null,"name":"Original","shortcut":"A","order":0,"ignoreShortMedia":null});
+    let initial = session.snapshot()["rulesRevision"].clone();
+    execute(
+        &mut session,
+        json!({"type":"save_rule","rule":rule,"expectedRevision":initial}),
+    )
+    .unwrap();
+    let original = session.snapshot();
+    let mut newer = original["rules"][0].clone();
+    newer["name"] = json!("Changed elsewhere");
+    execute(
+        &mut session,
+        json!({"type":"save_rule","rule":newer,"expectedRevision":original["rulesRevision"]}),
+    )
+    .unwrap();
+    let current = session.snapshot();
+    let path = session.controller.model.tag_path.as_ref().unwrap();
+    let before = std::fs::read(path).unwrap();
+    for command in [
+        json!({"type":"save_rule","rule":original["rules"][0],"expectedRevision":original["rulesRevision"]}),
+        json!({"type":"delete_rule","id":newer["id"],"expectedRevision":original["rulesRevision"]}),
+    ] {
+        assert!(
+            execute(&mut session, command)
+                .unwrap_err()
+                .contains("标签规则已更新")
+        );
+        assert_eq!(session.snapshot()["rules"], current["rules"]);
+        assert_eq!(
+            std::fs::read(session.controller.model.tag_path.as_ref().unwrap()).unwrap(),
+            before
+        );
+    }
+    execute(
+        &mut session,
+        json!({"type":"delete_rule","id":newer["id"],"expectedRevision":current["rulesRevision"]}),
+    )
+    .unwrap();
+    assert!(session.snapshot()["rules"].as_array().unwrap().is_empty());
+    assert_eq!(
+        std::fs::read(fixture.0.join("source.mp4")).unwrap(),
+        b"unchanged fixture source"
+    );
+}
+
+#[test]
 fn preset_roundtrip_preserves_sources_selection_ranges_and_existing_assignments() {
     let source = Fixture::new();
     let target = Fixture::new();
