@@ -1,6 +1,17 @@
 import { build } from 'vite';
 import { fileURLToPath } from 'node:url';
-import { copyFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+
+// Static CSS also honors system appearance before React initializes. Rust and
+// Ant Design consume this same palette, so their control colors cannot drift.
+const colors = JSON.parse(await readFile(new URL('../shared/colors.json', import.meta.url), 'utf8'));
+const declarations = (mode) => Object.entries(colors[mode])
+  .map(([name, value]) => `  --${name}: ${value};`).join('\n');
+await mkdir(new URL('../.generated/', import.meta.url), { recursive: true });
+await writeFile(new URL('../.generated/colors.css', import.meta.url),
+  `:root { color-scheme: light;\n${declarations('light')}\n}\n` +
+  `@media (prefers-color-scheme: dark) { :root:not([data-theme]) { color-scheme: dark;\n${declarations('dark')}\n} }\n` +
+  `:root[data-theme="dark"] { color-scheme: dark;\n${declarations('dark')}\n}\n`);
 
 await build({
   root: fileURLToPath(new URL('../', import.meta.url)),

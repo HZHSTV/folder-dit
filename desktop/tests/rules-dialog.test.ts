@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { transformSync } from "esbuild";
 import * as format from "../renderer/format";
 import * as tagDuplicates from "../renderer/tagDuplicates";
+import type { TagRule } from "../shared/protocol";
 
 const component = transformSync(readFileSync(new URL("../renderer/components/RulesDialog.tsx", import.meta.url), "utf8"), {
   loader: "tsx", format: "cjs", jsx: "automatic", target: "es2022",
@@ -17,6 +18,8 @@ function mount(importPreset: () => Promise<boolean>, command: (value: unknown) =
   const slots: any[] = [];
   let index = 0;
   const react = {
+    useId: () => "rules-test",
+    useEffect() {},
     useState(initial: unknown) {
       const slot = index++;
       slots[slot] ??= { value: initial };
@@ -45,24 +48,24 @@ function mount(importPreset: () => Promise<boolean>, command: (value: unknown) =
   let tree: Node;
   function find(type: string, label?: string, node: Node = tree): Node | undefined {
     if (!node || typeof node !== "object") return;
-    if (node.type === type && (!label || node.props.children === label || node.props["aria-label"] === label)) return node;
+    if (node.type === type && (!label || node.props.children === label || node.props.title === label || node.props["aria-label"] === label || node.props.id === label)) return node;
     for (const child of [node.props?.children, node.props?.footer].flat(Infinity)) {
       if (!child || typeof child !== "object") continue;
       const found = find(type, label, child); if (found) return found;
     }
   }
-  let state = { dimensions: [{id:"category",name:"Category",order:0},{id:"shot",name:"Shot",order:1}], rules: [], rulesRevision: "1", projectGeneration: 1 };
+  let state = { dimensions: [{id:"category",name:"Category",order:0},{id:"shot",name:"Shot",order:1}], rules: [] as TagRule[], rulesRevision: "1", projectGeneration: 1 };
   function render(next?: Partial<typeof state>) {
     state = { ...state, ...next };
     index = 0;
     tree = module.exports.RulesDialog({
       state,
-      nativeAction: <T>(action: () => Promise<T>) => action(), close() {},
+      nativeAction: <T>(action: () => Promise<T>) => action(), onModalChange() {},
     });
   }
-  function type(value: string) { find("Input", "Label name")!.props.onChange({ target: { value } }); render(); }
+  function type(value: string) { find("Input", "rules-test-name")!.props.onChange({ target: { value } }); render(); }
   render();
-  return { type, render, find, name: () => find("Input", "Label name")!.props.value,
+  return { type, render, find, name: () => find("Input", "rules-test-name")!.props.value,
     import: () => { find("Button", "导入标签预设…")!.props.onClick(); render(); } };
 }
 
@@ -110,4 +113,32 @@ test("dimension rename keeps the revision from edit start and retains a rejected
   assert.equal(commands[0].order, 0);
   assert.equal(view.find("Input", "Dimension name")!.props.value, "My sport");
   assert.equal(view.find("Alert")!.props.title, "Rules changed; reload before saving");
+});
+
+test("retained tag edits and deletion confirmations keep their original rule revision", async () => {
+  const commands: any[] = [];
+  const view = mount(async () => false, async (command) => {
+    commands.push(command);
+    throw new Error("Rules changed; reload before saving");
+  });
+  const rule: TagRule = { id: 1, tree: "category", parent: null, name: "Original", shortcut: "A", order: 0, ignoreShortMedia: null };
+  view.render({ rules: [rule] });
+  view.find("button")!.props.onClick();
+  view.render();
+  view.type("Retained draft");
+  view.render({ rulesRevision: "2", rules: [{ ...rule, name: "Changed elsewhere" }] });
+  view.find("Button", "保存标签")!.props.onClick();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  view.render();
+  assert.equal(commands[0].expectedRevision, "1");
+  assert.equal(view.name(), "Retained draft");
+  view.find("Button", "删除此标签及子级")!.props.onClick();
+  view.render({ rulesRevision: "3" });
+  view.find("Modal", "删除此标签及子级")!.props.onOk();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  view.render();
+  assert.equal(commands[1].type, "delete_rule");
+  assert.equal(commands[1].expectedRevision, "1");
+  assert.equal(view.name(), "Retained draft");
+  assert.equal(view.find("Modal", "删除此标签及子级")!.props.open, true);
 });

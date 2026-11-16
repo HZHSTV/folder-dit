@@ -79,6 +79,7 @@ export function Details({ state, item, send, mode, isHost, activeDimension = "ca
                 key={rule.id}
                 block
                 type={endpoint === rule.id ? "primary" : "default"}
+                aria-pressed={endpoint === rule.id}
                 disabled={!tagReady}
                 title={tagPath(rule.id, state.rules)}
                 onClick={() => {
@@ -95,7 +96,7 @@ export function Details({ state, item, send, mode, isHost, activeDimension = "ca
                       ) * 12,
                   }}
                 >
-                  {rule.name}
+                  {endpoint === rule.id && <span aria-hidden="true">✓ </span>}{rule.name}
                 </span>
                 {rule.shortcut && <kbd>{rule.shortcut}</kbd>}
               </Button>
@@ -113,8 +114,8 @@ export function Details({ state, item, send, mode, isHost, activeDimension = "ca
         <h2>{classification ? t("分类操作区") : t("素材信息")}</h2>
       </div>
       <div className="details-scroll">
-        {classification && <div className="classification-groups"><div className="dimension-strip" role="tablist" aria-label={locale === "en" ? "Dimensions" : "维度"}>
-            {state.dimensions.map((dimension) => <Button key={dimension.id} role="tab" aria-selected={dimension.id === activeDimension} type={dimension.id === activeDimension ? "primary" : "default"} onClick={() => setActiveDimension?.(dimension.id)}>
+        {classification && <div className="classification-groups"><div className="dimension-strip" role="group" aria-label={locale === "en" ? "Dimensions" : "维度"}>
+            {state.dimensions.map((dimension) => <Button key={dimension.id} aria-pressed={dimension.id === activeDimension} type={dimension.id === activeDimension ? "primary" : "default"} onClick={() => setActiveDimension?.(dimension.id)}>
               {dimension.name}<small>{item.assignments[dimension.id]?.length ? tagPath(item.assignments[dimension.id]!.at(-1)!, state.rules) : t("未标记")}</small>
             </Button>)}
           </div>

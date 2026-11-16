@@ -353,8 +353,14 @@ impl Session {
                     &expected_revision,
                 )?;
             }
-            Command::SaveRule { rule } => {
+            Command::SaveRule {
+                rule,
+                expected_revision,
+            } => {
                 self.require_tags()?;
+                if expected_revision != self.controller.model.tags.rules_revision() {
+                    return Err("标签规则已更新，请重新加载".into());
+                }
                 if rule.id > MAX_SAFE_ID
                     || rule.parent.is_some_and(|parent| parent > MAX_SAFE_ID)
                     || rule.name.len() > 512
@@ -397,8 +403,14 @@ impl Session {
                     .unwrap()
                     .clone();
             }
-            Command::DeleteRule { id } => {
+            Command::DeleteRule {
+                id,
+                expected_revision,
+            } => {
                 self.require_tags()?;
+                if expected_revision != self.controller.model.tags.rules_revision() {
+                    return Err("标签规则已更新，请重新加载".into());
+                }
                 self.controller.model.draft_rule = self
                     .controller
                     .model

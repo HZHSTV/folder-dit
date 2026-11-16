@@ -144,9 +144,11 @@ pub(super) enum Command {
     },
     SaveRule {
         rule: WireRule,
+        expected_revision: String,
     },
     DeleteRule {
         id: u64,
+        expected_revision: String,
     },
     Shortcut {
         key: String,

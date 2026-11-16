@@ -61,6 +61,7 @@ export function keyboardAction(
     return null;
   const unmodified =
     !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+  if (context.button && unmodified && (event.code === "Space" || event.key === "Enter")) return null;
   if ((context.video || context.tapePlayable) && unmodified && event.code === "Space") {
     return { command: event.repeat ? null : { type: "toggle_playback" } };
   }

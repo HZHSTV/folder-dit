@@ -1,7 +1,8 @@
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
-import { theme, type ThemeConfig } from "antd";
+import type { ThemeConfig } from "antd";
 import type { AppearanceMode } from "../shared/protocol";
 import { createSystemAppearanceStore, resolveAppearance } from "./appearance";
+import { appearanceTheme } from "./appearanceTheme";
 
 const system = createSystemAppearanceStore(
   typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -20,18 +21,5 @@ export function useAppearance(mode: AppearanceMode): ThemeConfig {
     document.documentElement.dataset.theme = resolved;
     document.documentElement.style.colorScheme = resolved;
   }, [resolved]);
-  return useMemo(
-    () => ({
-      algorithm:
-        resolved === "dark" ? theme.darkAlgorithm : theme.defaultAlgorithm,
-      token: {
-        colorPrimary: resolved === "dark" ? "#5b9dff" : "#2563eb",
-        colorBgBase: resolved === "dark" ? "#111318" : "#ffffff",
-        borderRadius: 7,
-        fontFamily: '"Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
-        fontSize: 13,
-      },
-    }),
-    [resolved],
-  );
+  return useMemo(() => appearanceTheme(resolved), [resolved]);
 }

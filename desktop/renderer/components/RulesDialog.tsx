@@ -1,5 +1,5 @@
 import { useI18n, translateBackend } from "../i18n";
-import { useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Alert, Button, Input, InputNumber, Modal, Select } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
 import type { AppState, TagRule, TagTree } from "../../shared/protocol";
@@ -33,20 +33,28 @@ function isDescendant(id: number, ancestor: number, rules: TagRule[]): boolean {
 export function RulesDialog({
   state,
   nativeAction,
-  close,
+  onModalChange,
 }: {
   state: AppState;
   nativeAction: <T>(action: () => Promise<T>) => Promise<T>;
-  close: () => void;
+  onModalChange: (open: boolean) => void;
 }) {
   const { t, locale } = useI18n();
+  const fields = useId();
   const [dimensionName, setDimensionName] = useState("");
   const [dimensionEdit, setDimensionEdit] = useState<{ id: TagTree; order: number; revision: string } | null>(null);
-  const [draft, setDraft] = useState<TagRule>(blank());
+  const [edit, setEdit] = useState<{ rule: TagRule; revision: string | null }>({ rule: blank(), revision: null });
+  const draft = edit.rule;
+  function setDraft(rule: TagRule) { setEdit({ rule, revision: state.rulesRevision }); }
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  const [deleteDraft, setDeleteDraft] = useState<{ rule: TagRule; revision: string } | null>(null);
   const [mergeRevision, setMergeRevision] = useState<string | null>(null);
+  useEffect(() => {
+    onModalChange(mergeRevision !== null || deleteDraft !== null);
+    return () => onModalChange(false);
+  }, [mergeRevision, deleteDraft, onModalChange]);
   const duplicates = duplicateGroups(state.rules);
   const duplicate = duplicateRule(draft, state.rules);
   async function perform(action: () => Promise<void>) {
@@ -63,13 +71,13 @@ export function RulesDialog({
     !draft.shortcut?.trim() ||
     /^(Ctrl\+)?(Alt\+)?(Shift\+)?(Cmd\+)?[A-Z0-9]$/.test(draft.shortcut.trim());
   function update(change: Partial<TagRule>) {
-    setDraft((previous) => ({ ...previous, ...change }));
+    setEdit((previous) => ({ rule: { ...previous.rule, ...change }, revision: previous.revision ?? state.rulesRevision }));
   }
   function group(tree: TagTree, title: string) {
     return (
       <section className="rules-tree" key={tree}>
         <div className="section-label">
-          <h3>{title}</h3>
+          <h2>{title}</h2>
           <Button
             size="small"
             icon={<PlusOutlined />}
@@ -83,6 +91,7 @@ export function RulesDialog({
           >
             <button
               className="rule-select"
+              aria-pressed={draft.id === rule.id}
               style={{
                 paddingLeft:
                   10 +
@@ -110,24 +119,8 @@ export function RulesDialog({
     );
   }
   return (
-    <Modal
-      title={t("标签规则与快捷键")}
-      open
-      width={900}
-      onCancel={close}
-      footer={<div className="rules-footer">
-        <Button disabled={saving || state.scanning || Boolean(state.tagError)}
-          onClick={() => { void perform(async () => {
-            if (await nativeAction(() => window.folder.importPreset())) {
-              setDraft((current) => current === draft ? blank() : current);
-            }
-          }); }}>{t("导入标签预设…")}</Button>
-        <Button disabled={saving || state.scanning || Boolean(state.tagError)}
-          onClick={() => { void perform(() => nativeAction(() => window.folder.exportPreset())); }}>{t("导出标签预设…")}</Button>
-        <Button className="rules-done" onClick={close}>{t("完成")}</Button>
-      </div>}
-      styles={{ body: { maxHeight: "72vh", overflow: "auto" } }}
-    >
+    <div className="tag-settings-page">
+      <h1>{locale === "en" ? "Tag Settings" : "标签设置"}</h1>
       <p className="dialog-help">{locale === "en" ? "Create dimensions in any order. Plain letter shortcuts belong to the active dimension; the same letter can be reused in another dimension. App commands use Ctrl/Command." : "按需创建维度。普通字母快捷键只作用于当前维度，可在不同维度重复使用。应用操作使用 Ctrl/Command。"}</p>
       <div className="dimension-editor">
         <Select disabled={saving} aria-label={locale === "en" ? "Edit dimension" : "编辑维度"} value={dimensionEdit?.id ?? "new"} options={[{ value: "new", label: locale === "en" ? "New dimension" : "新建维度" }, ...state.dimensions.map((d) => ({ value: d.id, label: d.name }))]} onChange={(value) => { const d = state.dimensions.find((d) => d.id === value); setDimensionEdit(d ? { id: d.id, order: d.order, revision: state.rulesRevision } : null); setDimensionName(d?.name ?? ""); }} />
@@ -147,22 +140,22 @@ export function RulesDialog({
           {state.dimensions.map((d) => group(d.id, d.name))}
         </div>
         <div className="rule-editor">
-          <h3>{draft.id ? t("编辑标签") : t("新建标签")}</h3>
-          <label>{t("所属树")}<Select
+          <h2>{draft.id ? t("编辑标签") : t("新建标签")}</h2>
+          <label htmlFor={`${fields}-tree`}>{t("所属树")}<Select id={`${fields}-tree`}
               value={draft.tree}
               disabled={draft.id !== 0}
               options={state.dimensions.map((d) => ({ value: d.id, label: d.name }))}
               onChange={(tree: TagTree) => update({ tree, parent: null })}
             />
           </label>
-          <label>{t("名称")}<Input aria-label="Label name"
+          <label htmlFor={`${fields}-name`}>{t("名称")}<Input id={`${fields}-name`} required
               value={draft.name}
               onChange={(event) => update({ name: event.target.value })}
             />
           </label>
           {duplicate && <Alert type="warning" title={t("该位置已存在同名标签")}
             action={<Button size="small" onClick={() => setDraft({ ...duplicate })}>{t("编辑已有标签")}</Button>} />}
-          <label>{t("上级标签")}<Select
+          <label htmlFor={`${fields}-parent`}>{t("上级标签")}<Select id={`${fields}-parent`}
               value={draft.parent ?? 0}
               options={[
                 { value: 0, label: t("根标签") },
@@ -180,17 +173,19 @@ export function RulesDialog({
               onChange={(parent: number) => update({ parent: parent || null })}
             />
           </label>
-          <label>{t("快捷键")}<Input
+          <label htmlFor={`${fields}-shortcut`}>{t("快捷键")}<Input id={`${fields}-shortcut`}
               placeholder={t("例如 A、Ctrl+1、Shift+Cmd+A")}
+              aria-invalid={reserved || !shortcutValid}
+              aria-describedby={`${fields}-shortcut-help${reserved || !shortcutValid ? ` ${fields}-shortcut-error` : ""}`}
               value={draft.shortcut || ""}
               onChange={(event) =>
                 update({ shortcut: event.target.value || null })
               }
             />
           </label>
-          <p className="muted">{t("支持 A–Z、0–9 及 Ctrl / Alt / Shift / Cmd 组合，按此顺序填写。Ctrl/Command+R、D、I、O 为应用保留快捷键。")}</p>
+          <p id={`${fields}-shortcut-help`} className="muted">{t("支持 A–Z、0–9 及 Ctrl / Alt / Shift / Cmd 组合，按此顺序填写。Ctrl/Command+R、D、I、O 为应用保留快捷键。")}</p>
           {(reserved || !shortcutValid) && (
-            <Alert
+            <Alert id={`${fields}-shortcut-error`}
               type="error"
               title={
                 reserved
@@ -200,7 +195,7 @@ export function RulesDialog({
               showIcon
             />
           )}
-          <label>{t("排序顺序")}<InputNumber
+          <label htmlFor={`${fields}-order`}>{t("排序顺序")}<InputNumber id={`${fields}-order`}
               value={draft.order}
               precision={0}
               onChange={(value) => update({ order: value ?? 0 })}
@@ -224,12 +219,13 @@ export function RulesDialog({
                 await window.folder.command({
                   type: "save_rule",
                   rule,
+                  expectedRevision: edit.revision ?? state.rulesRevision,
                 });
                 const latest = await window.folder.getState();
                 if (latest?.projectGeneration === state.projectGeneration) {
                   const saved = latest.rules.find((entry) => entry.id === rule.id) ??
                     duplicateRule(rule, latest.rules);
-                  if (saved) setDraft((current) => current === draft ? { ...saved } : current);
+                  if (saved) setEdit((current) => current.rule === draft ? { rule: { ...saved }, revision: latest.rulesRevision } : current);
                 }
               }); }}
             >{t("保存标签")}</Button>
@@ -237,10 +233,7 @@ export function RulesDialog({
               <Button
                 danger
                 disabled={saving}
-                onClick={() => { void perform(async () => {
-                  await window.folder.command({ type: "delete_rule", id: draft.id });
-                  setDraft(blank(draft.tree));
-                }); }}
+                onClick={() => setDeleteDraft({ rule: { ...draft }, revision: edit.revision ?? state.rulesRevision })}
               >{t("删除此标签及子级")}</Button>
             )}
           </div>
@@ -249,20 +242,40 @@ export function RulesDialog({
           )}
         </div>
       </div>
+      <div className="rules-footer">
+        <Button disabled={saving || state.scanning || Boolean(state.tagError)}
+          onClick={() => { void perform(async () => {
+            if (await nativeAction(() => window.folder.importPreset())) {
+              setEdit((current) => current.rule === draft ? { rule: blank(), revision: null } : current);
+            }
+          }); }}>{t("导入标签预设…")}</Button>
+        <Button disabled={saving || state.scanning || Boolean(state.tagError)}
+          onClick={() => { void perform(() => nativeAction(() => window.folder.exportPreset())); }}>{t("导出标签预设…")}</Button>
+      </div>
       <p className="rules-status" role="status">
         {translateBackend(state.message, locale)}
       </p>
+      <Modal title={t("删除此标签及子级")} open={deleteDraft !== null}
+        onCancel={() => { if (!saving) setDeleteDraft(null); }}
+        okText={t("删除此标签及子级")} cancelText={t("取消")} confirmLoading={saving} okButtonProps={{ danger: true }}
+        onOk={() => { if (deleteDraft) void perform(async () => {
+          await window.folder.command({ type: "delete_rule", id: deleteDraft.rule.id, expectedRevision: deleteDraft.revision });
+          setEdit({ rule: blank(deleteDraft.rule.tree), revision: null }); setDeleteDraft(null);
+        }); }}>
+        <p>{deleteDraft?.rule.name}</p><p>{t("删除会同时移除子标签及素材上的对应标记。")}</p>
+        {error && <Alert type="error" title={translateBackend(error, locale)} />}
+      </Modal>
       <Modal title={t("合并重复标签")} open={mergeRevision !== null}
         onCancel={() => { if (!saving) setMergeRevision(null); }}
         okText={t("合并")} cancelText={t("取消")} confirmLoading={saving}
         onOk={() => { void perform(async () => {
           await window.folder.command({ type: "merge_duplicate_rules", expectedRevision: mergeRevision! });
-          setDraft(blank()); setMergeRevision(null);
+          setEdit({ rule: blank(), revision: null }); setMergeRevision(null);
         }); }}>
         <p>{t("同名标签将保留最早创建的标签及其快捷键和设置。子标签及素材标记会合并保留；合并后产生的重复子标签也会处理。")}</p>
         <ul>{duplicates.map((group) => <li key={group[0]!.id}>{tagPath(group[0]!.id, state.rules)} × {group.length}</li>)}</ul>
         {error && <Alert type="error" title={translateBackend(error, locale)} />}
       </Modal>
-    </Modal>
+    </div>
   );
 }

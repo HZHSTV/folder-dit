@@ -15,6 +15,7 @@ test("playback snapshots reuse map layout while selection and changed tree input
   const slots: any[] = [];
   let index = 0, layouts = 0;
   const react = {
+    useId: () => "map-test",
     useRef(initial: unknown) { return slots[index++] ??= { current: initial }; },
     useState(initial: unknown) {
       const slot = slots[index++] ??= { value: initial };
@@ -94,8 +95,8 @@ test("playback snapshots reuse map layout while selection and changed tree input
     const before = layouts; change(); state.mapRevision = String(Number(state.mapRevision) + 1); render();
     assert.equal(layouts, before + 1);
   }
-  const first = (tree: Node) => find(tree, (node) => node.type === "g" && node.props["aria-label"] === "race0.mp4")!;
-  const second = (tree: Node) => find(tree, (node) => node.type === "g" && node.props["aria-label"] === "Finish")!;
+  const first = (tree: Node) => find(tree, (node) => node.type === "g" && node.props["aria-label"] === "race0.mp4 · day1/race0.mp4")!;
+  const second = (tree: Node) => find(tree, (node) => node.type === "g" && node.props["aria-label"] === "Finish · day2/race1.mp4")!;
   const beforeRender = render();
   first(beforeRender).props.onClick();
   second(beforeRender).props.onClick();

@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Alert, Button, Select, Spin } from "antd";
 import type { AppState, Command, MediaItem, TagTree } from "../../shared/protocol";
 import type { Send } from "../useBackend";
 import { useMapPan } from "../useMapPan";
 import { sortedRules, tagPath } from "../format";
-import { groupMapVideos, mapProjectionKey } from "../videoMap";
+import { groupMapVideos, mapFocusOffset, mapProjectionKey } from "../videoMap";
 import { useI18n, translateBackend } from "../i18n";
 
 interface Node {
@@ -19,6 +19,7 @@ interface Placed { node: Node; x: number; y: number; parent?: number }
 export function VideoMap({ state, send, active }: { state: AppState; send: Send; active: boolean }) {
   const { locale } = useI18n();
   const english = locale === "en";
+  const mapId = useId();
   const t = (en: string, zh: string) => english ? en : zh;
   const [order, setOrder] = useState<TagTree[]>([]);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -94,10 +95,20 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
   function fitView() {
     const viewport = pan.canvas.current;
     if (!viewport || !graph || "error" in graph) return;
-    const width = viewport.clientWidth, height = Math.max(1, viewport.clientHeight - 64);
+    const controls = viewport.parentElement?.querySelector(".video-map-controls")?.getBoundingClientRect().height ?? 64;
+    const width = viewport.clientWidth, height = Math.max(1, viewport.clientHeight - controls - 32);
     const next = Math.min(1.5, Math.max(1, width - 32) / graph.width, Math.max(1, height - 32) / graph.height);
     setZoom(next);
     pan.setPan({ x: (width - graph.width * next) / 2, y: (height - graph.height * next) / 2 });
+  }
+  function revealNode(x: number, y: number) {
+    const viewport = pan.canvas.current;
+    if (!viewport) return;
+    const controls = viewport.parentElement?.querySelector(".video-map-controls")?.getBoundingClientRect().height ?? 80;
+    const next = Math.max(.9, zoom);
+    const offset = mapFocusOffset(pan.offset, { x: x * next, y: y * next, width: 200 * next, height: 54 * next }, { width: viewport.clientWidth, height: Math.max(1, viewport.clientHeight - controls - 32) });
+    if (next !== zoom) setZoom(next);
+    if (offset.x !== pan.offset.x || offset.y !== pan.offset.y) pan.setPan(offset);
   }
   return <div className="video-map-page">
     <header className="video-map-header"><div><h1>{t("Video Map", "视频地图")}</h1><span>{project}</span></div>
@@ -105,23 +116,35 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
     </header>
     <div className="video-map-order"><span>{t("Group videos by", "视频分组顺序")}</span>{order.map((id, i) => <Button key={id} onClick={() => changeOrder(order.filter((_, n) => n !== i))}>{i + 1}. {state?.dimensions.find((d) => d.id === id)?.name} ×</Button>)}<Select aria-label={t("Add grouping dimension", "添加分组维度")} placeholder={t("Add dimension…", "添加维度…")} value={null} disabled={availableDimensions.length === 0} options={availableDimensions.map((d) => ({ value: d.id, label: d.name }))} onChange={(id: TagTree) => changeOrder([...order, id])} /></div>
     {state?.tagError && <Alert type="error" title={translateBackend(state.tagError, locale)} />}
-    <main className="video-map-body"><div className="video-map-viewport"><div ref={pan.canvas} className={`video-map-canvas${pan.dragging ? " is-dragging" : ""}`}>
-      {!graph ? <Spin /> : "error" in graph ? <Alert type="info" title={graph.error} /> : <svg style={{ transform: `translate(${pan.offset.x}px, ${pan.offset.y}px)` }} width={graph.width * zoom} height={graph.height * zoom} viewBox={`0 0 ${graph.width} ${graph.height}`} aria-label={t("Project video tree", "项目视频树")}>
+    <main className="video-map-body"><div className="video-map-viewport"><div ref={pan.canvas} tabIndex={0} role="group" aria-label={t("Video tree navigation", "视频树导航")} aria-describedby={`${mapId}-help`}
+      onKeyDown={(event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey) return;
+        const step = event.shiftKey ? 160 : 60;
+        const delta = ({ ArrowLeft: { x: step, y: 0 }, ArrowRight: { x: -step, y: 0 }, ArrowUp: { x: 0, y: step }, ArrowDown: { x: 0, y: -step } })[event.key];
+        if (delta) { event.preventDefault(); event.stopPropagation(); pan.panBy(delta); }
+      }} className={`video-map-canvas${pan.dragging ? " is-dragging" : ""}`}>
+      {!graph ? <Spin /> : "error" in graph ? <Alert type="info" title={graph.error} /> : <svg role="group" style={{ transform: `translate(${pan.offset.x}px, ${pan.offset.y}px)` }} width={graph.width * zoom} height={graph.height * zoom} viewBox={`0 0 ${graph.width} ${graph.height}`} aria-label={t("Project video tree", "项目视频树")}>
         {graph.nodes.map((n) => n.parent === undefined ? null : <path key={`edge:${n.node.key}`} d={`M ${graph.nodes[n.parent]!.x + 200} ${graph.nodes[n.parent]!.y + 26} C ${n.x - 20} ${graph.nodes[n.parent]!.y + 26}, ${n.x - 20} ${n.y + 26}, ${n.x} ${n.y + 26}`} className="map-edge" />)}
-        {graph.nodes.map(({ node, x, y }) => <g key={node.key} data-map-node transform={`translate(${x},${y})`} role="button" tabIndex={0} aria-label={node.title} aria-expanded={node.video ? undefined : !collapsed.has(node.key)} aria-disabled={Boolean(node.video && busy)} onClick={() => activate(node)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(node); } }} className={`map-node${node.video?.index === selected?.index && node.video ? " selected" : ""}`}>
-          <title>{node.title} · {node.detail}</title><rect width={200} height={54} rx={8} /><text x={12} y={22}>{node.title.length > 24 ? `${node.title.slice(0, 23)}…` : node.title}</text><text x={12} y={41} className="map-node-detail">{node.video ? t("Video", "视频") : `${collapsed.has(node.key) ? "+ " : "− "}${node.detail}`}</text>
+        {graph.nodes.map(({ node, x, y }) => <g key={node.key} data-map-node transform={`translate(${x},${y})`} role="button" tabIndex={0} aria-label={node.video ? `${node.title} · ${node.detail}` : node.title} aria-pressed={node.video ? node.video.index === selected?.index : undefined} aria-expanded={node.video ? undefined : !collapsed.has(node.key)} aria-disabled={Boolean(node.video && busy)} onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) revealNode(x, y); }} onClick={() => activate(node)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (e.key === "Enter" && !e.repeat) activate(node); } }} onKeyUp={(e) => { if (e.key === " ") { e.preventDefault(); activate(node); } }} className={`map-node${node.video?.index === selected?.index && node.video ? " selected" : ""}`}>
+          <title>{node.title} · {node.detail}</title><rect width={200} height={54} rx={8} /><text x={12} y={22}>{node.title.length > 24 ? `${node.title.slice(0, 23)}…` : node.title}</text><text x={12} y={41} className="map-node-detail">{node.video ? `${node.video.index === selected?.index ? "✓ " : ""}${t("Video", "视频")}` : `${collapsed.has(node.key) ? "+ " : "− "}${node.detail}`}</text>
         </g>)}
       </svg>}
     </div><div className="video-map-controls" role="group" aria-label={t("Map view controls", "地图视图控制")}>
+      <div className="map-pan-buttons" role="group" aria-label={t("Pan map", "平移地图")}>
+        <Button aria-label={t("Pan left", "向左平移")} onClick={() => pan.panBy({x:60,y:0})}>←</Button>
+        <Button aria-label={t("Pan up", "向上平移")} onClick={() => pan.panBy({x:0,y:60})}>↑</Button>
+        <Button aria-label={t("Pan down", "向下平移")} onClick={() => pan.panBy({x:0,y:-60})}>↓</Button>
+        <Button aria-label={t("Pan right", "向右平移")} onClick={() => pan.panBy({x:-60,y:0})}>→</Button>
+      </div>
       <Button aria-label={t("Zoom out", "缩小")} onClick={() => zoomBy(1 / 1.2)}>−</Button>
       <span className="video-map-zoom">{zoom < .01 ? (zoom * 100).toFixed(1) : Math.round(zoom * 100)}%</span>
       <Button aria-label={t("Zoom in", "放大")} onClick={() => zoomBy(1.2)}>+</Button>
       <Button onClick={fitView} disabled={!graph || "error" in graph}>{t("Fit", "适应")}</Button>
       <Button onClick={() => { setCollapsed(new Set()); setZoom(.9); pan.resetPan(); }}>{t("Reset view", "重置视图")}</Button>
     </div></div><aside className="video-map-inspector"><h2>{selected?.displayLabel ?? selected?.name ?? t("Select a video", "选择视频")}</h2><p className="muted">{selected?.path}</p><p className="muted">{t("Switch to Preview to play the selected video.", "切换到预览页面播放所选视频。")}</p><Select aria-label={t("Assignment dimension", "标记维度")} value={dimension} options={state?.dimensions.map((d) => ({ value: d.id, label: d.name }))} onChange={setDimension} />
-      <div className="map-value-list">{sortedRules(state.rules, dimension).map((r) => <Button key={r.id} type={selected?.assignments[dimension]?.at(-1) === r.id ? "primary" : "default"} disabled={busy || !selected || Boolean(state.tagError) || state.scanning || state.organizing} onClick={() => command({ type: "apply_tag", id: r.id })}>{tagPath(r.id, state.rules)}</Button>)}</div>
-      <Button disabled={busy || !selected?.assignments[dimension]?.length} onClick={() => command({ type: "clear_tag", tree: dimension })}>{t("Clear dimension", "清除该维度")}</Button><p className="muted">{t("Dimensions and label shortcuts can be edited in Tag rules.", "可在标签规则中编辑维度和标签快捷键。")}</p>
+      <div className="map-value-list">{sortedRules(state.rules, dimension).map((r) => <Button key={r.id} type={selected?.assignments[dimension]?.at(-1) === r.id ? "primary" : "default"} aria-pressed={selected?.assignments[dimension]?.at(-1) === r.id} disabled={busy || !selected || Boolean(state.tagError) || state.scanning || state.organizing} onClick={() => command({ type: "apply_tag", id: r.id })}>{selected?.assignments[dimension]?.at(-1) === r.id && <span aria-hidden="true">✓ </span>}{tagPath(r.id, state.rules)}</Button>)}</div>
+      <Button disabled={busy || !selected?.assignments[dimension]?.length} onClick={() => command({ type: "clear_tag", tree: dimension })}>{t("Clear dimension", "清除该维度")}</Button><p className="muted">{t("Edit dimensions and label shortcuts in the Tag Settings tab.", "在标签设置页面中编辑维度和标签快捷键。")}</p>
     </aside></main>
-    <footer className="video-map-footer">{t("Drag or scroll to pan · click branches to collapse · Reset view to return", "拖动或滚动以移动视图 · 点击分支以折叠 · 重置视图以返回")}</footer>
+    <footer id={`${mapId}-help`} className="video-map-footer">{t("Pan: drag, arrows/buttons, Shift+scroll · click branches to collapse · Reset view to return", "平移：拖动、方向键/按钮、Shift+滚动 · 点击分支以折叠 · 重置视图以返回")}</footer>
   </div>;
 }

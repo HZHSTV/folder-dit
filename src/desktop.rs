@@ -1,4 +1,5 @@
 //! GPUI host view. Domain actions use the same session as the guest website.
+mod colors;
 mod dialogs;
 mod icons;
 mod menus;
@@ -8,6 +9,7 @@ pub(crate) mod video_map;
 mod workspace;
 
 use crate::browser::native::NativeHost;
+use colors::{ChoiceButton, ui_color};
 use gpui::{prelude::*, *};
 use gpui_component::{
     button::*,
@@ -24,8 +26,8 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq)]
 enum Panel {
+    Layout,
     Settings,
-    Tags,
     Sharing,
     Confirm,
     Video,
@@ -36,6 +38,7 @@ enum Panel {
 
 #[derive(Clone, Copy, PartialEq)]
 enum WorkspacePage {
+    Tags,
     Preview,
     Map,
 }
@@ -55,8 +58,11 @@ struct Desktop {
     subscriptions: Vec<Subscription>,
     task: Option<Task<()>>,
     focus: FocusHandle,
+    dialog_focus: FocusHandle,
+    dialog_return: Option<FocusHandle>,
+    had_modal: bool,
     page: WorkspacePage,
-    page_focus: [FocusHandle; 2],
+    page_focus: [FocusHandle; 3],
     map_view: Option<Entity<video_map::VideoMapView>>,
     panel: Option<Panel>,
     confirm: Option<(String, Value, Value)>,
@@ -74,6 +80,7 @@ struct Desktop {
     initialized: bool,
     range_open: bool,
     theme_mode: String,
+    ui_scale: f32,
     english: bool,
     menu: Option<&'static str>,
     #[cfg(target_os = "macos")]
@@ -84,7 +91,7 @@ struct Desktop {
     metadata_open: bool,
     tree_collapsed: HashSet<String>,
     strip_scroll: ScrollHandle,
-    library_scroll: UniformListScrollHandle,
+    library_scroll: VirtualListScrollHandle,
     date_context: Value,
     date_synced: String,
     date_dirty: bool,
@@ -100,6 +107,7 @@ struct Desktop {
     modal_guard: bool,
     native_dialog_pending: bool,
     viewport: Option<gpui::Size<Pixels>>,
+    workspace_size: Option<gpui::Size<Pixels>>,
     row_fractions: Option<[f32; 3]>,
     column_fractions: [Option<f32>; 2],
 }
@@ -225,8 +233,11 @@ impl Desktop {
             subscriptions: Vec::new(),
             task: None,
             focus,
+            dialog_focus: cx.focus_handle(),
+            dialog_return: None,
+            had_modal: false,
             page: WorkspacePage::Preview,
-            page_focus: [cx.focus_handle(), cx.focus_handle()],
+            page_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             map_view: None,
             panel: None,
             confirm: None,
@@ -243,6 +254,7 @@ impl Desktop {
             thumbnail_order: VecDeque::new(),
             initialized: false,
             range_open: false,
+            ui_scale: 1.,
             theme_mode: String::new(),
             english: true,
             menu: None,
@@ -254,7 +266,7 @@ impl Desktop {
             metadata_open: false,
             tree_collapsed: HashSet::new(),
             strip_scroll: ScrollHandle::new(),
-            library_scroll: UniformListScrollHandle::new(),
+            library_scroll: VirtualListScrollHandle::new(),
             date_context: Value::Null,
             date_synced: String::new(),
             date_dirty: false,
@@ -270,6 +282,7 @@ impl Desktop {
             modal_guard: false,
             native_dialog_pending: false,
             viewport: None,
+            workspace_size: None,
             row_fractions: None,
             column_fractions: [None, None],
         };
@@ -388,13 +401,18 @@ impl Desktop {
             .h_flex()
             .justify_center()
             .flex_none()
-            .h(px(44.))
+            .min_h(rems(44. / 16.))
             .gap_1()
             .border_t_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().secondary)
             .children(
                 [
+                    (
+                        WorkspacePage::Tags,
+                        "workspace-tab-tags",
+                        self.t("Tag Settings", "标签设置"),
+                    ),
                     (
                         WorkspacePage::Preview,
                         "workspace-tab-preview",
@@ -414,13 +432,23 @@ impl Desktop {
                         .role(Role::Tab)
                         .aria_label(title)
                         .aria_selected(self.page == page)
-                        .when(enabled, |tab| tab.track_focus(&self.page_focus[index]))
+                        .when(enabled, |tab| {
+                            tab.track_focus(
+                                &self.page_focus[index].clone().tab_stop(self.page == page),
+                            )
+                        })
                         .h_flex()
                         .justify_center()
-                        .min_w(px(112.))
-                        .h(px(32.))
+                        .min_w(rems(112. / 16.))
+                        .min_h(rems(32. / 16.))
                         .px_4()
                         .rounded_md()
+                        .border_b_2()
+                        .border_color(if self.page == page {
+                            cx.theme().ring
+                        } else {
+                            cx.theme().transparent
+                        })
                         .cursor_pointer()
                         .text_color(if self.page == page {
                             cx.theme().primary
@@ -431,9 +459,10 @@ impl Desktop {
                             tab.bg(cx.theme().accent).font_weight(FontWeight::SEMIBOLD)
                         })
                         .when(!enabled, |tab| tab.opacity(0.5))
-                        .when(enabled, |tab| {
+                        .when(enabled && self.page != page, |tab| {
                             tab.hover(|style| style.bg(cx.theme().secondary_hover))
                         })
+                        .focus_visible(|style| style.border_color(cx.theme().ring).border_2())
                         .child(title)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if enabled {
@@ -446,18 +475,18 @@ impl Desktop {
                                 return;
                             }
                             let next = match event.keystroke.key.as_str() {
-                                "left" | "right" => 1 - index,
+                                "left" => (index + 2) % 3,
+                                "right" => (index + 1) % 3,
                                 "home" => 0,
-                                "end" => 1,
-                                "enter" | "space" => index,
+                                "end" => 2,
                                 _ => return,
                             };
                             this.switch_page(
-                                if next == 0 {
-                                    WorkspacePage::Preview
-                                } else {
-                                    WorkspacePage::Map
-                                },
+                                [
+                                    WorkspacePage::Tags,
+                                    WorkspacePage::Preview,
+                                    WorkspacePage::Map,
+                                ][next],
                                 window,
                                 cx,
                             );
@@ -471,6 +500,14 @@ impl Desktop {
 
     fn t(&self, english: &'static str, chinese: &'static str) -> &'static str {
         if self.english { english } else { chinese }
+    }
+
+    fn display_error(&self, error: &str) -> String {
+        if self.english && error == "标签规则已更新，请重新加载" {
+            "Tag rules changed. Select the tag again to reload it before saving or deleting.".into()
+        } else {
+            error.to_owned()
+        }
     }
     fn value(&self, key: &str, cx: &App) -> String {
         self.inputs[key].read(cx).value().to_string()
@@ -539,7 +576,7 @@ impl Desktop {
     ) -> Button {
         Button::new(id)
             .small()
-            .text_size(px(12.))
+            .text_size(rems(12. / 16.))
             .label(label)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.send(command.clone());
@@ -555,7 +592,7 @@ impl Desktop {
     ) -> Button {
         Button::new(id)
             .small()
-            .text_size(px(12.))
+            .text_size(rems(12. / 16.))
             .label(label)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.dialog(name, false);
@@ -733,7 +770,7 @@ impl Desktop {
                     _ => Theme::sync_system_appearance(Some(window), cx),
                 };
                 self.theme_mode = mode;
-                workspace::apply_theme(cx);
+                workspace::apply_theme(cx, self.ui_scale);
             }
             if self.panel.is_none() && self.state()["proxyLocationNeeded"] == true {
                 self.panel = Some(Panel::Proxy);
@@ -780,7 +817,7 @@ impl Desktop {
         }
         if self.theme_mode == "auto" && self.last_appearance != Some(window.appearance()) {
             Theme::sync_system_appearance(Some(window), cx);
-            workspace::apply_theme(cx);
+            workspace::apply_theme(cx, self.ui_scale);
             changed = true;
         }
         self.last_appearance = Some(window.appearance());
@@ -809,10 +846,10 @@ impl Desktop {
             }
         }
         if self.visible[2] {
-            let first = (-self.strip_scroll.offset().x.as_f32() / 140.)
+            let first = (-self.strip_scroll.offset().x.as_f32() / self.strip_item_stride())
                 .floor()
                 .max(0.) as usize;
-            let count = (self.strip_scroll.bounds().size.width.as_f32() / 140.)
+            let count = (self.strip_scroll.bounds().size.width.as_f32() / self.strip_item_stride())
                 .ceil()
                 .max(1.) as usize
                 + 2;
@@ -863,13 +900,20 @@ impl Desktop {
     fn keyboard(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         if key.key == "escape" {
+            window.prevent_default();
+            cx.stop_propagation();
+            if event.is_held {
+                return;
+            }
             self.timeline_gesture = None;
             self.scrub_seconds = None;
             cx.notify();
             if self.panel.is_some() || self.menu.is_some() {
+                if self.menu.is_some() {
+                    self.focus.focus(window, cx);
+                }
                 self.close_panel();
                 self.menu = None;
-                self.focus.focus(window, cx);
                 cx.notify();
             } else if window.is_fullscreen() {
                 window.toggle_fullscreen();
@@ -892,7 +936,12 @@ impl Desktop {
             && !key.modifiers.platform
             && !key.modifiers.shift;
         let command = match key.key.as_str() {
-            "space" if plain && !event.is_held && panels::playback_available(self.state()) => {
+            "space"
+                if plain
+                    && !event.is_held
+                    && self.focus.is_focused(window)
+                    && panels::playback_available(self.state()) =>
+            {
                 json!({"type":"toggle_playback"})
             }
             "left" | "right"
@@ -921,12 +970,25 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let modal = self.panel.is_some();
+        if modal && !self.had_modal {
+            self.dialog_return = window.focused(cx);
+            self.dialog_focus.focus(window, cx);
+        } else if !modal && self.had_modal {
+            self.dialog_return
+                .take()
+                .unwrap_or_else(|| self.focus.clone())
+                .focus(window, cx);
+        }
+        self.had_modal = modal;
         self.sync_platform_menus(cx);
         if self.viewport != Some(window.viewport_size()) {
             self.viewport = Some(window.viewport_size());
             self.layout_epoch += 1;
         }
-        let content = if self.page == WorkspacePage::Map {
+        let content = if self.page == WorkspacePage::Tags {
+            Some(self.rules_workspace(cx).into_any_element())
+        } else if self.page == WorkspacePage::Map {
             self.map_view
                 .as_ref()
                 .map(|map| map.clone().into_any_element())
@@ -934,6 +996,7 @@ impl Render for Desktop {
             None
         }
         .unwrap_or_else(|| self.workspace(window, cx).into_any_element());
+        let workspace_entity = cx.entity();
         let mut root = div()
             .id("workspace")
             .relative()
@@ -942,7 +1005,7 @@ impl Render for Desktop {
             .overflow_hidden()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .text_size(px(13.))
+            .text_size(rems(13. / 16.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::keyboard))
             .when(self.panel.is_none(), |root| {
@@ -950,7 +1013,7 @@ impl Render for Desktop {
             })
             .child(self.toolbar(window, cx))
             .when(
-                self.has_duplicate_rules() && self.panel != Some(Panel::Tags),
+                self.has_duplicate_rules() && self.page != WorkspacePage::Tags,
                 |root| {
                     root.child(
                         div()
@@ -965,26 +1028,56 @@ impl Render for Desktop {
                                     .small()
                                     .label(self.t("Review and merge", "查看并合并"))
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_panel(Panel::Tags, window, cx)
+                                        this.switch_page(WorkspacePage::Tags, window, cx)
                                     })),
                             ),
                     )
                 },
             )
-            .child(div().flex_1().min_h_0().w_full().child(content))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(content)
+                    .child(
+                        canvas(
+                            move |bounds, window, cx| {
+                                if workspace_entity.read(cx).workspace_size != Some(bounds.size) {
+                                    workspace_entity.update(cx, |this, _| {
+                                        this.workspace_size = Some(bounds.size);
+                                        this.layout_epoch += 1;
+                                    });
+                                    window.defer(cx, move |_, cx| {
+                                        workspace_entity.update(cx, |_, cx| cx.notify());
+                                    });
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    ),
+            )
             .child(self.page_tabs(cx))
             .child(
                 div()
                     .h_flex()
                     .flex_none()
-                    .h(px(24.))
+                    .id("workspace-status")
+                    .role(Role::Status)
+                    .aria_live(accesskit::Live::Polite)
+                    .min_h(rems(24. / 16.))
                     .px_3()
                     .gap_2()
                     .items_center()
                     .justify_between()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .text_size(px(10.))
+                    .text_size(rems(10. / 16.))
                     .child(
                         div()
                             .flex_1()
@@ -1001,7 +1094,7 @@ impl Render for Desktop {
                                 cx,
                             )
                             .danger()
-                            .h(px(22.))
+                            .min_h(rems(24. / 16.))
                             .flex_none(),
                         )
                     })
@@ -1014,7 +1107,7 @@ impl Render for Desktop {
                                 cx,
                             )
                             .danger()
-                            .h(px(22.))
+                            .min_h(rems(24. / 16.))
                             .flex_none(),
                         )
                     })
@@ -1034,10 +1127,15 @@ impl Render for Desktop {
                     .flex_none()
                     .p_2()
                     .gap_2()
+                    .id("workspace-error")
+                    .role(Role::Alert)
+                    .aria_live(accesskit::Live::Assertive)
                     .bg(cx.theme().danger)
-                    .child(error.clone())
+                    .text_color(cx.theme().danger_foreground)
+                    .child(self.display_error(error))
                     .child(
                         Button::new("dismiss")
+                            .accessibility_label(self.t("Dismiss error", "关闭错误提示"))
                             .small()
                             .label("×")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1053,10 +1151,11 @@ impl Render for Desktop {
         if self.menu.is_some() {
             root = root.child(self.menu_overlay(window, cx));
         }
-        if self.panel.is_some() {
-            root = root.child(self.overlay(window, cx));
-        }
-        root
+        div()
+            .size_full()
+            .relative()
+            .child(root.role(Role::Group).aria_hidden(modal))
+            .when(modal, |container| container.child(self.overlay(window, cx)))
     }
 }
 

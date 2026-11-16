@@ -64,10 +64,73 @@ impl Drop for Fixture {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-fn execute(session: &mut Session, value: Value) -> Result<(), String> {
+fn execute(session: &mut Session, mut value: Value) -> Result<(), String> {
+    if matches!(value["type"].as_str(), Some("save_rule" | "delete_rule"))
+        && value.get("expectedRevision").is_none()
+    {
+        value["expectedRevision"] = session.snapshot()["rulesRevision"].clone();
+    }
     let request =
         parse_request(&serde_json::to_vec(&json!({"id": 1, "command": value})).unwrap()).unwrap();
     session.execute(request.command, &Repaint::default())
+}
+
+#[test]
+fn ipc_stale_tag_drafts_cannot_overwrite_or_delete_newer_rules() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let rule = json!({"id":0,"tree":"category","parent":null,"name":"Original","shortcut":"A","order":0,"ignoreShortMedia":null});
+    let initial = session.snapshot()["rulesRevision"].clone();
+    for command in [
+        json!({"type":"save_rule","rule":rule}),
+        json!({"type":"delete_rule","id":1}),
+    ] {
+        assert!(
+            parse_request(&serde_json::to_vec(&json!({"id":1,"command":command})).unwrap())
+                .is_err()
+        );
+    }
+    execute(
+        &mut session,
+        json!({"type":"save_rule","rule":rule,"expectedRevision":initial}),
+    )
+    .unwrap();
+    let original = session.snapshot();
+    let mut newer = original["rules"][0].clone();
+    newer["name"] = json!("Changed elsewhere");
+    execute(
+        &mut session,
+        json!({"type":"save_rule","rule":newer,"expectedRevision":original["rulesRevision"]}),
+    )
+    .unwrap();
+    let current = session.snapshot();
+    let path = session.controller.model.tag_path.as_ref().unwrap();
+    let before = std::fs::read(path).unwrap();
+    for command in [
+        json!({"type":"save_rule","rule":original["rules"][0],"expectedRevision":original["rulesRevision"]}),
+        json!({"type":"delete_rule","id":newer["id"],"expectedRevision":original["rulesRevision"]}),
+    ] {
+        assert!(
+            execute(&mut session, command)
+                .unwrap_err()
+                .contains("标签规则已更新")
+        );
+        assert_eq!(session.snapshot()["rules"], current["rules"]);
+        assert_eq!(
+            std::fs::read(session.controller.model.tag_path.as_ref().unwrap()).unwrap(),
+            before
+        );
+    }
+    execute(
+        &mut session,
+        json!({"type":"delete_rule","id":newer["id"],"expectedRevision":current["rulesRevision"]}),
+    )
+    .unwrap();
+    assert!(session.snapshot()["rules"].as_array().unwrap().is_empty());
+    assert_eq!(
+        std::fs::read(fixture.0.join("source.mp4")).unwrap(),
+        b"unchanged fixture source"
+    );
 }
 
 #[test]
