@@ -898,6 +898,11 @@ impl Desktop {
     fn keyboard(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         if key.key == "escape" {
+            window.prevent_default();
+            cx.stop_propagation();
+            if event.is_held {
+                return;
+            }
             self.timeline_gesture = None;
             self.scrub_seconds = None;
             cx.notify();

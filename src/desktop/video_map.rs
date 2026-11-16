@@ -862,7 +862,7 @@ impl VideoMapView {
         }
         div()
             .id("map-sidebar")
-            .w(px(230.))
+            .w(rems(230. / 16.))
             .when(compact, |view| view.w_full())
             .flex_none()
             .p_4()
@@ -944,7 +944,7 @@ impl VideoMapView {
         }
         div()
             .id("map-inspector")
-            .w(px(280.))
+            .w(rems(280. / 16.))
             .when(compact, |view| view.w_full())
             .flex_none()
             .p_4()
