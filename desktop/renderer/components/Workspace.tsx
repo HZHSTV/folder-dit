@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, KeyboardEvent, ReactNode, SetStateAction } from "react";
-import { Button, Empty, Splitter } from "antd";
+import { Button, Empty, InputNumber, Modal, Splitter } from "antd";
 import { useI18n } from "../i18n";
 import {
   createWorkspaceLayout,
@@ -155,4 +155,26 @@ export function Workspace({ layout, setLayout, panels }: Props) {
       {rows.map((id, index) => <Splitter.Panel key={id} min={`${WORKSPACE_ROW_MIN[id]}%`} size={`${sizes[index]}%`}>{row(id)}</Splitter.Panel>)}
     </Splitter>
   </div>;
+}
+
+/** Pointer and keyboard alternative to dragging the workspace separators. */
+export function WorkspaceSizes({ layout, setLayout, open, close }: Omit<Props, "panels"> & { open: boolean; close: () => void }) {
+  const { t, locale } = useI18n();
+  const id = useId();
+  const rows = visibleWorkspaceRows(layout);
+  const sizes = visibleWorkspaceSizes(layout);
+  return <Modal title={locale === "en" ? "Panel sizes" : "面板大小"} open={open} onCancel={close} footer={<Button onClick={close}>{t("完成")}</Button>}>
+    <div className="settings-form">
+      {rows.slice(0, -1).map((row, index) => <label key={row} className="setting-row" htmlFor={`${id}-row-${row}`}><span>{t(rowNames[row])} (%)</span>
+        <InputNumber id={`${id}-row-${row}`} value={Math.round(sizes[index])} min={WORKSPACE_ROW_MIN[row]} max={sizes[index] + sizes[index + 1] - WORKSPACE_ROW_MIN[rows[index + 1]]} step={1}
+          onChange={(value) => { if (value !== null) setLayout((previous) => {
+            const current = visibleWorkspaceSizes(previous);
+            return resizeWorkspaceRows(previous, moveWorkspaceDivider(current, index, value - current[index], rows.map((r) => WORKSPACE_ROW_MIN[r])));
+          }); }} />
+      </label>)}
+      {(["top", "bottom"] as const).map((group) => <label key={group} className="setting-row" htmlFor={`${id}-${group}`}><span>{t(group === "top" ? "预览" : "分类操作区")} (%)</span>
+        <InputNumber id={`${id}-${group}`} value={Math.round(layout[group])} min={10} max={90} step={1} onChange={(value) => { if (value !== null) setLayout((previous) => resizeWorkspaceColumns(previous, group, [value, 100 - value])); }} />
+      </label>)}
+    </div>
+  </Modal>;
 }

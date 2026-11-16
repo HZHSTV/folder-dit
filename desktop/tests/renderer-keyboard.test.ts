@@ -28,14 +28,16 @@ const key = (value: string, changes: Partial<KeyboardEvent> = {}) => ({
   ...changes,
 });
 
-test("Space toggles once and consumes held repeats, including timeline/button focus", () => {
+test("Space toggles once including timeline focus; buttons retain native activation", () => {
   assert.deepEqual(keyboardAction(key(" "), { ...context, timeline: true }), {
     command: { type: "toggle_playback" },
   });
   assert.deepEqual(
-    keyboardAction(key(" ", { repeat: true }), { ...context, button: true }),
+    keyboardAction(key(" ", { repeat: true }), context),
     { command: null },
   );
+  assert.equal(keyboardAction(key(" "), { ...context, button: true }), null);
+  assert.equal(keyboardAction(key(" ", { repeat: true }), { ...context, button: true }), null);
   assert.equal(keyboardAction(key(" ", { ctrlKey: true }), context), null);
   assert.equal(keyboardAction(key(" "), { ...context, video: false }), null);
 });

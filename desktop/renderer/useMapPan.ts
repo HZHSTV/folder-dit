@@ -16,6 +16,7 @@ export function useMapPan(projectGeneration?: number, active = true) {
   const [dragging, setDragging] = useState(false);
   const reset = useRef(() => {});
   const place = useRef((_offset: Point) => {});
+  const shift = useRef((_delta: Point) => {});
   const cancel = useRef(() => {});
 
   useEffect(() => {
@@ -33,6 +34,7 @@ export function useMapPan(projectGeneration?: number, active = true) {
     }
     reset.current = () => { finish(); moveTo({ x: 0, y: 0 }); };
     place.current = (next) => { finish(); moveTo(next); };
+    shift.current = (delta) => { finish(); moveTo({ x: position.x + delta.x, y: position.y + delta.y }); };
     cancel.current = finish;
     function down(event: PointerEvent) {
       if (!event.isPrimary || event.button !== 0 || drag) return;
@@ -68,6 +70,8 @@ export function useMapPan(projectGeneration?: number, active = true) {
     }
     function wheel(event: WheelEvent) {
       if (event.ctrlKey || event.metaKey) return;
+      // Let narrow/zoomed layouts scroll past the graph to the inspector.
+      if (!event.shiftKey && window.matchMedia("(max-width: 900px)").matches) return;
       event.preventDefault();
       if (drag) return;
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element!.clientHeight : 1;
@@ -97,5 +101,5 @@ export function useMapPan(projectGeneration?: number, active = true) {
   useEffect(() => { reset.current(); }, [projectGeneration]);
   useEffect(() => { if (!active) cancel.current(); }, [active]);
 
-  return { canvas, offset, dragging, resetPan: () => reset.current(), setPan: (next: Point) => place.current(next) };
+  return { canvas, offset, dragging, resetPan: () => reset.current(), setPan: (next: Point) => place.current(next), panBy: (delta: Point) => shift.current(delta) };
 }

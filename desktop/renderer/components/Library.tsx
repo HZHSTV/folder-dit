@@ -162,7 +162,7 @@ export function Library({ state, send, thumbnails, requestThumbnail, isHost }: P
         />
         <MediaFilters state={state} />
       </div>
-      <div className="media-scroll" aria-label={t("项目素材")}>
+      <div className="media-scroll" role="group" aria-label={t("项目素材")}>
         {visible.length ? (
           state.preferences.fileView === "tree" ? (
             mediaTreeRows(tree, collapsed).map((entry) =>

@@ -12,6 +12,8 @@ class Target {
   listeners = new Map<string, (event: any) => void>();
   captured = new Set<number>();
   clientHeight = 600;
+  compact = false;
+  matchMedia() { return { matches: this.compact }; }
   constructor(private node = false) {}
   addEventListener(name: string, fn: (event: any) => void) { this.listeners.set(name, fn); }
   removeEventListener(name: string) { this.listeners.delete(name); }
@@ -119,7 +121,7 @@ test("cancel, lost capture, blur, reset and project changes finish a gesture wit
 });
 
 test("wheel and trackpad pan in both directions while browser zoom remains available", () => {
-  const { canvas, render } = mount();
+  const { canvas, window, render } = mount();
   assert.ok(canvas.fire("wheel", { deltaX: -20, deltaY: 35 }).prevented);
   assert.equal(render().offset.x, 20);
   assert.equal(render().offset.y, -35);
@@ -128,6 +130,11 @@ test("wheel and trackpad pan in both directions while browser zoom remains avail
   assert.equal(render().offset.y, -35);
   assert.ok(!canvas.fire("wheel", { deltaY: 5, ctrlKey: true }).prevented);
   assert.equal(render().offset.y, -35);
+  window.compact = true;
+  assert.ok(!canvas.fire("wheel", { deltaY: 100 }).prevented);
+  assert.equal(render().offset.y, -35);
+  assert.ok(canvas.fire("wheel", { deltaY: 10, shiftKey: true }).prevented);
+  assert.equal(render().offset.x, 42);
   // Fit/zoom can place the camera; the next gesture starts at that position.
   render().setPan({ x: 80, y: 60 });
   canvas.fire("pointerdown");
@@ -150,4 +157,16 @@ test("switching away cancels pointer capture but retains the camera when the map
   canvas.fire("pointermove", { clientX: 120, clientY: 130 });
   assert.equal(render().offset.x, 100);
   assert.equal(render().offset.y, 90);
+});
+
+test("pan buttons use the latest offset and cancel a pointer gesture", () => {
+  const { canvas, node, render } = mount();
+  canvas.fire("pointerdown", { target: node });
+  canvas.fire("pointermove", { clientX: 180, clientY: 160 });
+  render().panBy({ x: -60, y: 0 });
+  assert.equal(render().offset.x, 20);
+  assert.equal(render().offset.y, 60);
+  assert.ok(!node.hasPointerCapture(7));
+  render().panBy({ x: 0, y: -60 });
+  assert.equal(render().offset.y, 0);
 });

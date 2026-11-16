@@ -1,6 +1,17 @@
 import type { AppState, MediaItem, TagRule, TagTree } from "../shared/protocol";
 import { sortedRules } from "./format";
 
+/** Reveal a focused card without hiding it behind the floating camera controls. */
+export function mapFocusOffset(offset: { x: number; y: number }, card: { x: number; y: number; width: number; height: number }, viewport: { width: number; height: number }) {
+  const reveal = (position: number, start: number, length: number, available: number) => {
+    const first = position + start;
+    if (first < 12) return 12 - start;
+    if (first + length > available - 12) return Math.max(12, available - 12 - length) - start;
+    return position;
+  };
+  return { x: reveal(offset.x, card.x, card.width, viewport.width), y: reveal(offset.y, card.y, card.height, viewport.height) };
+}
+
 /** The controller invalidates media/metadata inputs; playback needs no array scan. */
 export function mapProjectionKey(state: AppState): string {
   return JSON.stringify([state.projectGeneration, state.mapRevision]);

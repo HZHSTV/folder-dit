@@ -15,6 +15,7 @@ test("playback snapshots reuse map layout while selection and changed tree input
   const slots: any[] = [];
   let index = 0, layouts = 0;
   const react = {
+    useId: () => "map-test",
     useRef(initial: unknown) { return slots[index++] ??= { current: initial }; },
     useState(initial: unknown) {
       const slot = slots[index++] ??= { value: initial };

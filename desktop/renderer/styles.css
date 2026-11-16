@@ -14,7 +14,7 @@
 }
 body {
   margin: 0;
-  min-width: 360px;
+  min-width: 0;
 }
 button,
 input {
@@ -925,7 +925,7 @@ kbd,
   font-size: 8px;
   flex-shrink: 0;
 }
-.rule-editor > h3 {
+.rule-editor > h2 {
   margin-bottom: 14px;
 }
 .rule-editor > label {
@@ -1094,7 +1094,7 @@ summary > .muted { margin-left: 12px; }
 .video-map-page { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--surface, #14171c); color:var(--text, #d7dce5); }
 .video-map-header { display:flex; justify-content:space-between; align-items:center; gap:16px; padding:20px 24px; border-bottom:1px solid var(--border); }
 .video-map-header h1 { font-size:22px; margin:0 0 6px; }
-.video-map-order { display:flex; align-items:center; gap:10px; padding:14px 24px; overflow-x:auto; }
+.video-map-order { flex:none; display:flex; align-items:center; gap:10px; padding:14px 24px; overflow-x:auto; }
 .video-map-order > * { flex-shrink:0; }
 .video-map-order .ant-select { min-width:170px; }
 .video-map-body { display:flex; flex:1; min-height:0; }
@@ -1119,8 +1119,60 @@ summary > .muted { margin-left: 12px; }
 .map-node text.map-node-detail { fill:var(--text-muted); font-size:11px; }
 
 /* These states retain a shape cue as well as their contrasting color. */
-.dimension-strip [aria-selected="true"] > span:first-child { text-decoration:underline; text-underline-offset:3px; }
+.dimension-strip [aria-pressed="true"] > span:first-child { text-decoration:underline; text-underline-offset:3px; }
 .ant-select-item-option-selected:not(.ant-select-item-option-disabled),
 .ant-menu-item-selected { box-shadow:inset 3px 0 var(--focus); }
 .ant-btn-primary:focus-visible { outline:2px solid var(--focus); outline-offset:3px; }
 .map-node:focus-visible { outline:2px solid var(--focus); outline-offset:4px; }
+
+/* Keyboard navigation and reflow at 400% zoom / 320 CSS pixels. */
+.skip-link { position:fixed; inset-block-start:8px; inset-inline-start:8px; transform:translateY(-200%); z-index:2000; padding:10px; background:var(--surface); color:var(--text); }
+.skip-link:focus { transform:none; outline:2px solid var(--focus); }
+.workspace-tabpanel:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
+button, .ant-btn, summary { min-block-size:24px; min-inline-size:24px; }
+.app-menu { flex-wrap:wrap; }
+.map-pan-buttons { display:flex; gap:4px; }
+.video-map-controls { flex-wrap:wrap; max-inline-size:calc(100% - 24px); }
+.video-map-canvas:focus-visible { outline:2px solid var(--focus); outline-offset:-3px; }
+@media (max-width: 900px) {
+  .application { min-height:100dvh; }
+  .app-menu { flex-shrink:1; }
+  .video-map-page { overflow:auto; }
+  .video-map-header { flex-wrap:wrap; padding:12px; }
+  .video-map-order { flex-wrap:wrap; padding:12px; }
+  .video-map-order .ant-select { min-width:0; max-width:100%; }
+  .video-map-body { flex-direction:column; flex:none; }
+  .video-map-viewport { flex:none; min-block-size:360px; }
+  .video-map-inspector { width:auto; flex:none; border-left:0; border-top:1px solid var(--border); padding:12px; }
+  .video-map-footer { padding:8px 12px; }
+  .rules-layout { grid-template-columns:minmax(0,1fr); }
+  .rules-list { border-right:0; padding-right:0; }
+  .dimension-editor, .setting-row { flex-wrap:wrap; }
+  .dimension-editor .ant-select { min-width:0; width:100%; }
+  .setting-row .ant-select, .setting-row .ant-input { width:100%; }
+  .status-bar { flex-wrap:wrap; height:auto; }
+  .metadata-disclosure .metadata { grid-template-columns:minmax(0,1fr); }
+  .information-panel .label-actions { flex-wrap:wrap; }
+  .video-map-controls { inset-inline:12px; bottom:12px; justify-content:center; }
+}
+@media (forced-colors: active) {
+  .media-row.selected, .rule-list-row.active, .ant-select-item-option-selected { outline:2px solid Highlight; outline-offset:-2px; }
+  .map-node rect { fill:Canvas; stroke:ButtonText; }
+  .map-node.selected rect { stroke:Highlight; stroke-width:3; }
+  .map-node text { fill:CanvasText; }
+  .map-edge { stroke:CanvasText; }
+}
+
+/* Tag Settings is a persistent workspace, with no modal height constraint. */
+.tag-settings-page { width:100%; min-width:0; overflow:auto; padding:20px; }
+.tag-settings-page > h1 { font-size:1.4rem; margin:0 0 12px; }
+.tag-settings-page .rules-layout { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+.tag-settings-page .rule-editor { min-width:0; }
+.rules-footer { flex-wrap:wrap; }
+.workspace-tabs [role="tab"] { min-width:0; flex:0 1 150px; padding:7px 12px; }
+@media (max-width:900px) {
+  .tag-settings-page { padding:12px; }
+  .tag-settings-page .rules-layout { grid-template-columns:minmax(0,1fr); }
+}
+
+.video-map-page > footer { flex:none; }

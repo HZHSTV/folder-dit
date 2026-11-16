@@ -17,6 +17,8 @@ function mount(importPreset: () => Promise<boolean>, command: (value: unknown) =
   const slots: any[] = [];
   let index = 0;
   const react = {
+    useId: () => "rules-test",
+    useEffect() {},
     useState(initial: unknown) {
       const slot = index++;
       slots[slot] ??= { value: initial };
@@ -45,7 +47,7 @@ function mount(importPreset: () => Promise<boolean>, command: (value: unknown) =
   let tree: Node;
   function find(type: string, label?: string, node: Node = tree): Node | undefined {
     if (!node || typeof node !== "object") return;
-    if (node.type === type && (!label || node.props.children === label || node.props["aria-label"] === label)) return node;
+    if (node.type === type && (!label || node.props.children === label || node.props["aria-label"] === label || node.props.id === label)) return node;
     for (const child of [node.props?.children, node.props?.footer].flat(Infinity)) {
       if (!child || typeof child !== "object") continue;
       const found = find(type, label, child); if (found) return found;
@@ -57,12 +59,12 @@ function mount(importPreset: () => Promise<boolean>, command: (value: unknown) =
     index = 0;
     tree = module.exports.RulesDialog({
       state,
-      nativeAction: <T>(action: () => Promise<T>) => action(), close() {},
+      nativeAction: <T>(action: () => Promise<T>) => action(), onModalChange() {},
     });
   }
-  function type(value: string) { find("Input", "Label name")!.props.onChange({ target: { value } }); render(); }
+  function type(value: string) { find("Input", "rules-test-name")!.props.onChange({ target: { value } }); render(); }
   render();
-  return { type, render, find, name: () => find("Input", "Label name")!.props.value,
+  return { type, render, find, name: () => find("Input", "rules-test-name")!.props.value,
     import: () => { find("Button", "导入标签预设…")!.props.onClick(); render(); } };
 }
 
