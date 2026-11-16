@@ -802,6 +802,7 @@ impl Desktop {
                                             .aria_label(label.clone())
                                             .aria_expanded(!closed)
                                             .focusable()
+                                            .tab_stop(true)
                                             .focus_visible(|style| {
                                                 style.border_2().border_color(cx.theme().ring)
                                             })
@@ -972,6 +973,7 @@ impl Desktop {
                 accesskit::Toggled::False
             })
             .focusable()
+            .tab_stop(true)
             .focus_visible(|style| style.border_2().border_color(cx.theme().ring))
             .flex()
             .items_start()
