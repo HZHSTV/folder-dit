@@ -161,6 +161,19 @@ export function Workspace({ layout, setLayout, panels }: Props) {
 export function WorkspaceSizes({ layout, setLayout, open, close }: Omit<Props, "panels"> & { open: boolean; close: () => void }) {
   const { t, locale } = useI18n();
   const id = useId();
+  const compact = useCompactWorkspace();
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    if (!open) return;
+    const node = document.querySelector<HTMLElement>(".workspace-layout");
+    if (!node) return;
+    const update = () => setWidth(node.getBoundingClientRect().width);
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    update();
+    return () => observer.disconnect();
+  }, [open]);
+  const minimum = width > 0 ? Math.min(50, WORKSPACE_COLUMN_MIN / width * 100) : 50;
   const rows = visibleWorkspaceRows(layout);
   const sizes = visibleWorkspaceSizes(layout);
   return <Modal title={locale === "en" ? "Panel sizes" : "面板大小"} open={open} onCancel={close} footer={<Button onClick={close}>{t("完成")}</Button>}>
@@ -173,7 +186,12 @@ export function WorkspaceSizes({ layout, setLayout, open, close }: Omit<Props, "
           }); }} />
       </label>)}
       {(["top", "bottom"] as const).map((group) => <label key={group} className="setting-row" htmlFor={`${id}-${group}`}><span>{t(group === "top" ? "预览" : "分类操作区")} (%)</span>
-        <InputNumber id={`${id}-${group}`} value={Math.round(layout[group])} min={10} max={90} step={1} onChange={(value) => { if (value !== null) setLayout((previous) => resizeWorkspaceColumns(previous, group, [value, 100 - value])); }} />
+        <InputNumber id={`${id}-${group}`} value={visibleWorkspaceColumnSize(layout[group], width)} min={minimum} max={100 - minimum} precision={2} step={1}
+          disabled={compact || width <= 0 || !(group === "top" ? layout.visible.preview && layout.visible.library : layout.visible.classification && layout.visible.information)}
+          onChange={(value) => { if (value !== null) setLayout((previous) => {
+            const bounded = visibleWorkspaceColumnSize(value, width);
+            return resizeWorkspaceColumns(previous, group, [bounded, 100 - bounded]);
+          }); }} />
       </label>)}
     </div>
   </Modal>;

@@ -481,6 +481,14 @@ impl Desktop {
     fn t(&self, english: &'static str, chinese: &'static str) -> &'static str {
         if self.english { english } else { chinese }
     }
+
+    fn display_error(&self, error: &str) -> String {
+        if self.english && error == "标签规则已更新，请重新加载" {
+            "Tag rules changed. Select the tag again to reload it before saving or deleting.".into()
+        } else {
+            error.to_owned()
+        }
+    }
     fn value(&self, key: &str, cx: &App) -> String {
         self.inputs[key].read(cx).value().to_string()
     }
@@ -1044,7 +1052,7 @@ impl Render for Desktop {
                     .p_2()
                     .gap_2()
                     .bg(cx.theme().danger)
-                    .child(error.clone())
+                    .child(self.display_error(error))
                     .child(
                         Button::new("dismiss")
                             .small()

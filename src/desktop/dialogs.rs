@@ -117,8 +117,12 @@ impl Desktop {
                             .min_h_0()
                             .child(content)
                             .when_some(self.error.clone(), |content, error| {
-                                content
-                                    .child(div().p_3().text_color(cx.theme().danger).child(error))
+                                content.child(
+                                    div()
+                                        .p_3()
+                                        .text_color(cx.theme().danger)
+                                        .child(self.display_error(&error)),
+                                )
                             }),
                     )
                     .child(
