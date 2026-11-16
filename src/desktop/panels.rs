@@ -830,7 +830,7 @@ impl Desktop {
                                                     .w(rems(12. / 16.))
                                                     .child(if closed { "▸" } else { "▾" }),
                                             )
-                                            .child(div().truncate().child(label))
+                                            .child(div().flex_1().min_w_0().truncate().child(label))
                                             .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if !this.tree_collapsed.remove(&path) {
