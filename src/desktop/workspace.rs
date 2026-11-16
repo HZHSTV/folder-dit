@@ -104,7 +104,18 @@ pub(super) fn apply_theme(cx: &mut App, ui_scale: f32) {
 }
 
 impl Desktop {
+    fn compact_workspace(&self, window: &Window) -> bool {
+        let size = window.viewport_size();
+        size.width.as_f32() < 900. * self.ui_scale || size.height.as_f32() < 620. * self.ui_scale
+    }
+
     pub(super) fn layout_controls(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        if self.compact_workspace(window) {
+            return div().v_flex().gap_4().child(self.t(
+                "Panels are stacked to fit this window. Enlarge the window or reduce UI scale to adjust their dividers.",
+                "面板已纵向排列以适应此窗口。请放大窗口或降低界面缩放比例，再调整面板分隔线。",
+            ));
+        }
         let (base, top, bottom) = match self.preset {
             1 => ([0.68, 0.12, 0.20], 0.68, 0.58),
             2 => ([0.40, 0.12, 0.48], 0.45, 0.70),
@@ -252,8 +263,7 @@ impl Desktop {
         let size = window.viewport_size();
         // At enlarged interface sizes, stack panels and scroll the workspace.
         // Fit the preview to the viewport instead of doubling its outer height.
-        if size.width.as_f32() < 900. * self.ui_scale || size.height.as_f32() < 620. * self.ui_scale
-        {
+        if self.compact_workspace(window) {
             let available = (size.height.as_f32() - 120. * self.ui_scale).max(320.);
             let preview_height =
                 available.max((if self.range_open { 330. } else { 260. }) * self.ui_scale);

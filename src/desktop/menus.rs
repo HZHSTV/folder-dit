@@ -84,12 +84,15 @@ impl Desktop {
                             cx.notify();
                         }
                     }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.menu = if this.menu == Some(id) {
                             None
                         } else {
                             Some(id)
                         };
+                        if this.menu.is_none() {
+                            this.focus.focus(window, cx);
+                        }
                         cx.notify();
                     })),
             );
@@ -326,6 +329,9 @@ impl Desktop {
                     .justify_start()
                     .label(self.menu_label(&action, title))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        // Popup item handles disappear with the menu. Give a
+                        // modal a live workspace target to restore on close.
+                        this.focus.focus(window, cx);
                         this.menu = None;
                         this.menu_action(&action, window, cx);
                         cx.notify();
@@ -350,8 +356,9 @@ impl Desktop {
                     .bottom_0()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
+                        cx.listener(|this, _, window, cx| {
                             this.menu = None;
+                            this.focus.focus(window, cx);
                             cx.notify();
                         }),
                     ),

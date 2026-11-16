@@ -907,6 +907,9 @@ impl Desktop {
             self.scrub_seconds = None;
             cx.notify();
             if self.panel.is_some() || self.menu.is_some() {
+                if self.menu.is_some() {
+                    self.focus.focus(window, cx);
+                }
                 self.close_panel();
                 self.menu = None;
                 cx.notify();
