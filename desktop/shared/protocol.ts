@@ -168,8 +168,8 @@ export type Command =
   | { type: 'clear_tag'; tree: TagTree }
   | { type: 'manual_date'; value: string }
   | { type: 'save_dimension'; id: TagTree | null; name: string; order: number; expectedRevision: string }
-  | { type: 'save_rule'; rule: TagRule }
-  | { type: 'delete_rule'; id: number }
+  | { type: 'save_rule'; rule: TagRule; expectedRevision: string }
+  | { type: 'delete_rule'; id: number; expectedRevision: string }
   | { type: 'shortcut'; key: string; tree?: TagTree }
   | { type: 'thumbnails'; indices: number[] }
   | { type: 'dialog'; open: boolean }

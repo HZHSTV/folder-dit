@@ -43,11 +43,13 @@ export function RulesDialog({
   const fields = useId();
   const [dimensionName, setDimensionName] = useState("");
   const [dimensionEdit, setDimensionEdit] = useState<{ id: TagTree; order: number; revision: string } | null>(null);
-  const [draft, setDraft] = useState<TagRule>(blank());
+  const [edit, setEdit] = useState<{ rule: TagRule; revision: string | null }>({ rule: blank(), revision: null });
+  const draft = edit.rule;
+  function setDraft(rule: TagRule) { setEdit({ rule, revision: state.rulesRevision }); }
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);
   const [error, setError] = useState<string | null>(null);
-  const [deleteDraft, setDeleteDraft] = useState<TagRule | null>(null);
+  const [deleteDraft, setDeleteDraft] = useState<{ rule: TagRule; revision: string } | null>(null);
   const [mergeRevision, setMergeRevision] = useState<string | null>(null);
   useEffect(() => {
     onModalChange(mergeRevision !== null || deleteDraft !== null);
@@ -69,7 +71,7 @@ export function RulesDialog({
     !draft.shortcut?.trim() ||
     /^(Ctrl\+)?(Alt\+)?(Shift\+)?(Cmd\+)?[A-Z0-9]$/.test(draft.shortcut.trim());
   function update(change: Partial<TagRule>) {
-    setDraft((previous) => ({ ...previous, ...change }));
+    setEdit((previous) => ({ rule: { ...previous.rule, ...change }, revision: previous.revision ?? state.rulesRevision }));
   }
   function group(tree: TagTree, title: string) {
     return (
@@ -217,12 +219,13 @@ export function RulesDialog({
                 await window.folder.command({
                   type: "save_rule",
                   rule,
+                  expectedRevision: edit.revision ?? state.rulesRevision,
                 });
                 const latest = await window.folder.getState();
                 if (latest?.projectGeneration === state.projectGeneration) {
                   const saved = latest.rules.find((entry) => entry.id === rule.id) ??
                     duplicateRule(rule, latest.rules);
-                  if (saved) setDraft((current) => current === draft ? { ...saved } : current);
+                  if (saved) setEdit((current) => current.rule === draft ? { rule: { ...saved }, revision: latest.rulesRevision } : current);
                 }
               }); }}
             >{t("保存标签")}</Button>
@@ -230,7 +233,7 @@ export function RulesDialog({
               <Button
                 danger
                 disabled={saving}
-                onClick={() => setDeleteDraft({ ...draft })}
+                onClick={() => setDeleteDraft({ rule: { ...draft }, revision: edit.revision ?? state.rulesRevision })}
               >{t("删除此标签及子级")}</Button>
             )}
           </div>
@@ -243,7 +246,7 @@ export function RulesDialog({
         <Button disabled={saving || state.scanning || Boolean(state.tagError)}
           onClick={() => { void perform(async () => {
             if (await nativeAction(() => window.folder.importPreset())) {
-              setDraft((current) => current === draft ? blank() : current);
+              setEdit((current) => current.rule === draft ? { rule: blank(), revision: null } : current);
             }
           }); }}>{t("导入标签预设…")}</Button>
         <Button disabled={saving || state.scanning || Boolean(state.tagError)}
@@ -256,10 +259,10 @@ export function RulesDialog({
         onCancel={() => { if (!saving) setDeleteDraft(null); }}
         okText={t("删除此标签及子级")} cancelText={t("取消")} confirmLoading={saving} okButtonProps={{ danger: true }}
         onOk={() => { if (deleteDraft) void perform(async () => {
-          await window.folder.command({ type: "delete_rule", id: deleteDraft.id });
-          setDraft(blank(deleteDraft.tree)); setDeleteDraft(null);
+          await window.folder.command({ type: "delete_rule", id: deleteDraft.rule.id, expectedRevision: deleteDraft.revision });
+          setEdit({ rule: blank(deleteDraft.rule.tree), revision: null }); setDeleteDraft(null);
         }); }}>
-        <p>{deleteDraft?.name}</p><p>{t("删除会同时移除子标签及素材上的对应标记。")}</p>
+        <p>{deleteDraft?.rule.name}</p><p>{t("删除会同时移除子标签及素材上的对应标记。")}</p>
         {error && <Alert type="error" title={translateBackend(error, locale)} />}
       </Modal>
       <Modal title={t("合并重复标签")} open={mergeRevision !== null}
@@ -267,7 +270,7 @@ export function RulesDialog({
         okText={t("合并")} cancelText={t("取消")} confirmLoading={saving}
         onOk={() => { void perform(async () => {
           await window.folder.command({ type: "merge_duplicate_rules", expectedRevision: mergeRevision! });
-          setDraft(blank()); setMergeRevision(null);
+          setEdit({ rule: blank(), revision: null }); setMergeRevision(null);
         }); }}>
         <p>{t("同名标签将保留最早创建的标签及其快捷键和设置。子标签及素材标记会合并保留；合并后产生的重复子标签也会处理。")}</p>
         <ul>{duplicates.map((group) => <li key={group[0]!.id}>{tagPath(group[0]!.id, state.rules)} × {group.length}</li>)}</ul>
