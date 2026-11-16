@@ -473,14 +473,16 @@ kbd,
 .directory-row {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 4px;
   color: var(--text-secondary);
   background: var(--surface-directory);
   width: 100%;
   border: 0;
   text-align: left;
-  padding: 8px 12px;
+  padding: 4px 8px;
+  min-height: 28px;
   font-size: 11px;
+  line-height: 20px;
 }
 .directory-row > span:last-child {
   overflow: hidden;

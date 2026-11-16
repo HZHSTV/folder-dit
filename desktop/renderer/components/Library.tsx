@@ -58,7 +58,7 @@ export function MediaRow({
     <button
       ref={ref}
       className={`media-row ${selected ? "selected" : ""}`}
-      style={{ paddingLeft: 10 + depth * 14 }}
+      style={{ paddingLeft: 10 + depth * 10 }}
       onClick={select}
       title={item.path}
       aria-pressed={selected}
@@ -172,7 +172,7 @@ export function Library({ state, send, thumbnails, requestThumbnail, isHost }: P
                 <button
                   key={`directory:${entry.directory.path}`}
                   className="directory-row"
-                  style={{ paddingLeft: 12 + entry.depth * 14 }}
+                  style={{ paddingLeft: 8 + entry.depth * 10 }}
                   aria-expanded={!collapsed.has(entry.directory.path)}
                   onClick={() =>
                     setCollapsed((previous) => {

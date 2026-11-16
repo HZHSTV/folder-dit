@@ -1,4 +1,9 @@
 use super::*;
+use std::rc::Rc;
+
+const DIRECTORY_ROW_HEIGHT: f32 = 28.;
+const MEDIA_ROW_HEIGHT: f32 = 58.;
+const TREE_INDENT: f32 = 10.;
 
 #[derive(Default)]
 pub(super) struct PreviewWidth {
@@ -662,6 +667,20 @@ impl Desktop {
 
     pub(super) fn library(&self, cx: &Context<Self>) -> impl IntoElement {
         let rows = self.library_rows();
+        let row_sizes = Rc::new(
+            rows.iter()
+                .map(|(_, index, _)| {
+                    size(
+                        px(0.),
+                        px(if index.is_some() {
+                            MEDIA_ROW_HEIGHT
+                        } else {
+                            DIRECTORY_ROW_HEIGHT
+                        }),
+                    )
+                })
+                .collect(),
+        );
         let count = self.visible_indices().len();
         div()
             .v_flex()
@@ -747,10 +766,11 @@ impl Desktop {
             )
             .child(
                 div().flex_1().min_h_0().w_full().child(
-                    uniform_list(
+                    v_virtual_list(
+                        cx.entity(),
                         "media-list",
-                        rows.len(),
-                        cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                        row_sizes,
+                        move |this, range: std::ops::Range<usize>, _, cx| {
                             this.request_thumbnails(
                                 range
                                     .clone()
@@ -768,14 +788,20 @@ impl Desktop {
                                             path.rsplit('/').next().unwrap_or("").to_owned();
                                         div()
                                             .id(SharedString::from(format!("folder-{path}")))
-                                            .h(px(58.))
+                                            .h(px(DIRECTORY_ROW_HEIGHT))
+                                            .w_full()
                                             .h_flex()
-                                            .pl(px(12. + *depth as f32 * 12.))
+                                            .gap_1()
+                                            .pl(px(8. + *depth as f32 * TREE_INDENT))
+                                            .pr(px(8.))
+                                            .text_size(px(11.))
                                             .text_color(cx.theme().muted_foreground)
-                                            .child(format!(
-                                                "{}  {label}",
-                                                if closed { "▸" } else { "▾" }
-                                            ))
+                                            .child(div().flex_none().w(px(12.)).child(if closed {
+                                                "▸"
+                                            } else {
+                                                "▾"
+                                            }))
+                                            .child(div().truncate().child(label))
                                             .cursor_pointer()
                                             .on_mouse_down(
                                                 MouseButton::Left,
@@ -790,7 +816,7 @@ impl Desktop {
                                     }
                                 })
                                 .collect::<Vec<_>>()
-                        }),
+                        },
                     )
                     .track_scroll(&self.library_scroll)
                     .size_full(),
@@ -916,7 +942,7 @@ impl Desktop {
             .items_start()
             .gap_1()
             .p_1()
-            .pl(px(4. + depth as f32 * 12.))
+            .pl(px(4. + depth as f32 * TREE_INDENT))
             .border_1()
             .border_color(if selected {
                 cx.theme().primary
@@ -932,7 +958,10 @@ impl Desktop {
         row = if strip {
             row.flex_col().w(px(136.)).h(px(88.))
         } else {
-            row.flex_row().items_center().h(px(58.)).w_full()
+            row.flex_row()
+                .items_center()
+                .h(px(MEDIA_ROW_HEIGHT))
+                .w_full()
         };
         row.child(thumb)
             .child(
