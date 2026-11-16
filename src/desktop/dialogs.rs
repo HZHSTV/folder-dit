@@ -607,14 +607,14 @@ impl Desktop {
                         rule["shortcut"]=if shortcut.trim().is_empty(){Value::Null}else{json!(shortcut)};
                         let Ok(order)=this.value("order",cx).parse::<i32>() else {this.error=Some(this.t("Enter a whole-number sort order.","排序顺序须为整数。").into());cx.notify();return;};
                         rule["order"]=json!(order);
-                        if let Err(error)=this.host.command(json!({"type":"save_rule","rule":rule}),&this.rule_context){this.error=Some(error);}else{this.rule_saving=Some(rule);}
+                        if let Err(error)=this.host.command(json!({"type":"save_rule","rule":rule,"expectedRevision":this.rule_context["state"]["rulesRevision"]}),&this.rule_context){this.error=Some(error);}else{this.rule_saving=Some(rule);}
                         cx.notify();
                     })))
                     .child(dialog_action("child-rule").label(self.t("Add child", "添加子标签")).disabled(self.rule["id"]==0).on_click(cx.listener(|this,_,window,cx|{
                         this.edit_rule(json!({"id":0,"tree":this.rule["tree"],"parent":this.rule["id"],"name":"","shortcut":null,"order":0,"ignoreShortMedia":null}),window,cx);
                     }))))
                 .child(dialog_action("delete-rule").label(self.t("Delete tag and children…", "删除标签及子标签…")).disabled(self.rule["id"]==0).on_click(cx.listener(|this,_,_,cx|{
-                    this.confirm=Some((this.t("Delete this tag and its children, including media assignments?", "删除此标签、子标签及对应素材标记？").into(),json!({"type":"delete_rule","id":this.rule["id"]}),this.rule_context.clone()));this.panel=Some(Panel::Confirm);cx.notify();
+                    this.confirm=Some((this.t("Delete this tag and its children, including media assignments?", "删除此标签、子标签及对应素材标记？").into(),json!({"type":"delete_rule","id":this.rule["id"],"expectedRevision":this.rule_context["state"]["rulesRevision"]}),this.rule_context.clone()));this.panel=Some(Panel::Confirm);cx.notify();
                 })));
         }
         dialog_body()

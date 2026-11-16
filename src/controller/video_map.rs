@@ -180,7 +180,7 @@ impl VideoMapController {
                                     if revision != context["stateRevision"].as_i64().unwrap_or(0) { return Err("The project changed; try again".into()); }
                                     match change {
                                         Change::AddDimension { name } => Ok(json!({"type":"save_dimension","id":null,"name":name,"order":state["dimensions"].as_array().map_or(0, Vec::len),"expectedRevision":state["rulesRevision"]})),
-                                        Change::AddValue { dimension, label } => Ok(json!({"type":"save_rule","rule":{"id":0,"tree":dimension,"name":label,"parent":null,"shortcut":null,"order":state["rules"].as_array().map_or(0, Vec::len),"ignoreShortMedia":null}})),
+                                        Change::AddValue { dimension, label } => Ok(json!({"type":"save_rule","expectedRevision":state["rulesRevision"],"rule":{"id":0,"tree":dimension,"name":label,"parent":null,"shortcut":null,"order":state["rules"].as_array().map_or(0, Vec::len),"ignoreShortMedia":null}})),
                                         Change::Assign { video, dimension, value, assigned } => {
                                             let selected = state["items"].as_array().into_iter().flatten().find(|v| v["index"] == state["selected"]).ok_or("Select a video first")?;
                                             if media_key(selected) != video { return Err("Selection changed; select the video again".into()); }
