@@ -47,7 +47,7 @@ pub(super) fn apply_theme(cx: &mut App) {
     Theme::update(cx, |theme| {
         let dark = theme.mode == ThemeMode::Dark;
         let c = |name| colors::color(name, dark);
-        theme.font_size = px(13.);
+        theme.font_size = px(16.);
         theme.radius = px(4.);
         theme.background = c("surface");
         theme.foreground = c("text");
@@ -100,11 +100,121 @@ pub(super) fn apply_theme(cx: &mut App) {
 }
 
 impl Desktop {
+    pub(super) fn layout_controls(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let (base, top, bottom) = match self.preset {
+            1 => ([0.68, 0.12, 0.20], 0.68, 0.58),
+            2 => ([0.40, 0.12, 0.48], 0.45, 0.70),
+            _ => ([0.56, 0.16, 0.28], 0.50, 0.58),
+        };
+        let weights = self.row_fractions.unwrap_or(base);
+        let visible = [
+            self.visible[0] || self.visible[1],
+            self.visible[2],
+            self.visible[3] || self.visible[4],
+        ];
+        let rows = visible_fractions(weights, visible);
+        let active: Vec<_> = (0..3).filter(|i| visible[*i]).collect();
+        let height = (window.viewport_size().height.as_f32() - 112.).max(444.);
+        let minimum = [200. / height, 104. / height, 140. / height];
+        let mut content = div().v_flex().gap_4().child(self.t(
+            "Adjust panels without dragging. Each button changes the boundary by 1%.",
+            "无需拖动即可调整面板。每次点击将分隔线移动 1%。",
+        ));
+        for pair in active.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let name = [
+                self.t("Preview and library", "预览与素材管理"),
+                self.t("Media strip", "素材串"),
+                self.t("Classification and information", "分类与素材信息"),
+            ][a];
+            let mut row = div().h_flex().flex_wrap().gap_2().child(
+                div()
+                    .flex_1()
+                    .child(format!("{name}: {:.0}%", rows[a] * 100.)),
+            );
+            for (key, label, delta) in [
+                ("less", self.t("Smaller", "缩小"), -0.01_f32),
+                ("more", self.t("Larger", "放大"), 0.01),
+            ] {
+                let lower = minimum[a] - rows[a];
+                let upper = rows[b] - minimum[b];
+                let movement = if lower <= upper {
+                    delta.clamp(lower, upper)
+                } else {
+                    0.
+                };
+                row = row.child(
+                    Button::new(SharedString::from(format!("row-{a}-{key}")))
+                        .label(label)
+                        .accessibility_label(format!("{name}: {label}"))
+                        .disabled(movement.abs() < 0.0001 || movement.signum() != delta.signum())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut next = rows;
+                            next[a] += movement;
+                            next[b] -= movement;
+                            let sizes: Vec<_> =
+                                (0..3).filter(|i| visible[*i]).map(|i| next[i]).collect();
+                            this.row_fractions = resized_rows(weights, visible, &sizes);
+                            this.layout_epoch += 1;
+                            cx.notify();
+                        })),
+                );
+            }
+            content = content.child(row);
+        }
+        let minimum = (220. / window.viewport_size().width.as_f32()).min(0.5);
+        for (index, name, initial, shown) in [
+            (
+                0,
+                self.t("Preview width", "预览宽度"),
+                top,
+                self.visible[0] && self.visible[1],
+            ),
+            (
+                1,
+                self.t("Classification width", "分类宽度"),
+                bottom,
+                self.visible[3] && self.visible[4],
+            ),
+        ] {
+            if !shown {
+                continue;
+            }
+            let fraction = self.column_fractions[index]
+                .unwrap_or(initial)
+                .clamp(minimum, 1. - minimum);
+            let mut row = div().h_flex().flex_wrap().gap_2().child(
+                div()
+                    .flex_1()
+                    .child(format!("{name}: {:.0}%", fraction * 100.)),
+            );
+            for (key, label, delta) in [
+                ("less", self.t("Smaller", "缩小"), -0.01),
+                ("more", self.t("Larger", "放大"), 0.01),
+            ] {
+                let next = (fraction + delta).clamp(minimum, 1. - minimum);
+                row = row.child(
+                    Button::new(SharedString::from(format!("column-{index}-{key}")))
+                        .label(label)
+                        .accessibility_label(format!("{name}: {label}"))
+                        .disabled((next - fraction).abs() < 0.0001)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.column_fractions[index] = Some(next);
+                            this.layout_epoch += 1;
+                            cx.notify();
+                        })),
+                );
+            }
+            content = content.child(row);
+        }
+        content
+    }
+
     pub(super) fn heading(&self, title: impl Into<SharedString>, cx: &App) -> Div {
         div()
             .h_flex()
             .flex_none()
-            .h(px(36.))
+            .min_h(rems(36. / 16.))
             .px_3()
             .gap_2()
             .border_b_1()
@@ -113,7 +223,83 @@ impl Desktop {
             .child(title.into())
     }
     pub(super) fn workspace(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        if !self.visible.iter().any(|visible| *visible) {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Button::new("restore-layout")
+                        .label(self.t("Restore default layout", "恢复默认布局"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.visible = [true; 5];
+                            this.preset = 0;
+                            this.row_fractions = None;
+                            this.column_fractions = [None, None];
+                            this.layout_epoch += 1;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element();
+        }
         let size = window.viewport_size();
+        // At enlarged interface sizes, stack panels and scroll the workspace.
+        // Fit the preview to the viewport instead of doubling its outer height.
+        if size.width.as_f32() < 900. * self.ui_scale || size.height.as_f32() < 620. * self.ui_scale
+        {
+            let available = (size.height.as_f32() - 120. * self.ui_scale).max(320.);
+            let preview_height =
+                available.max((if self.range_open { 330. } else { 260. }) * self.ui_scale);
+            let library_height = available.max(300. * self.ui_scale);
+            return div()
+                .id("compact-workspace")
+                .size_full()
+                .overflow_y_scroll()
+                .v_flex()
+                .gap_2()
+                .when(self.visible[0], |view| {
+                    view.child(
+                        div()
+                            .h(px(preview_height))
+                            .flex_none()
+                            .child(self.preview_panel(cx)),
+                    )
+                })
+                .when(self.visible[1], |view| {
+                    view.child(
+                        div()
+                            .h(px(library_height))
+                            .flex_none()
+                            .child(self.library(cx)),
+                    )
+                })
+                .when(self.visible[2], |view| {
+                    view.child(
+                        div()
+                            .h(rems(136. / 16.))
+                            .flex_none()
+                            .child(self.filmstrip(cx)),
+                    )
+                })
+                .when(self.visible[3], |view| {
+                    view.child(
+                        div()
+                            .h(px(available.max(240. * self.ui_scale)))
+                            .flex_none()
+                            .child(self.tags(cx)),
+                    )
+                })
+                .when(self.visible[4], |view| {
+                    view.child(
+                        div()
+                            .h(px(available.max(240. * self.ui_scale)))
+                            .flex_none()
+                            .child(self.metadata(cx)),
+                    )
+                })
+                .into_any_element();
+        }
         let height = (size.height - px(64.)).max(px(400.));
         let (rows, top, bottom) = match self.preset {
             1 => ([0.68, 0.12, 0.20], 0.68, 0.58),
@@ -159,7 +345,7 @@ impl Desktop {
                 pair = pair.child(
                     resizable_panel()
                         .size(size.width * top[0])
-                        .size_range(px(220.)..Pixels::MAX)
+                        .size_range(px(220. * self.ui_scale)..Pixels::MAX)
                         .child(self.preview_panel(cx)),
                 );
             }
@@ -167,14 +353,14 @@ impl Desktop {
                 pair = pair.child(
                     resizable_panel()
                         .size(size.width * top[1])
-                        .size_range(px(220.)..Pixels::MAX)
+                        .size_range(px(220. * self.ui_scale)..Pixels::MAX)
                         .child(self.library(cx)),
                 );
             }
             group = group.child(
                 resizable_panel()
                     .size(height * rows[0])
-                    .size_range(px(200.)..Pixels::MAX)
+                    .size_range(px(200. * self.ui_scale)..Pixels::MAX)
                     .child(pair),
             );
         }
@@ -182,7 +368,7 @@ impl Desktop {
             group = group.child(
                 resizable_panel()
                     .size(height * rows[1])
-                    .size_range(px(104.)..Pixels::MAX)
+                    .size_range(px(104. * self.ui_scale)..Pixels::MAX)
                     .child(self.filmstrip(cx)),
             );
         }
@@ -199,7 +385,7 @@ impl Desktop {
                 pair = pair.child(
                     resizable_panel()
                         .size(size.width * bottom[0])
-                        .size_range(px(220.)..Pixels::MAX)
+                        .size_range(px(220. * self.ui_scale)..Pixels::MAX)
                         .child(self.tags(cx)),
                 );
             }
@@ -207,36 +393,16 @@ impl Desktop {
                 pair = pair.child(
                     resizable_panel()
                         .size(size.width * bottom[1])
-                        .size_range(px(220.)..Pixels::MAX)
+                        .size_range(px(220. * self.ui_scale)..Pixels::MAX)
                         .child(self.metadata(cx)),
                 );
             }
             group = group.child(
                 resizable_panel()
                     .size(height * rows[2])
-                    .size_range(px(140.)..Pixels::MAX)
+                    .size_range(px(140. * self.ui_scale)..Pixels::MAX)
                     .child(pair),
             );
-        }
-        if !self.visible.iter().any(|visible| *visible) {
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    Button::new("restore-layout")
-                        .label(self.t("Restore default layout", "恢复默认布局"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.visible = [true; 5];
-                            this.preset = 0;
-                            this.row_fractions = None;
-                            this.column_fractions = [None, None];
-                            this.layout_epoch += 1;
-                            cx.notify();
-                        })),
-                )
-                .into_any_element();
         }
         group.into_any_element()
     }
@@ -277,11 +443,12 @@ impl Desktop {
         {
             let width = self.strip_scroll.bounds().size.width.as_f32();
             let left = -self.strip_scroll.offset().x.as_f32();
-            let x = position as f32 * 140.;
+            let stride = self.strip_item_stride();
+            let x = position as f32 * stride;
             let next = if x < left {
                 x
-            } else if x + 140. > left + width {
-                (x + 140. - width).max(0.)
+            } else if x + stride > left + width {
+                (x + stride - width).max(0.)
             } else {
                 left
             };

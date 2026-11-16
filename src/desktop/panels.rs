@@ -92,6 +92,10 @@ pub(super) fn playback_available(state: &Value) -> bool {
 }
 
 impl Desktop {
+    pub(super) fn strip_item_stride(&self) -> f32 {
+        140. * self.ui_scale
+    }
+
     pub(super) fn preview_panel(&self, cx: &Context<Self>) -> impl IntoElement {
         let playing = self.state()["preview"]["playing"] == true;
         let video = self
@@ -123,16 +127,13 @@ impl Desktop {
             .border_color(rgb(0x303b4d))
             .rounded_md()
             .overflow_hidden()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    this.focus.focus(window, cx);
-                    if playable {
-                        this.send(json!({"type":"toggle_playback"}));
-                    }
-                    cx.notify();
-                }),
-            );
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.focus.focus(window, cx);
+                if playable {
+                    this.send(json!({"type":"toggle_playback"}));
+                }
+                cx.notify();
+            }));
         if let Some(preview) = &self.preview {
             image = image.child(
                 img(Arc::clone(preview))
@@ -170,10 +171,10 @@ impl Desktop {
                 Button::new(id)
                     .ghost()
                     .small()
-                    .w(px(28.))
-                    .h(px(28.))
+                    .w(rems(28. / 16.))
+                    .min_h(rems(28. / 16.))
                     .p_0()
-                    .icon(Icon::new(icon).size(px(17.)))
+                    .icon(Icon::new(icon).size(px(17. * self.ui_scale)))
                     .tooltip(tip)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.send(command.clone());
@@ -182,14 +183,14 @@ impl Desktop {
             };
         let controls = div().h_flex().flex_none().justify_center().items_center()
             .px_3().pb_1().gap_2().flex_wrap()
-            .child(div().h_flex().items_center().gap(px(6.))
+            .child(div().h_flex().items_center().gap(rems(6. / 16.))
                 .child(transport("back-frame", icons::TransportIcon::PreviousFrame,
                     self.t("Previous preview frame (←)", "上一预览帧（←）"), json!({"type":"step","forward":false})).disabled(playing || !video))
                 .child(transport("slower", icons::TransportIcon::Slower,
                     self.t("Slower playback", "减慢播放速度"), json!({"type":"playback_speed","speed":speeds[speed_index.saturating_sub(1)]})).disabled(speed_index == 0 || self.state()["exporting"] == true))
                 .child(transport("play", if playing { icons::TransportIcon::Pause } else { icons::TransportIcon::Play },
                     if playing { self.t("Pause (Space)", "暂停（空格）") } else { self.t("Play (Space)", "播放（空格）") },
-                    json!({"type":"toggle_playback"})).icon(Icon::new(if playing { icons::TransportIcon::Pause } else { icons::TransportIcon::Play }).size(px(23.))).disabled(!playable))
+                    json!({"type":"toggle_playback"})).icon(Icon::new(if playing { icons::TransportIcon::Pause } else { icons::TransportIcon::Play }).size(px(23. * self.ui_scale))).disabled(!playable))
                 .child(transport("faster", icons::TransportIcon::Faster,
                     self.t("Faster playback", "加快播放速度"), json!({"type":"playback_speed","speed":speeds[(speed_index+1).min(7)]})).disabled(speed_index == 7 || self.state()["exporting"] == true))
                 .child(transport("next-frame", icons::TransportIcon::NextFrame,
@@ -205,6 +206,7 @@ impl Desktop {
                     json!({"type":"playback_mode","mode":"clip"}),
                     cx,
                 )
+                .accessibility_label(self.t("Clip playback", "片段播放"))
                 .choice(!self.tape()),
             )
             .child(
@@ -214,6 +216,7 @@ impl Desktop {
                     json!({"type":"playback_mode","mode":"source_tape"}),
                     cx,
                 )
+                .accessibility_label(self.t("Source Tape playback", "源磁带播放"))
                 .choice(self.tape()),
             )
             .child(
@@ -221,7 +224,7 @@ impl Desktop {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(10.))
+                    .text_size(rems(10. / 16.))
                     .text_color(cx.theme().muted_foreground)
                     .child(
                         self.selected()
@@ -234,7 +237,7 @@ impl Desktop {
             )
             .child(
                 div()
-                    .text_size(px(9.))
+                    .text_size(rems(9. / 16.))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(cx.theme().muted_foreground)
                     .child(self.t("Local processing", "本地处理")),
@@ -256,12 +259,12 @@ impl Desktop {
                     .pb_1()
                     .gap_2()
                     .items_center()
-                    .text_size(px(10.))
+                    .text_size(rems(10. / 16.))
                     .child(
                         Button::new("precise-time")
                             .ghost()
                             .small()
-                            .text_size(px(10.))
+                            .text_size(rems(10. / 16.))
                             .label(precise_time(seconds))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.precise_open = !this.precise_open;
@@ -298,8 +301,8 @@ impl Desktop {
                                 Button::new(id)
                                     .ghost()
                                     .small()
-                                    .w(px(24.))
-                                    .h(px(24.))
+                                    .w(rems(24. / 16.))
+                                    .min_h(rems(24. / 16.))
                                     .p_0()
                                     .icon(icon)
                                     .tooltip(tip)
@@ -336,7 +339,12 @@ impl Desktop {
                     )
                     .child(precise_time(self.timeline_duration()))
                     .when(self.precise_open, |row| {
-                        row.child(Input::new(&self.inputs["time"]).small().w(px(90.)))
+                        row.child(
+                            Input::new(&self.inputs["time"])
+                                .aria_label(self.t("Position in seconds", "播放位置（秒）"))
+                                .small()
+                                .w(rems(90. / 16.)),
+                        )
                     }),
             )
             .child(controls)
@@ -439,7 +447,7 @@ impl Desktop {
         let duration = self.timeline_duration();
         let mut bar = div()
             .relative()
-            .h(px(if self.tape() { 36. } else { 14. }))
+            .h(rems(if self.tape() { 36. / 16. } else { 14. / 16. }))
             .w_full()
             .bg(ui_color("timeline-surface", cx));
         let active = self.state()["sourceTape"]["segments"]
@@ -474,7 +482,7 @@ impl Desktop {
                         div()
                             .absolute()
                             .top_0()
-                            .bottom(px(5.))
+                            .bottom(rems(5. / 16.))
                             .left(relative((start / duration) as f32))
                             .w(relative((length / duration) as f32))
                             .overflow_hidden()
@@ -492,7 +500,7 @@ impl Desktop {
                             .py_1()
                             .flex()
                             .items_center()
-                            .text_size(px(10.))
+                            .text_size(rems(10. / 16.))
                             .text_color(cx.theme().muted_foreground)
                             .child(
                                 div()
@@ -511,8 +519,8 @@ impl Desktop {
                     bar = bar.child(
                         div()
                             .absolute()
-                            .bottom(px(4.))
-                            .h(px(4.))
+                            .bottom(rems(4. / 16.))
+                            .h(rems(4. / 16.))
                             .left(relative(start))
                             .w(relative((end - start).max(0.)))
                             .bg(ui_color("timeline-range", cx)),
@@ -524,7 +532,7 @@ impl Desktop {
                             div()
                                 .absolute()
                                 .bottom_0()
-                                .h(px(3.))
+                                .h(rems(3. / 16.))
                                 .left(relative(((start + offset) / duration) as f32))
                                 .w(relative(((end - start) / duration) as f32))
                                 .bg(ui_color("timeline-buffer", cx)),
@@ -536,15 +544,15 @@ impl Desktop {
                         bar = bar.child(
                             div()
                                 .absolute()
-                                .top(px(if self.tape() { 30. } else { -3. }))
-                                .bottom(px(-3.))
+                                .top(rems(if self.tape() { 30. / 16. } else { -3. / 16. }))
+                                .bottom(rems(-3. / 16.))
                                 .left(relative(position))
-                                .w(px(6.))
+                                .w(rems(6. / 16.))
                                 .border_t_2()
                                 .border_b_2()
                                 .border_color(ui_color("timeline-marker", cx))
                                 .when(index == 0, |marker| marker.border_l_2())
-                                .when(index == 1, |marker| marker.border_r_2().ml(px(-6.))),
+                                .when(index == 1, |marker| marker.border_r_2().ml(rems(-6. / 16.))),
                         );
                     }
                 }
@@ -560,9 +568,9 @@ impl Desktop {
                 bar = bar.child(
                     div()
                         .absolute()
-                        .top(px(if self.tape() { 30. } else { -3. }))
-                        .bottom(px(-3.))
-                        .w(px(2.))
+                        .top(rems(if self.tape() { 30. / 16. } else { -3. / 16. }))
+                        .bottom(rems(-3. / 16.))
+                        .w(rems(2. / 16.))
                         .left(relative((seconds / duration).clamp(0., 1.) as f32))
                         .bg(ui_color("timeline-playhead", cx)),
                 );
@@ -572,7 +580,7 @@ impl Desktop {
         div()
             .id("timeline")
             .relative()
-            .h(px(if self.tape() { 46. } else { 30. }))
+            .h(rems(if self.tape() { 46. / 16. } else { 30. / 16. }))
             .w_full()
             .flex()
             .items_center()
@@ -673,9 +681,9 @@ impl Desktop {
                     size(
                         px(0.),
                         px(if index.is_some() {
-                            MEDIA_ROW_HEIGHT
+                            MEDIA_ROW_HEIGHT * self.ui_scale
                         } else {
-                            DIRECTORY_ROW_HEIGHT
+                            DIRECTORY_ROW_HEIGHT * self.ui_scale
                         }),
                     )
                 })
@@ -691,7 +699,7 @@ impl Desktop {
                 self.heading(self.t("Media library", "素材管理"), cx).child(
                     div()
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(11.))
+                        .text_size(rems(11. / 16.))
                         .child(format!(
                             "{count} / {}",
                             self.state()["items"].as_array().map_or(0, Vec::len)
@@ -733,6 +741,7 @@ impl Desktop {
                     .child(self.search_input(cx))
                     .child(
                         Button::new("search")
+                            .accessibility_label(self.t("Search media", "搜索素材"))
                             .small()
                             .icon(IconName::Search)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -742,6 +751,7 @@ impl Desktop {
                     )
                     .child(
                         Button::new("clear-search")
+                            .accessibility_label(self.t("Clear search", "清除搜索"))
                             .ghost()
                             .small()
                             .label("×")
@@ -757,7 +767,7 @@ impl Desktop {
                 div()
                     .px_3()
                     .pb_2()
-                    .text_size(px(10.))
+                    .text_size(rems(10. / 16.))
                     .text_color(cx.theme().muted_foreground)
                     .child(self.t(
                         "type:video  tag:\"Category\"  duration:>10s  AND / OR / NOT",
@@ -788,30 +798,46 @@ impl Desktop {
                                             path.rsplit('/').next().unwrap_or("").to_owned();
                                         div()
                                             .id(SharedString::from(format!("folder-{path}")))
-                                            .h(px(DIRECTORY_ROW_HEIGHT))
+                                            .role(Role::Button)
+                                            .aria_label(label.clone())
+                                            .aria_expanded(!closed)
+                                            .focusable()
+                                            .focus_visible(|style| {
+                                                style.border_2().border_color(cx.theme().ring)
+                                            })
+                                            .on_key_down(|event, window, cx| {
+                                                if matches!(
+                                                    event.keystroke.key.as_str(),
+                                                    "space" | "enter"
+                                                ) {
+                                                    if event.is_held {
+                                                        window.prevent_default();
+                                                    }
+                                                    cx.stop_propagation();
+                                                }
+                                            })
+                                            .h(px(DIRECTORY_ROW_HEIGHT * this.ui_scale))
                                             .w_full()
                                             .h_flex()
                                             .gap_1()
-                                            .pl(px(8. + *depth as f32 * TREE_INDENT))
-                                            .pr(px(8.))
-                                            .text_size(px(11.))
+                                            .pl(rems((8. + *depth as f32 * TREE_INDENT) / 16.))
+                                            .pr(rems(8. / 16.))
+                                            .text_size(rems(11. / 16.))
                                             .text_color(cx.theme().muted_foreground)
-                                            .child(div().flex_none().w(px(12.)).child(if closed {
-                                                "▸"
-                                            } else {
-                                                "▾"
-                                            }))
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .w(rems(12. / 16.))
+                                                    .child(if closed { "▸" } else { "▾" }),
+                                            )
                                             .child(div().truncate().child(label))
                                             .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    if !this.tree_collapsed.remove(&path) {
-                                                        this.tree_collapsed.insert(path.clone());
-                                                    }
-                                                    cx.notify();
-                                                }),
-                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if !this.tree_collapsed.remove(&path) {
+                                                    this.tree_collapsed.insert(path.clone());
+                                                }
+                                                cx.notify();
+                                            }))
                                             .into_any_element()
                                     }
                                 })
@@ -825,11 +851,11 @@ impl Desktop {
             .child(
                 div()
                     .h_flex()
-                    .h(px(22.))
+                    .min_h(rems(24. / 16.))
                     .flex_none()
                     .px_3()
                     .justify_end()
-                    .text_size(px(10.))
+                    .text_size(rems(10. / 16.))
                     .text_color(cx.theme().muted_foreground)
                     .child(self.t("↑ ↓ Switch media", "↑ ↓ 切换素材")),
             )
@@ -902,8 +928,8 @@ impl Desktop {
         let mut thumb = div()
             .relative()
             .flex_none()
-            .w(if strip { px(126.) } else { px(72.) })
-            .h(if strip { px(52.) } else { px(42.) })
+            .w(rems(if strip { 126. / 16. } else { 72. / 16. }))
+            .h(rems(if strip { 52. / 16. } else { 42. / 16. }))
             .bg(rgb(0x0e1219))
             .rounded_sm()
             .overflow_hidden();
@@ -921,7 +947,7 @@ impl Desktop {
                     .bottom_0()
                     .right_0()
                     .px_1()
-                    .text_size(px(9.))
+                    .text_size(rems(9. / 16.))
                     .bg(gpui::black().opacity(0.7))
                     .text_color(gpui::white())
                     .child(if item["durationState"] == "loading" {
@@ -938,11 +964,20 @@ impl Desktop {
             .to_owned();
         let mut row = div()
             .id((if strip { "strip-item" } else { "media" }, index))
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .aria_toggled(if selected {
+                accesskit::Toggled::True
+            } else {
+                accesskit::Toggled::False
+            })
+            .focusable()
+            .focus_visible(|style| style.border_2().border_color(cx.theme().ring))
             .flex()
             .items_start()
             .gap_1()
             .p_1()
-            .pl(px(4. + depth as f32 * TREE_INDENT))
+            .pl(rems((4. + depth as f32 * TREE_INDENT) / 16.))
             .border_1()
             .border_color(if selected {
                 cx.theme().primary
@@ -956,11 +991,11 @@ impl Desktop {
             })
             .cursor_pointer();
         row = if strip {
-            row.flex_col().w(px(136.)).h(px(88.))
+            row.flex_col().w(rems(136. / 16.)).h(rems(88. / 16.))
         } else {
             row.flex_row()
                 .items_center()
-                .h(px(MEDIA_ROW_HEIGHT))
+                .h(px(MEDIA_ROW_HEIGHT * self.ui_scale))
                 .w_full()
         };
         row.child(thumb)
@@ -969,28 +1004,39 @@ impl Desktop {
                     .v_flex()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(if strip { 10. } else { 12. }))
+                    .text_size(rems(if strip { 10. / 16. } else { 12. / 16. }))
                     .child(div().truncate().child(label))
                     .when(!strip, |row| {
                         row.child(
                             div()
                                 .truncate()
-                                .text_size(px(10.))
+                                .text_size(rems(10. / 16.))
                                 .text_color(cx.theme().muted_foreground)
                                 .child(item["path"].as_str().unwrap_or("").to_owned()),
                         )
                     }),
             )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
+            .on_key_down(|event, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "space" | "enter") {
+                    if event.is_held { window.prevent_default(); }
+                    cx.stop_propagation();
+                }
+            })
+            .on_click(cx.listener(move |this, event, window, cx| {
+                if selected && matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Space) {
+                    if playback_available(this.state()) {
+                        this.send(json!({"type":"toggle_playback"}));
+                    }
+                } else {
                     this.focus.focus(window, cx);
                     this.send(json!({"type":"select","index":index}));
-                    cx.notify();
-                }),
-            )
+                }
+                cx.notify();
+            }))
     }
+
     pub(super) fn filmstrip(&self, cx: &Context<Self>) -> impl IntoElement {
+        let stride = self.strip_item_stride();
         let indices = self.visible_indices();
         let count = indices.len();
         let selected = self.state()["selected"].as_u64().map(|v| v as usize);
@@ -1007,25 +1053,31 @@ impl Desktop {
             .overflow_hidden()
             .child(
                 self.heading(self.t("Media strip", "素材串"), cx)
-                    .h(px(28.))
+                    .min_h(rems(28. / 16.))
                     .child(div().flex_1())
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(rems(11. / 16.))
                             .child(format!("{position} / {count}")),
                     )
-                    .child(self.command_button(
-                        "strip-prev",
-                        "‹",
-                        json!({"type":"navigate","forward":false}),
-                        cx,
-                    ))
-                    .child(self.command_button(
-                        "strip-next",
-                        "›",
-                        json!({"type":"navigate","forward":true}),
-                        cx,
-                    )),
+                    .child(
+                        self.command_button(
+                            "strip-prev",
+                            "‹",
+                            json!({"type":"navigate","forward":false}),
+                            cx,
+                        )
+                        .accessibility_label(self.t("Previous media", "上一个素材")),
+                    )
+                    .child(
+                        self.command_button(
+                            "strip-next",
+                            "›",
+                            json!({"type":"navigate","forward":true}),
+                            cx,
+                        )
+                        .accessibility_label(self.t("Next media", "下一个素材")),
+                    ),
             )
             .child(
                 div()
@@ -1039,15 +1091,15 @@ impl Desktop {
                     .child(
                         div()
                             .relative()
-                            .w(px((count * 140) as f32))
+                            .w(px(count as f32 * stride))
                             .h_full()
-                            .min_h(px(82.))
+                            .min_h(rems(96. / 16.))
                             .children({
-                                let first = (-self.strip_scroll.offset().x.as_f32() / 140.)
+                                let first = (-self.strip_scroll.offset().x.as_f32() / stride)
                                     .floor()
                                     .max(0.) as usize;
                                 let visible = (self.strip_scroll.bounds().size.width.as_f32()
-                                    / 140.)
+                                    / stride)
                                     .ceil()
                                     .max(1.) as usize
                                     + 2;
@@ -1059,8 +1111,8 @@ impl Desktop {
                                     .map(|(position, index)| {
                                         div()
                                             .absolute()
-                                            .top(px(4.))
-                                            .left(px(position as f32 * 140. + 8.))
+                                            .top(rems(4. / 16.))
+                                            .left(px(position as f32 * stride + 4. * self.ui_scale))
                                             .child(self.media_row(index, 0, true, cx))
                                     })
                                     .collect::<Vec<_>>()
@@ -1135,7 +1187,7 @@ impl Desktop {
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(rems(11. / 16.))
                         .text_color(cx.theme().muted_foreground)
                         .child(
                             assigned
@@ -1162,7 +1214,7 @@ impl Desktop {
                         json!({"type":"apply_tag","id":id}),
                         cx,
                     )
-                    .w(px(130.))
+                    .w(rems(130. / 16.))
                     .justify_start()
                     .choice(assigned == Some(id))
                     .disabled(self.selected().is_none())
@@ -1172,7 +1224,7 @@ impl Desktop {
             if !any {
                 group = group.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(rems(11. / 16.))
                         .text_color(cx.theme().muted_foreground)
                         .child(self.t("Add tags in Tag rules", "在“标签规则”中添加标签")),
                 );
@@ -1229,8 +1281,8 @@ impl Desktop {
                     div()
                         .h_flex()
                         .gap_3()
-                        .text_size(px(11.))
-                        .child(div().w(px(120.)).child(label))
+                        .text_size(rems(11. / 16.))
+                        .child(div().w(rems(120. / 16.)).child(label))
                         .child(
                             value
                                 .as_str()
@@ -1247,12 +1299,12 @@ impl Desktop {
                     .gap_3()
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(rems(11. / 16.))
                             .text_color(cx.theme().muted_foreground)
                             .child(self.t("Disk file", "磁盘文件")),
                     )
                     .child(
-                        div().flex_1().truncate().text_size(px(11.)).child(
+                        div().flex_1().truncate().text_size(rems(11. / 16.)).child(
                             item.and_then(|item| item["path"].as_str())
                                 .unwrap_or("—")
                                 .to_owned(),
@@ -1290,7 +1342,11 @@ impl Desktop {
                     .h_flex()
                     .gap_2()
                     .child(self.t("Manual date", "手动日期"))
-                    .child(Input::new(&self.inputs["date"]).small())
+                    .child(
+                        Input::new(&self.inputs["date"])
+                            .aria_label(self.t("Date YYYYMMDD", "日期 YYYYMMDD"))
+                            .small(),
+                    )
                     .child(
                         Button::new("save-date")
                             .small()

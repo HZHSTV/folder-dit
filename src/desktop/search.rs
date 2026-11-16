@@ -185,7 +185,11 @@ impl Desktop {
                     cx.notify();
                 }
             }))
-            .child(Input::new(&self.inputs["search"]).small())
+            .child(
+                Input::new(&self.inputs["search"])
+                    .aria_label(self.t("Search media", "搜索素材"))
+                    .small(),
+            )
             .child(
                 canvas(
                     move |bounds, _, cx| {
@@ -219,7 +223,7 @@ impl Desktop {
             .id("search-suggestions")
             .v_flex()
             .w(self.search_bounds.size.width)
-            .max_h(px(272.))
+            .max_h(rems(272. / 16.))
             .overflow_y_scroll()
             .track_scroll(&completion.scroll)
             .occlude()
@@ -262,13 +266,13 @@ impl Desktop {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(rems(12. / 16.))
                             .truncate()
                             .child(item.label.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(10.))
+                            .text_size(rems(10. / 16.))
                             .text_color(cx.theme().muted_foreground)
                             .truncate()
                             .child(if item.context.is_empty() {

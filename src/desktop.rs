@@ -26,8 +26,8 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq)]
 enum Panel {
+    Layout,
     Settings,
-    Tags,
     Sharing,
     Confirm,
     Video,
@@ -38,6 +38,7 @@ enum Panel {
 
 #[derive(Clone, Copy, PartialEq)]
 enum WorkspacePage {
+    Tags,
     Preview,
     Map,
 }
@@ -57,8 +58,11 @@ struct Desktop {
     subscriptions: Vec<Subscription>,
     task: Option<Task<()>>,
     focus: FocusHandle,
+    dialog_focus: FocusHandle,
+    dialog_return: Option<FocusHandle>,
+    had_modal: bool,
     page: WorkspacePage,
-    page_focus: [FocusHandle; 2],
+    page_focus: [FocusHandle; 3],
     map_view: Option<Entity<video_map::VideoMapView>>,
     panel: Option<Panel>,
     confirm: Option<(String, Value, Value)>,
@@ -76,6 +80,7 @@ struct Desktop {
     initialized: bool,
     range_open: bool,
     theme_mode: String,
+    ui_scale: f32,
     english: bool,
     menu: Option<&'static str>,
     #[cfg(target_os = "macos")]
@@ -227,8 +232,11 @@ impl Desktop {
             subscriptions: Vec::new(),
             task: None,
             focus,
+            dialog_focus: cx.focus_handle(),
+            dialog_return: None,
+            had_modal: false,
             page: WorkspacePage::Preview,
-            page_focus: [cx.focus_handle(), cx.focus_handle()],
+            page_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             map_view: None,
             panel: None,
             confirm: None,
@@ -245,6 +253,7 @@ impl Desktop {
             thumbnail_order: VecDeque::new(),
             initialized: false,
             range_open: false,
+            ui_scale: 1.,
             theme_mode: String::new(),
             english: true,
             menu: None,
@@ -390,13 +399,18 @@ impl Desktop {
             .h_flex()
             .justify_center()
             .flex_none()
-            .h(px(44.))
+            .min_h(rems(44. / 16.))
             .gap_1()
             .border_t_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().secondary)
             .children(
                 [
+                    (
+                        WorkspacePage::Tags,
+                        "workspace-tab-tags",
+                        self.t("Tag Settings", "标签设置"),
+                    ),
                     (
                         WorkspacePage::Preview,
                         "workspace-tab-preview",
@@ -416,11 +430,14 @@ impl Desktop {
                         .role(Role::Tab)
                         .aria_label(title)
                         .aria_selected(self.page == page)
-                        .when(enabled, |tab| tab.track_focus(&self.page_focus[index]))
+                        .when(enabled, |tab| {
+                            tab.track_focus(&self.page_focus[index])
+                                .tab_stop(self.page == page)
+                        })
                         .h_flex()
                         .justify_center()
-                        .min_w(px(112.))
-                        .h(px(32.))
+                        .min_w(rems(112. / 16.))
+                        .min_h(rems(32. / 16.))
                         .px_4()
                         .rounded_md()
                         .border_b_2()
@@ -455,18 +472,18 @@ impl Desktop {
                                 return;
                             }
                             let next = match event.keystroke.key.as_str() {
-                                "left" | "right" => 1 - index,
+                                "left" => (index + 2) % 3,
+                                "right" => (index + 1) % 3,
                                 "home" => 0,
-                                "end" => 1,
-                                "enter" | "space" => index,
+                                "end" => 2,
                                 _ => return,
                             };
                             this.switch_page(
-                                if next == 0 {
-                                    WorkspacePage::Preview
-                                } else {
-                                    WorkspacePage::Map
-                                },
+                                [
+                                    WorkspacePage::Tags,
+                                    WorkspacePage::Preview,
+                                    WorkspacePage::Map,
+                                ][next],
                                 window,
                                 cx,
                             );
@@ -548,7 +565,7 @@ impl Desktop {
     ) -> Button {
         Button::new(id)
             .small()
-            .text_size(px(12.))
+            .text_size(rems(12. / 16.))
             .label(label)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.send(command.clone());
@@ -564,7 +581,7 @@ impl Desktop {
     ) -> Button {
         Button::new(id)
             .small()
-            .text_size(px(12.))
+            .text_size(rems(12. / 16.))
             .label(label)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.dialog(name, false);
@@ -743,6 +760,7 @@ impl Desktop {
                 };
                 self.theme_mode = mode;
                 workspace::apply_theme(cx);
+                Theme::update(cx, |theme| theme.font_size = px(16. * self.ui_scale));
             }
             if self.panel.is_none() && self.state()["proxyLocationNeeded"] == true {
                 self.panel = Some(Panel::Proxy);
@@ -818,10 +836,10 @@ impl Desktop {
             }
         }
         if self.visible[2] {
-            let first = (-self.strip_scroll.offset().x.as_f32() / 140.)
+            let first = (-self.strip_scroll.offset().x.as_f32() / self.strip_item_stride())
                 .floor()
                 .max(0.) as usize;
-            let count = (self.strip_scroll.bounds().size.width.as_f32() / 140.)
+            let count = (self.strip_scroll.bounds().size.width.as_f32() / self.strip_item_stride())
                 .ceil()
                 .max(1.) as usize
                 + 2;
@@ -878,7 +896,6 @@ impl Desktop {
             if self.panel.is_some() || self.menu.is_some() {
                 self.close_panel();
                 self.menu = None;
-                self.focus.focus(window, cx);
                 cx.notify();
             } else if window.is_fullscreen() {
                 window.toggle_fullscreen();
@@ -901,7 +918,12 @@ impl Desktop {
             && !key.modifiers.platform
             && !key.modifiers.shift;
         let command = match key.key.as_str() {
-            "space" if plain && !event.is_held && panels::playback_available(self.state()) => {
+            "space"
+                if plain
+                    && !event.is_held
+                    && self.focus.is_focused(window)
+                    && panels::playback_available(self.state()) =>
+            {
                 json!({"type":"toggle_playback"})
             }
             "left" | "right"
@@ -930,12 +952,25 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let modal = self.panel.is_some();
+        if modal && !self.had_modal {
+            self.dialog_return = window.focused(cx);
+            self.dialog_focus.focus(window, cx);
+        } else if !modal && self.had_modal {
+            self.dialog_return
+                .take()
+                .unwrap_or_else(|| self.focus.clone())
+                .focus(window, cx);
+        }
+        self.had_modal = modal;
         self.sync_platform_menus(cx);
         if self.viewport != Some(window.viewport_size()) {
             self.viewport = Some(window.viewport_size());
             self.layout_epoch += 1;
         }
-        let content = if self.page == WorkspacePage::Map {
+        let content = if self.page == WorkspacePage::Tags {
+            Some(self.rules_workspace(cx).into_any_element())
+        } else if self.page == WorkspacePage::Map {
             self.map_view
                 .as_ref()
                 .map(|map| map.clone().into_any_element())
@@ -951,7 +986,7 @@ impl Render for Desktop {
             .overflow_hidden()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .text_size(px(13.))
+            .text_size(rems(13. / 16.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::keyboard))
             .when(self.panel.is_none(), |root| {
@@ -959,7 +994,7 @@ impl Render for Desktop {
             })
             .child(self.toolbar(window, cx))
             .when(
-                self.has_duplicate_rules() && self.panel != Some(Panel::Tags),
+                self.has_duplicate_rules() && self.page != WorkspacePage::Tags,
                 |root| {
                     root.child(
                         div()
@@ -974,7 +1009,7 @@ impl Render for Desktop {
                                     .small()
                                     .label(self.t("Review and merge", "查看并合并"))
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_panel(Panel::Tags, window, cx)
+                                        this.switch_page(WorkspacePage::Tags, window, cx)
                                     })),
                             ),
                     )
@@ -986,14 +1021,17 @@ impl Render for Desktop {
                 div()
                     .h_flex()
                     .flex_none()
-                    .h(px(24.))
+                    .id("workspace-status")
+                    .role(Role::Status)
+                    .aria_live(accesskit::Live::Polite)
+                    .min_h(rems(24. / 16.))
                     .px_3()
                     .gap_2()
                     .items_center()
                     .justify_between()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .text_size(px(10.))
+                    .text_size(rems(10. / 16.))
                     .child(
                         div()
                             .flex_1()
@@ -1010,7 +1048,7 @@ impl Render for Desktop {
                                 cx,
                             )
                             .danger()
-                            .h(px(22.))
+                            .min_h(rems(24. / 16.))
                             .flex_none(),
                         )
                     })
@@ -1023,7 +1061,7 @@ impl Render for Desktop {
                                 cx,
                             )
                             .danger()
-                            .h(px(22.))
+                            .min_h(rems(24. / 16.))
                             .flex_none(),
                         )
                     })
@@ -1043,10 +1081,15 @@ impl Render for Desktop {
                     .flex_none()
                     .p_2()
                     .gap_2()
+                    .id("workspace-error")
+                    .role(Role::Alert)
+                    .aria_live(accesskit::Live::Assertive)
                     .bg(cx.theme().danger)
+                    .text_color(cx.theme().danger_foreground)
                     .child(error.clone())
                     .child(
                         Button::new("dismiss")
+                            .accessibility_label(self.t("Dismiss error", "关闭错误提示"))
                             .small()
                             .label("×")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1062,10 +1105,11 @@ impl Render for Desktop {
         if self.menu.is_some() {
             root = root.child(self.menu_overlay(window, cx));
         }
-        if self.panel.is_some() {
-            root = root.child(self.overlay(window, cx));
-        }
-        root
+        div()
+            .size_full()
+            .relative()
+            .child(root.role(Role::Group).aria_hidden(modal))
+            .when(modal, |container| container.child(self.overlay(window, cx)))
     }
 }
 

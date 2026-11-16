@@ -11,7 +11,7 @@ use gpui_component::{
     *,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -274,7 +274,10 @@ pub(super) struct VideoMapView {
     collapsed: HashSet<String>,
     pan: MapPan,
     zoom: f32,
+    ui_scale: f32,
+    controls_height: Pixels,
     map_size: gpui::Size<Pixels>,
+    node_focus: HashMap<String, (FocusHandle, Subscription)>,
     english: bool,
     command: MapCommand,
     closing: bool,
@@ -339,7 +342,10 @@ impl VideoMapView {
             collapsed: HashSet::new(),
             pan: MapPan::default(),
             zoom: DEFAULT_ZOOM,
+            ui_scale: 1.,
+            controls_height: px(64.),
             map_size: gpui::Size::default(),
+            node_focus: HashMap::new(),
             english,
             command: MapCommand::Loading,
             closing: false,
@@ -584,10 +590,12 @@ impl VideoMapView {
             .child(
                 div()
                     .h_flex()
+                    .flex_wrap()
                     .justify_between()
                     .child(
                         div()
                             .h_flex()
+                            .flex_wrap()
                             .gap_3()
                             .child(
                                 div()
@@ -624,6 +632,7 @@ impl VideoMapView {
             .child(
                 div()
                     .h_flex()
+                    .flex_wrap()
                     .gap_3()
                     .child(
                         div()
@@ -663,7 +672,7 @@ impl VideoMapView {
             .on_click(cx.listener(move |this, _, _, cx| this.set_order(order.clone(), cx)))
     }
 
-    fn sidebar(&self, cx: &Context<Self>) -> AnyElement {
+    fn sidebar(&self, compact: bool, cx: &Context<Self>) -> AnyElement {
         let mut grouping = div().v_flex().gap_2();
         if let Some(snapshot) = &self.snapshot {
             for (index, id) in self.order.iter().enumerate() {
@@ -684,6 +693,10 @@ impl VideoMapView {
                         )
                         .child(
                             Button::new(("up", index))
+                                .accessibility_label(format!(
+                                    "{}: {name}",
+                                    self.t("Move grouping earlier", "提前分组")
+                                ))
                                 .label("↑")
                                 .small()
                                 .ghost()
@@ -698,6 +711,10 @@ impl VideoMapView {
                         )
                         .child(
                             Button::new(("remove", index))
+                                .accessibility_label(format!(
+                                    "{}: {name}",
+                                    self.t("Remove grouping", "移除分组")
+                                ))
                                 .label("×")
                                 .small()
                                 .ghost()
@@ -734,6 +751,11 @@ impl VideoMapView {
                         )
                         .child(
                             Button::new(("group", index))
+                                .accessibility_label(format!(
+                                    "{}: {}",
+                                    self.t("Add grouping", "添加分组"),
+                                    dimension.name
+                                ))
                                 .label("+")
                                 .small()
                                 .ghost()
@@ -775,6 +797,7 @@ impl VideoMapView {
             )
             .child(
                 Input::new(&self.dimension_input)
+                    .aria_label(self.t("Dimension name", "维度名称"))
                     .small()
                     .disabled(self.command.pending()),
             )
@@ -816,6 +839,7 @@ impl VideoMapView {
                 )
                 .child(
                     Input::new(&self.value_input)
+                        .aria_label(self.t("Label name", "标签名称"))
                         .small()
                         .disabled(self.command.pending()),
                 )
@@ -839,6 +863,7 @@ impl VideoMapView {
         div()
             .id("map-sidebar")
             .w(px(230.))
+            .when(compact, |view| view.w_full())
             .flex_none()
             .p_4()
             .border_r_1()
@@ -856,7 +881,7 @@ impl VideoMapView {
             .child(text.into())
     }
 
-    fn inspector(&self, cx: &Context<Self>) -> AnyElement {
+    fn inspector(&self, compact: bool, cx: &Context<Self>) -> AnyElement {
         let mut content = div()
             .v_flex()
             .gap_4()
@@ -920,6 +945,7 @@ impl VideoMapView {
         div()
             .id("map-inspector")
             .w(px(280.))
+            .when(compact, |view| view.w_full())
             .flex_none()
             .p_4()
             .border_l_1()
@@ -929,7 +955,45 @@ impl VideoMapView {
             .into_any_element()
     }
 
-    fn map(&self, cx: &Context<Self>) -> AnyElement {
+    fn reveal_node(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(tree) = &self.tree else {
+            return;
+        };
+        let (nodes, _, _) = layout(tree, &self.collapsed);
+        let Some(node) = nodes.iter().find(|node| node.node.key == key) else {
+            return;
+        };
+        self.zoom = self.zoom.max(0.9);
+        let zoom = self.zoom * self.ui_scale;
+        let margin = 12. * self.ui_scale;
+        let x = node.x * zoom;
+        let y = node.y * zoom;
+        let visible_width = (self.map_size.width.as_f32() - 2. * margin).max(CARD_WIDTH * zoom);
+        let visible_height =
+            (self.map_size.height.as_f32() - self.controls_height.as_f32() - 4. * margin)
+                .max(CARD_HEIGHT * zoom);
+        self.pan.offset.x = px(self
+            .pan
+            .offset
+            .x
+            .as_f32()
+            .clamp(margin - x, margin + visible_width - x - CARD_WIDTH * zoom));
+        self.pan.offset.y = px(self
+            .pan
+            .offset
+            .y
+            .as_f32()
+            .clamp(margin - y, margin + visible_height - y - CARD_HEIGHT * zoom));
+        self.pan.finish();
+        cx.notify();
+    }
+
+    fn pan_by(&mut self, x: f32, y: f32) {
+        self.pan.finish();
+        self.pan.offset += point(px(x), px(y));
+    }
+
+    fn map(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(tree) = &self.tree else {
             return div()
                 .flex_1()
@@ -939,7 +1003,22 @@ impl VideoMapView {
                 .into_any_element();
         };
         let (nodes, width, height) = layout(tree, &self.collapsed);
-        let zoom = self.zoom;
+        self.node_focus
+            .retain(|key, _| nodes.iter().any(|node| node.node.key == *key));
+        for node in &nodes {
+            if !self.node_focus.contains_key(&node.node.key) {
+                let key = node.node.key.clone();
+                let handle = cx.focus_handle();
+                let subscription = cx.on_focus(&handle, window, move |this, window, cx| {
+                    if window.last_input_was_keyboard() {
+                        this.reveal_node(&key, cx);
+                    }
+                });
+                self.node_focus
+                    .insert(node.node.key.clone(), (handle, subscription));
+            }
+        }
+        let zoom = self.zoom * self.ui_scale;
         let line_color = ui_color("graphic", cx);
         let lines: Vec<_> = nodes
             .iter()
@@ -1019,8 +1098,6 @@ impl VideoMapView {
             let leaf = matches!(placed.node.kind, NodeKind::Video(_));
             let key = placed.node.key.clone();
             let kind = placed.node.kind.clone();
-            let keyboard_key = key.clone();
-            let keyboard_kind = kind.clone();
             let marker = if selected {
                 "✓ "
             } else if leaf {
@@ -1038,7 +1115,14 @@ impl VideoMapView {
                     .when(!leaf, |node| {
                         node.aria_expanded(!self.collapsed.contains(&key))
                     })
-                    .focusable()
+                    .track_focus(&self.node_focus[&key].0)
+                    .when(leaf, |node| {
+                        node.aria_toggled(if selected {
+                            accesskit::Toggled::True
+                        } else {
+                            accesskit::Toggled::False
+                        })
+                    })
                     .absolute()
                     .left(px(placed.x * zoom))
                     .top(px(placed.y * zoom))
@@ -1088,14 +1172,6 @@ impl VideoMapView {
                             .text_color(cx.theme().muted_foreground)
                             .child(subtitle),
                     )
-                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                            && !event.is_held
-                        {
-                            this.activate_node(&keyboard_kind, &keyboard_key, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
                     .on_click(cx.listener(move |this, event, _, cx| {
                         if !matches!(event, ClickEvent::Mouse(_)) || !this.pan.suppress_click {
                             this.activate_node(&kind, &key, cx);
@@ -1121,6 +1197,31 @@ impl VideoMapView {
         });
         div()
             .id("video-map-canvas")
+            .role(Role::Group)
+            .aria_label(self.t(
+                "Video Map. Arrow keys pan the view.",
+                "视频地图。使用方向键移动视图。",
+            ))
+            .focusable()
+            .focus_visible(|style| style.border_2().border_color(cx.theme().ring))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let m = event.keystroke.modifiers;
+                if m.control || m.platform || m.alt {
+                    return;
+                }
+                let step = if m.shift { 160. } else { 60. };
+                let (x, y) = match event.keystroke.key.as_str() {
+                    "left" => (step, 0.),
+                    "right" => (-step, 0.),
+                    "up" => (0., step),
+                    "down" => (0., -step),
+                    _ => return,
+                };
+                this.pan_by(x, y);
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }))
             .relative()
             .flex_1()
             .min_w_0()
@@ -1138,6 +1239,12 @@ impl VideoMapView {
                 }),
             )
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                // Stacked layouts need ordinary wheel scrolling to reach the inspector.
+                if window.viewport_size().width.as_f32() < 1100. * this.ui_scale
+                    && !event.modifiers.shift
+                {
+                    return;
+                }
                 if this.pan.drag.is_none() {
                     let mut delta = event.delta.pixel_delta(window.line_height());
                     if event.modifiers.shift && delta.x == px(0.) {
@@ -1213,14 +1320,18 @@ impl VideoMapView {
             let (_, width, height) = layout(tree, &self.collapsed);
             let available_width = f32::from(self.map_size.width);
             // Leave space beneath the graph for the floating controls.
-            let available_height = (f32::from(self.map_size.height) - 64.).max(1.);
+            let available_height = (f32::from(self.map_size.height)
+                - self.controls_height.as_f32()
+                - 32. * self.ui_scale)
+                .max(1.);
             self.zoom = ((available_width - 32.).max(1.) / width)
                 .min((available_height - 32.).max(1.) / height)
-                .min(1.5);
+                / self.ui_scale;
+            self.zoom = self.zoom.min(1.5);
             self.pan = MapPan {
                 offset: point(
-                    px((available_width - width * self.zoom) / 2.),
-                    px((available_height - height * self.zoom) / 2.),
+                    px((available_width - width * self.zoom * self.ui_scale) / 2.),
+                    px((available_height - height * self.zoom * self.ui_scale) / 2.),
                 ),
                 ..Default::default()
             };
@@ -1228,11 +1339,14 @@ impl VideoMapView {
     }
 
     fn camera_controls(&self, cx: &Context<Self>) -> impl IntoElement {
+        let entity = cx.entity();
         div()
             .id("video-map-controls")
             .absolute()
-            .right(px(16.))
-            .bottom(px(16.))
+            .right(rems(1.))
+            .max_w(relative(0.95))
+            .flex_wrap()
+            .bottom(rems(1.))
             .h_flex()
             .gap_1()
             .p_2()
@@ -1244,8 +1358,30 @@ impl VideoMapView {
             .cursor_default()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
+            .children(
+                [
+                    ("pan-left", "←", self.t("Pan left", "向左平移"), 60., 0.),
+                    ("pan-up", "↑", self.t("Pan up", "向上平移"), 0., 60.),
+                    ("pan-down", "↓", self.t("Pan down", "向下平移"), 0., -60.),
+                    ("pan-right", "→", self.t("Pan right", "向右平移"), -60., 0.),
+                ]
+                .into_iter()
+                .map(|(id, label, name, x, y)| {
+                    Button::new(id)
+                        .label(label)
+                        .accessibility_label(name)
+                        .tooltip(name)
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pan_by(x, y);
+                            cx.notify();
+                        }))
+                }),
+            )
             .child(
                 Button::new("zoom-out")
+                    .accessibility_label(self.t("Zoom out", "缩小"))
                     .label("−")
                     .tooltip(self.t("Zoom out", "缩小"))
                     .small()
@@ -1255,19 +1391,16 @@ impl VideoMapView {
                         cx.notify();
                     })),
             )
-            .child(
-                div()
-                    .min_w(px(40.))
-                    .text_center()
-                    .text_xs()
-                    .child(if self.zoom < 0.01 {
-                        format!("{:.1}%", self.zoom * 100.)
-                    } else {
-                        format!("{:.0}%", self.zoom * 100.)
-                    }),
-            )
+            .child(div().min_w(rems(40. / 16.)).text_center().text_xs().child(
+                if self.zoom < 0.01 {
+                    format!("{:.1}%", self.zoom * 100.)
+                } else {
+                    format!("{:.0}%", self.zoom * 100.)
+                },
+            ))
             .child(
                 Button::new("zoom-in")
+                    .accessibility_label(self.t("Zoom in", "放大"))
                     .label("+")
                     .tooltip(self.t("Zoom in", "放大"))
                     .small()
@@ -1299,6 +1432,16 @@ impl VideoMapView {
                         cx.notify();
                     })),
             )
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        entity.update(cx, |this, _| this.controls_height = bounds.size.height);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
     }
 
     fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1317,7 +1460,7 @@ impl VideoMapView {
         div()
             .h_flex()
             .flex_none()
-            .h(px(44.))
+            .min_h(rems(44. / 16.))
             .px_3()
             .gap_2()
             .border_b_1()
@@ -1344,14 +1487,25 @@ impl VideoMapView {
 }
 
 impl Render for VideoMapView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scale = window.rem_size().as_f32() / 16.;
+        if self.ui_scale != scale {
+            self.pan.finish();
+            self.pan.offset *= scale / self.ui_scale;
+            self.ui_scale = scale;
+        }
+        let compact =
+            window.viewport_size().width.as_f32() < 1100. * window.rem_size().as_f32() / 16.;
+        let map = self.map(window, cx);
         div()
+            .id("video-map-page")
             .v_flex()
             .size_full()
             .overflow_hidden()
+            .when(compact, |view| view.overflow_y_scroll())
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .text_size(px(13.))
+            .text_size(rems(13. / 16.))
             .child(self.header(cx))
             .when_some(self.error.clone(), |view, error| {
                 view.child(
@@ -1369,23 +1523,31 @@ impl Render for VideoMapView {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(self.sidebar(cx))
+                    .when(compact, |row| row.flex_col().flex_none().min_h_0())
+                    .child(self.sidebar(compact, cx))
                     .child(
                         div()
                             .v_flex()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
+                            .when(compact, |view| {
+                                view.h(px((window.viewport_size().height.as_f32() - 120. * scale)
+                                    .max(280. * scale)))
+                                    .flex_none()
+                                    .w_full()
+                            })
                             .child(self.toolbar(cx))
-                            .child(self.map(cx)),
+                            .child(map),
                     )
-                    .child(self.inspector(cx)),
+                    .child(self.inspector(compact, cx)),
             )
             .child(
                 div()
                     .h_flex()
+                    .flex_wrap()
                     .flex_none()
-                    .h(px(34.))
+                    .min_h(rems(34. / 16.))
                     .px_4()
                     .gap_3()
                     .border_t_1()
@@ -1406,8 +1568,8 @@ impl Render for VideoMapView {
                     })
                     .child(div().flex_1())
                     .child(self.t(
-                        "Drag or scroll to pan · click branches to collapse",
-                        "拖动或滚动以移动视图 · 点击分支以折叠",
+                        "Pan: arrows, buttons or drag · collapse: click",
+                        "方向键、按钮或拖动以移动 · 点击分支以折叠",
                     )),
             )
     }

@@ -16,7 +16,7 @@
 //! constructed by combining these two systems into an all-in-one element.
 
 use crate::{
-    Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, BackGestureEvent, Bounds, ClickEvent,
+    Action, Along, AnyDrag, AnyElement, AnyTooltip, AnyView, App, Axis, BackGestureEvent, Bounds, ClickEvent,
     DispatchPhase, Display, Element, ElementId, Entity, EntityId, ExternalDragPayload,
     ExternalDragPayloadSource, FileDropEvent, FocusHandle, Global, GlobalElementId, Hitbox,
     HitboxBehavior, HitboxId, InspectorElementId, IntoElement, IsZero, KeyContext, KeyDownEvent,
@@ -1437,6 +1437,24 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Mark a modal dialog for platform assistive technology.
+    fn aria_modal(mut self, modal: bool) -> Self {
+        self.interactivity().aria.modal = modal;
+        self
+    }
+
+    /// Exclude an inactive subtree from the accessibility tree.
+    fn aria_hidden(mut self, hidden: bool) -> Self {
+        self.interactivity().aria.hidden = hidden;
+        self
+    }
+
+    /// Announce status changes without moving keyboard focus.
+    fn aria_live(mut self, live: accesskit::Live) -> Self {
+        self.interactivity().aria.live = Some(live);
+        self
+    }
+
     /// Set the selected state for this element.
     fn aria_selected(mut self, selected: bool) -> Self {
         self.interactivity().aria.selected = Some(selected);
@@ -2154,6 +2172,9 @@ impl IntoElement for Div {
 
 #[derive(Default)]
 pub(crate) struct AriaProperties {
+    pub(crate) modal: bool,
+    pub(crate) hidden: bool,
+    pub(crate) live: Option<accesskit::Live>,
     pub(crate) author_id: Option<SharedString>,
     pub(crate) label: Option<SharedString>,
     pub(crate) description: Option<SharedString>,
@@ -2376,6 +2397,10 @@ impl Interactivity {
 
         if let Some(focus_handle) = self.tracked_focus_handle.as_ref() {
             window.set_focus_handle(focus_handle, cx);
+            if focus_handle.is_focused(window) {
+                // Leave room for the focus ring and an input's outer padding.
+                window.focused_element_bounds = Some(bounds.dilate(window.rem_size() / 2.));
+            }
 
             if window.a11y.is_active() {
                 if let Some(global_id) = global_id {
@@ -2446,9 +2471,53 @@ impl Interactivity {
 
                             let scroll_offset =
                                 self.clamp_scroll_position(bounds, &style, window, cx);
+                            let focus_was_outside = window.focused_element_bounds.is_none();
                             let result = window.with_element_opacity(style.opacity, |window| {
                                 f(&style, scroll_offset, hitbox, window, cx)
                             });
+                            // Reveal a newly keyboard-focused descendant once, without
+                            // snapping back when the user subsequently scrolls manually.
+                            if focus_was_outside
+                                && window.last_input_was_keyboard()
+                                && let Some(target) = window.focused_element_bounds
+                                && let Some(state) = element_state.as_mut()
+                                && state.revealed_focus_generation != Some(window.focus_generation)
+                                && let Some(offset) = self.scroll_offset.as_ref()
+                            {
+                                state.revealed_focus_generation = Some(window.focus_generation);
+                                let mut delta = Point::default();
+                                for axis in [Axis::Horizontal, Axis::Vertical] {
+                                    if style.overflow.along(axis) != Overflow::Scroll {
+                                        continue;
+                                    }
+                                    let start = target.origin.along(axis);
+                                    let end = start + target.size.along(axis);
+                                    let viewport_start = bounds.origin.along(axis);
+                                    let viewport_end = viewport_start + bounds.size.along(axis);
+                                    delta = delta.apply_along(axis, |_| {
+                                        if start < viewport_start
+                                            || target.size.along(axis) > bounds.size.along(axis)
+                                        {
+                                            viewport_start - start
+                                        } else if end > viewport_end {
+                                            viewport_end - end
+                                        } else {
+                                            Pixels::ZERO
+                                        }
+                                    });
+                                }
+                                let previous = *offset.borrow();
+                                *offset.borrow_mut() += delta;
+                                let next = self.clamp_scroll_position(bounds, &style, window, cx);
+                                if next != previous {
+                                    // Outer scroll containers must see the corrected position.
+                                    window.focused_element_bounds = Some(Bounds::new(
+                                        target.origin + next - previous,
+                                        target.size,
+                                    ));
+                                    window.defer(cx, |window, _| window.refresh());
+                                }
+                            }
                             (result, element_state)
                         },
                     )
@@ -3589,6 +3658,9 @@ impl Interactivity {
     }
 
     pub(crate) fn write_a11y_info(&self, node: &mut accesskit::Node) {
+        if self.aria.modal { node.set_modal(); }
+        if self.aria.hidden { node.set_hidden(); }
+        if let Some(live) = self.aria.live { node.set_live(live); }
         if let Some(id) = &self.aria.author_id {
             node.set_author_id(id.to_string());
         }
@@ -3669,6 +3741,7 @@ impl Interactivity {
 #[derive(Default)]
 pub struct InteractiveElementState {
     pub(crate) focus_handle: Option<FocusHandle>,
+    revealed_focus_generation: Option<u64>,
     pub(crate) clicked_state: Option<Rc<RefCell<ElementClickedState>>>,
     pub(crate) hover_state: Option<Rc<RefCell<ElementHoverState>>>,
     pub(crate) hover_listener_state: Option<Rc<RefCell<bool>>>,
