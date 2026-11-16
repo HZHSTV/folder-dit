@@ -205,7 +205,7 @@ impl Desktop {
                     json!({"type":"playback_mode","mode":"clip"}),
                     cx,
                 )
-                .selected(!self.tape()),
+                .choice(!self.tape()),
             )
             .child(
                 self.command_button(
@@ -214,7 +214,7 @@ impl Desktop {
                     json!({"type":"playback_mode","mode":"source_tape"}),
                     cx,
                 )
-                .selected(self.tape()),
+                .choice(self.tape()),
             )
             .child(
                 div()
@@ -441,7 +441,7 @@ impl Desktop {
             .relative()
             .h(px(if self.tape() { 36. } else { 14. }))
             .w_full()
-            .bg(cx.theme().secondary);
+            .bg(ui_color("timeline-surface", cx));
         let active = self.state()["sourceTape"]["segments"]
             .as_array()
             .and_then(|segments| {
@@ -515,7 +515,7 @@ impl Desktop {
                             .h(px(4.))
                             .left(relative(start))
                             .w(relative((end - start).max(0.)))
-                            .bg(rgb(0x8895a6)),
+                            .bg(ui_color("timeline-range", cx)),
                     );
                 }
                 for range in preview["bufferedRanges"].as_array().into_iter().flatten() {
@@ -527,7 +527,7 @@ impl Desktop {
                                 .h(px(3.))
                                 .left(relative(((start + offset) / duration) as f32))
                                 .w(relative(((end - start) / duration) as f32))
-                                .bg(rgb(0x5d9df4)),
+                                .bg(ui_color("timeline-buffer", cx)),
                         );
                     }
                 }
@@ -536,13 +536,13 @@ impl Desktop {
                         bar = bar.child(
                             div()
                                 .absolute()
-                                .top(px(-3.))
+                                .top(px(if self.tape() { 30. } else { -3. }))
                                 .bottom(px(-3.))
                                 .left(relative(position))
                                 .w(px(6.))
                                 .border_t_2()
                                 .border_b_2()
-                                .border_color(rgb(0xe5e9ef))
+                                .border_color(ui_color("timeline-marker", cx))
                                 .when(index == 0, |marker| marker.border_l_2())
                                 .when(index == 1, |marker| marker.border_r_2().ml(px(-6.))),
                         );
@@ -560,11 +560,11 @@ impl Desktop {
                 bar = bar.child(
                     div()
                         .absolute()
-                        .top(px(-3.))
+                        .top(px(if self.tape() { 30. } else { -3. }))
                         .bottom(px(-3.))
                         .w(px(2.))
                         .left(relative((seconds / duration).clamp(0., 1.) as f32))
-                        .bg(rgb(0xe76a76)),
+                        .bg(ui_color("timeline-playhead", cx)),
                 );
             }
         }
@@ -712,7 +712,7 @@ impl Desktop {
                             json!({"type":"file_view","value":"tree"}),
                             cx,
                         )
-                        .selected(self.state()["preferences"]["fileView"] != "list"),
+                        .choice(self.state()["preferences"]["fileView"] != "list"),
                     )
                     .child(
                         self.command_button(
@@ -721,7 +721,7 @@ impl Desktop {
                             json!({"type":"file_view","value":"list"}),
                             cx,
                         )
-                        .selected(self.state()["preferences"]["fileView"] == "list"),
+                        .choice(self.state()["preferences"]["fileView"] == "list"),
                     ),
             )
             .child(
@@ -1092,8 +1092,7 @@ impl Desktop {
             dimensions = dimensions.child(
                 Button::new(SharedString::from(format!("dimension-{id}")))
                     .label(dimension["name"].as_str().unwrap_or_default().to_owned())
-                    .selected(id == self.active_dimension)
-                    .when(id == self.active_dimension, |button| button.primary())
+                    .choice(id == self.active_dimension)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.active_dimension = key.clone();
                         cx.notify();
@@ -1165,7 +1164,7 @@ impl Desktop {
                     )
                     .w(px(130.))
                     .justify_start()
-                    .selected(assigned == Some(id))
+                    .choice(assigned == Some(id))
                     .disabled(self.selected().is_none())
                     .tooltip(self.tag_path(id)),
                 );

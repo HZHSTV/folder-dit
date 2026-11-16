@@ -170,7 +170,7 @@ impl Desktop {
                 )
                 .h(px(36.))
                 .px_4()
-                .selected(self.state()["appearance"]["mode"] == mode),
+                .choice(self.state()["appearance"]["mode"] == mode),
             );
         }
         content = content.child(appearance);
@@ -195,7 +195,7 @@ impl Desktop {
                 )
                 .h(px(36.))
                 .px_4()
-                .selected(self.state()["appearance"]["language"] == value),
+                .choice(self.state()["appearance"]["language"] == value),
             );
         }
         content = content.child(language);
@@ -271,7 +271,7 @@ impl Desktop {
                             this.video_draft[field] = json!(mode);
                             cx.notify();
                         }))
-                        .selected(self.video_draft[field] == mode),
+                        .choice(self.video_draft[field] == mode),
                 );
             }
             content = content.child(row);
@@ -511,7 +511,7 @@ impl Desktop {
                         .w_full()
                         .justify_start()
                         .label(self.tag_path(id))
-                        .selected(selected)
+                        .choice(selected)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.edit_rule(rule.clone(), window, cx)
                         })),

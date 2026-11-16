@@ -1,4 +1,5 @@
 //! Native Video Map workspace page, also used by the isolated demo window.
+use super::colors::{ChoiceButton, ui_color};
 #[cfg(feature = "video-map-prototype")]
 use super::{Quit, icons::DesktopAssets, workspace::apply_theme};
 use crate::controller::video_map::VideoMapController;
@@ -657,7 +658,7 @@ impl VideoMapView {
         Button::new(id)
             .label(label)
             .small()
-            .selected(self.order == order)
+            .choice(self.order == order)
             .disabled(self.snapshot.is_none())
             .on_click(cx.listener(move |this, _, _, cx| this.set_order(order.clone(), cx)))
     }
@@ -722,7 +723,7 @@ impl VideoMapView {
                             Button::new(("dimension", index))
                                 .label(dimension.name.clone())
                                 .small()
-                                .selected(self.editing_dimension == dimension.id)
+                                .choice(self.editing_dimension == dimension.id)
                                 .flex_1()
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.editing_dimension = edit_id.clone();
@@ -886,13 +887,9 @@ impl VideoMapView {
                         Button::new(SharedString::from(format!(
                             "assign-{dimension_index}-{value_index}"
                         )))
-                        .label(format!(
-                            "{}{}",
-                            if assigned { "✓ " } else { "" },
-                            value.label
-                        ))
+                        .label(value.label.clone())
                         .small()
-                        .selected(assigned)
+                        .choice(assigned)
                         .disabled(self.command.pending())
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.submit(change.clone(), cx)),
@@ -943,7 +940,7 @@ impl VideoMapView {
         };
         let (nodes, width, height) = layout(tree, &self.collapsed);
         let zoom = self.zoom;
-        let line_color = cx.theme().border;
+        let line_color = ui_color("graphic", cx);
         let lines: Vec<_> = nodes
             .iter()
             .filter_map(|node| {
@@ -1024,7 +1021,9 @@ impl VideoMapView {
             let kind = placed.node.kind.clone();
             let keyboard_key = key.clone();
             let keyboard_kind = kind.clone();
-            let marker = if leaf {
+            let marker = if selected {
+                "✓ "
+            } else if leaf {
                 ""
             } else if self.collapsed.contains(&key) {
                 "+ "
@@ -1054,8 +1053,10 @@ impl VideoMapView {
                     .border_color(if selected {
                         cx.theme().primary
                     } else {
-                        cx.theme().border
+                        ui_color("border-strong", cx)
                     })
+                    .when(selected, |node| node.border_2())
+                    .focus_visible(|style| style.border_2().border_color(cx.theme().ring))
                     .bg(if selected {
                         cx.theme().accent
                     } else if leaf {
@@ -1070,7 +1071,9 @@ impl VideoMapView {
                     } else {
                         CursorStyle::PointingHand
                     })
-                    .hover(|style| style.bg(cx.theme().secondary_hover))
+                    .when(!selected, |node| {
+                        node.hover(|style| style.bg(cx.theme().secondary_hover))
+                    })
                     .child(
                         div()
                             .truncate()

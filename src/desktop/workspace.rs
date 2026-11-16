@@ -43,29 +43,60 @@ fn resized_rows(mut fractions: [f32; 3], visible: [bool; 3], sizes: &[f32]) -> O
 }
 
 pub(super) fn apply_theme(cx: &mut App) {
-    // Keep these colors aligned with desktop/renderer/styles.css.
-    let theme = Theme::global_mut(cx);
-    let dark = theme.mode == ThemeMode::Dark;
-    let color = |light, dark_value| rgb(if dark { dark_value } else { light }).into();
-    theme.font_size = px(13.);
-    theme.radius = px(4.);
-    theme.background = color(0xffffff, 0x151921);
-    theme.foreground = color(0x202b3b, 0xe3e7ee);
-    theme.border = color(0xd6dde8, 0x2d3542);
-    theme.input = theme.border;
-    theme.muted_foreground = color(0x52647b, 0x92a1b6);
-    theme.secondary = color(0xf7f9fc, 0x171b23);
-    theme.secondary_foreground = theme.foreground;
-    theme.secondary_hover = color(0xedf3fb, 0x1d2633);
-    theme.accent = color(0xdce9fc, 0x21334c);
-    theme.accent_foreground = theme.foreground;
-    theme.primary = color(0x255bb4, 0x467cca);
-    theme.primary_foreground = rgb(0xffffff).into();
-    theme.popover = theme.background;
-    theme.popover_foreground = theme.foreground;
-    theme.colors.list = theme.background;
-    theme.list_hover = theme.secondary_hover;
-    theme.selection = theme.accent;
+    // Updating through Theme keeps component tokens and Base controls in sync.
+    Theme::update(cx, |theme| {
+        let dark = theme.mode == ThemeMode::Dark;
+        let c = |name| colors::color(name, dark);
+        theme.font_size = px(13.);
+        theme.radius = px(4.);
+        theme.background = c("surface");
+        theme.foreground = c("text");
+        theme.border = c("border");
+        theme.input = c("border-strong");
+        theme.ring = c("focus");
+        theme.muted_foreground = c("text-muted");
+        theme.secondary = c("surface-toolbar");
+        theme.secondary_foreground = c("text");
+        theme.secondary_hover = c("surface-hover");
+        theme.secondary_active = c("surface-selected");
+        theme.accent = c("surface-selected");
+        theme.accent_foreground = c("text");
+        theme.primary = c("primary");
+        theme.primary_hover = c("primary-hover");
+        theme.primary_active = c("primary-active");
+        theme.primary_foreground = c("primary-text");
+        theme.button = c("surface");
+        theme.button_hover = c("surface-hover");
+        theme.button_active = c("surface-selected");
+        theme.button_foreground = c("text");
+        theme.button_primary = c("primary");
+        theme.button_primary_hover = c("primary-hover");
+        theme.button_primary_active = c("primary-active");
+        theme.button_primary_foreground = c("primary-text");
+        theme.button_secondary = c("surface-toolbar");
+        theme.button_secondary_hover = c("surface-hover");
+        theme.button_secondary_active = c("surface-selected");
+        theme.button_secondary_foreground = c("text");
+        theme.danger = c("error");
+        theme.button_danger = c("danger");
+        theme.button_danger_hover = c("danger-hover");
+        theme.button_danger_active = c("danger");
+        theme.button_danger_foreground = c("danger-text");
+        theme.success = c("success");
+        theme.warning = c("warning");
+        theme.link = c("accent");
+        theme.link_hover = c("accent");
+        theme.link_active = c("accent");
+        theme.popover = c("surface");
+        theme.popover_foreground = c("text");
+        theme.colors.list = c("surface");
+        theme.list_hover = c("surface-hover");
+        theme.list_active = c("surface-selected");
+        theme.list_active_border = c("focus");
+        theme.selection = c("surface-selected");
+        theme.scrollbar_thumb = c("border-strong");
+        theme.scrollbar_thumb_hover = c("graphic");
+    });
 }
 
 impl Desktop {

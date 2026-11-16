@@ -1,4 +1,5 @@
 //! GPUI host view. Domain actions use the same session as the guest website.
+mod colors;
 mod dialogs;
 mod icons;
 mod menus;
@@ -8,6 +9,7 @@ pub(crate) mod video_map;
 mod workspace;
 
 use crate::browser::native::NativeHost;
+use colors::{ChoiceButton, ui_color};
 use gpui::{prelude::*, *};
 use gpui_component::{
     button::*,
@@ -421,6 +423,12 @@ impl Desktop {
                         .h(px(32.))
                         .px_4()
                         .rounded_md()
+                        .border_b_2()
+                        .border_color(if self.page == page {
+                            cx.theme().ring
+                        } else {
+                            cx.theme().transparent
+                        })
                         .cursor_pointer()
                         .text_color(if self.page == page {
                             cx.theme().primary
@@ -431,9 +439,10 @@ impl Desktop {
                             tab.bg(cx.theme().accent).font_weight(FontWeight::SEMIBOLD)
                         })
                         .when(!enabled, |tab| tab.opacity(0.5))
-                        .when(enabled, |tab| {
+                        .when(enabled && self.page != page, |tab| {
                             tab.hover(|style| style.bg(cx.theme().secondary_hover))
                         })
+                        .focus_visible(|style| style.border_color(cx.theme().ring).border_2())
                         .child(title)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if enabled {

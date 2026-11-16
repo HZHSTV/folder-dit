@@ -79,6 +79,7 @@ export function Details({ state, item, send, mode, isHost, activeDimension = "ca
                 key={rule.id}
                 block
                 type={endpoint === rule.id ? "primary" : "default"}
+                aria-pressed={endpoint === rule.id}
                 disabled={!tagReady}
                 title={tagPath(rule.id, state.rules)}
                 onClick={() => {
@@ -95,7 +96,7 @@ export function Details({ state, item, send, mode, isHost, activeDimension = "ca
                       ) * 12,
                   }}
                 >
-                  {rule.name}
+                  {endpoint === rule.id && <span aria-hidden="true">✓ </span>}{rule.name}
                 </span>
                 {rule.shortcut && <kbd>{rule.shortcut}</kbd>}
               </Button>
