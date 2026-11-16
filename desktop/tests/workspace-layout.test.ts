@@ -52,6 +52,8 @@ test("restoring a hidden row or narrowing the window cannot make other panels un
   assert.equal(visibleWorkspaceColumnSize(85, 1600), 85);
   close(visibleWorkspaceColumnSize(85, 880), 75);
   close(visibleWorkspaceColumnSize(15, 880), 25);
+  close(visibleWorkspaceColumnSize(10, 901), 220 / 901 * 100);
+  close(visibleWorkspaceColumnSize(90, 901), 100 - 220 / 901 * 100);
   assert.equal(visibleWorkspaceColumnSize(85, 400), 50);
 });
 
