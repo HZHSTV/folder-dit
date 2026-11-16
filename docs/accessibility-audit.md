@@ -26,14 +26,14 @@ This records a bounded implementation audit and observed fixes. It is **not a co
 | Pointer cancellation | 2.5.2 | Native preview and media activation use release/click rather than committing on pointer-down. Map gestures cancel when hidden. |
 | Targets and scrolling | 2.5.8 | Compact actionable controls have at least 24 CSS-pixel targets or an equivalent larger control. Native controls scale with the UI. In stacked map layouts, ordinary wheel input scrolls the page; Shift+wheel continues to pan the map. |
 | Names and structure | 1.3.1, 2.4.6, 3.3.2, 4.1.2 | Form labels, input names, icon-button names, expanded/pressed state, map-node names, dialog roles, and group semantics are explicit. Browser media-container ARIA warning was resolved by adding a valid group role. |
-| Editing errors and deletion | 3.3.1, 3.3.3, 3.3.4 | Tag fields associate validation errors with inputs; deletion requires a confirmation that can be cancelled without losing the draft. Existing guarded controller persistence remains authoritative. |
+| Editing errors and deletion | 3.3.1, 3.3.3, 3.3.4 | Tag fields associate validation errors with inputs; rule-revision guards reject stale retained drafts and deletion confirmations atomically. Rejection/cancellation preserves the draft. Existing guarded controller persistence remains authoritative. |
 | Status messages | 4.1.3 | Native status and error messages expose polite status/assertive alert semantics. Browser status regions remain available. Speech announcement quality still needs assistive-technology testing. |
 
 The single-letter label shortcuts can be remapped with modifiers and are scoped to the active dimension. App commands use Ctrl/Command. No new timeout, flashing animation, orientation restriction, motion-only control, or authentication puzzle was introduced. These observations are not substitutes for checking every applicable success criterion.
 
 ## Recorded checks
 
-- Frontend build/type checking and the 198-test frontend suite passed; the suite completed in approximately 1.6 seconds. Contrast coverage is two theme cases, with existing interaction regressions extended for the changed behavior.
+- Frontend build/type checking and the 199-test frontend suite passed; the suite completed in approximately 1.6 seconds. Contrast coverage is two theme cases, with existing interaction regressions extended for the changed behavior.
 - Rust default-feature build, production-target Clippy, formatting, and the optional `native-gui` compile check passed. No full Rust/media/hardware suite or hosted CI result is claimed for this UI-only audit.
 - Browser axe runs found zero reported violations on Preview, Tag Settings, and Video Map. Some color checks required manual review; rendered-text sampling in light and dark themes found no below-threshold pairs among the sampled visible text. The final targeted ARIA scan reported zero violations and zero incomplete results.
 - Browser keyboard checks covered tab arrows/Home/End, draft retention, deletion cancellation, modal background isolation, graph Enter/Space activation, directional pan buttons, Fit followed by keyboard node reveal, and forced-colors selection visibility.

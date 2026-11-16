@@ -42,12 +42,13 @@ fn resized_rows(mut fractions: [f32; 3], visible: [bool; 3], sizes: &[f32]) -> O
     Some(fractions)
 }
 
-pub(super) fn apply_theme(cx: &mut App) {
+pub(super) fn apply_theme(cx: &mut App, ui_scale: f32) {
     // Updating through Theme keeps component tokens and Base controls in sync.
     Theme::update(cx, |theme| {
         let dark = theme.mode == ThemeMode::Dark;
         let c = |name| colors::color(name, dark);
-        theme.font_size = px(16.);
+        // GPUI Kit's root plugin applies this font size to the window's rem size.
+        theme.font_size = px(16. * ui_scale);
         theme.radius = px(4.);
         theme.background = c("surface");
         theme.foreground = c("text");

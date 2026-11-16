@@ -1028,7 +1028,9 @@ impl Desktop {
                         this.send(json!({"type":"toggle_playback"}));
                     }
                 } else {
-                    this.focus.focus(window, cx);
+                    if !matches!(event, ClickEvent::Keyboard(_)) {
+                        this.focus.focus(window, cx);
+                    }
                     this.send(json!({"type":"select","index":index}));
                 }
                 cx.notify();

@@ -759,8 +759,7 @@ impl Desktop {
                     _ => Theme::sync_system_appearance(Some(window), cx),
                 };
                 self.theme_mode = mode;
-                workspace::apply_theme(cx);
-                Theme::update(cx, |theme| theme.font_size = px(16. * self.ui_scale));
+                workspace::apply_theme(cx, self.ui_scale);
             }
             if self.panel.is_none() && self.state()["proxyLocationNeeded"] == true {
                 self.panel = Some(Panel::Proxy);
@@ -807,7 +806,7 @@ impl Desktop {
         }
         if self.theme_mode == "auto" && self.last_appearance != Some(window.appearance()) {
             Theme::sync_system_appearance(Some(window), cx);
-            workspace::apply_theme(cx);
+            workspace::apply_theme(cx, self.ui_scale);
             changed = true;
         }
         self.last_appearance = Some(window.appearance());

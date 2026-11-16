@@ -179,7 +179,7 @@ pub(crate) fn run() -> Result<(), String> {
             gpui_component::init(cx);
             cx.set_quit_mode(QuitMode::Explicit);
             install_cleanup(cx);
-            apply_theme(cx);
+            apply_theme(cx, 1.);
             cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
             cx.on_action(|_: &Quit, cx| request_quit(cx));
             cx.on_window_closed(|cx, _| {
