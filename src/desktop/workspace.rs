@@ -1,5 +1,8 @@
 //! Native rendering of the web workspace's five panels and layout presets.
 use super::*;
+
+const ROW_MINIMUMS: [f32; 3] = [200., 124., 140.];
+const COLUMN_MINIMUM: f32 = 220.;
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 
 fn visible_fractions<const N: usize>(fractions: [f32; N], visible: [bool; N]) -> [f32; N] {
@@ -116,8 +119,8 @@ impl Desktop {
         let rows = visible_fractions(weights, visible);
         let active: Vec<_> = (0..3).filter(|i| visible[*i]).collect();
         let height = (window.viewport_size().height.as_f32() - 112. * self.ui_scale)
-            .max(444. * self.ui_scale);
-        let minimum = [200., 104., 140.].map(|size| size * self.ui_scale / height);
+            .max(ROW_MINIMUMS.iter().sum::<f32>() * self.ui_scale);
+        let minimum = ROW_MINIMUMS.map(|size| size * self.ui_scale / height);
         let mut content = div().v_flex().gap_4().child(self.t(
             "Adjust panels without dragging. Each button changes the boundary by 1%.",
             "无需拖动即可调整面板。每次点击将分隔线移动 1%。",
@@ -164,7 +167,8 @@ impl Desktop {
             }
             content = content.child(row);
         }
-        let minimum = (220. * self.ui_scale / window.viewport_size().width.as_f32()).min(0.5);
+        let minimum =
+            (COLUMN_MINIMUM * self.ui_scale / window.viewport_size().width.as_f32()).min(0.5);
         for (index, name, initial, shown) in [
             (
                 0,
@@ -347,7 +351,7 @@ impl Desktop {
                 pair = pair.child(
                     resizable_panel()
                         .size(size.width * top[0])
-                        .size_range(px(220. * self.ui_scale)..Pixels::MAX)
+                        .size_range(px(COLUMN_MINIMUM * self.ui_scale)..Pixels::MAX)
                         .child(self.preview_panel(cx)),
                 );
             }
@@ -355,14 +359,14 @@ impl Desktop {
                 pair = pair.child(
                     resizable_panel()
                         .size(size.width * top[1])
-                        .size_range(px(220. * self.ui_scale)..Pixels::MAX)
+                        .size_range(px(COLUMN_MINIMUM * self.ui_scale)..Pixels::MAX)
                         .child(self.library(cx)),
                 );
             }
             group = group.child(
                 resizable_panel()
                     .size(height * rows[0])
-                    .size_range(px(200. * self.ui_scale)..Pixels::MAX)
+                    .size_range(px(ROW_MINIMUMS[0] * self.ui_scale)..Pixels::MAX)
                     .child(pair),
             );
         }
@@ -370,7 +374,7 @@ impl Desktop {
             group = group.child(
                 resizable_panel()
                     .size(height * rows[1])
-                    .size_range(px(104. * self.ui_scale)..Pixels::MAX)
+                    .size_range(px(ROW_MINIMUMS[1] * self.ui_scale)..Pixels::MAX)
                     .child(self.filmstrip(cx)),
             );
         }
@@ -387,7 +391,7 @@ impl Desktop {
                 pair = pair.child(
                     resizable_panel()
                         .size(size.width * bottom[0])
-                        .size_range(px(220. * self.ui_scale)..Pixels::MAX)
+                        .size_range(px(COLUMN_MINIMUM * self.ui_scale)..Pixels::MAX)
                         .child(self.tags(cx)),
                 );
             }
@@ -395,14 +399,14 @@ impl Desktop {
                 pair = pair.child(
                     resizable_panel()
                         .size(size.width * bottom[1])
-                        .size_range(px(220. * self.ui_scale)..Pixels::MAX)
+                        .size_range(px(COLUMN_MINIMUM * self.ui_scale)..Pixels::MAX)
                         .child(self.metadata(cx)),
                 );
             }
             group = group.child(
                 resizable_panel()
                     .size(height * rows[2])
-                    .size_range(px(140. * self.ui_scale)..Pixels::MAX)
+                    .size_range(px(ROW_MINIMUMS[2] * self.ui_scale)..Pixels::MAX)
                     .child(pair),
             );
         }
