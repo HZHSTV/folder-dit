@@ -358,9 +358,7 @@ impl Session {
                 expected_revision,
             } => {
                 self.require_tags()?;
-                if expected_revision
-                    .is_some_and(|expected| expected != self.controller.model.tags.rules_revision())
-                {
+                if expected_revision != self.controller.model.tags.rules_revision() {
                     return Err("标签规则已更新，请重新加载".into());
                 }
                 if rule.id > MAX_SAFE_ID
@@ -410,9 +408,7 @@ impl Session {
                 expected_revision,
             } => {
                 self.require_tags()?;
-                if expected_revision
-                    .is_some_and(|expected| expected != self.controller.model.tags.rules_revision())
-                {
+                if expected_revision != self.controller.model.tags.rules_revision() {
                     return Err("标签规则已更新，请重新加载".into());
                 }
                 self.controller.model.draft_rule = self

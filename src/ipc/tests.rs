@@ -64,7 +64,12 @@ impl Drop for Fixture {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-fn execute(session: &mut Session, value: Value) -> Result<(), String> {
+fn execute(session: &mut Session, mut value: Value) -> Result<(), String> {
+    if matches!(value["type"].as_str(), Some("save_rule" | "delete_rule"))
+        && value.get("expectedRevision").is_none()
+    {
+        value["expectedRevision"] = session.snapshot()["rulesRevision"].clone();
+    }
     let request =
         parse_request(&serde_json::to_vec(&json!({"id": 1, "command": value})).unwrap()).unwrap();
     session.execute(request.command, &Repaint::default())
@@ -76,6 +81,15 @@ fn ipc_stale_tag_drafts_cannot_overwrite_or_delete_newer_rules() {
     let mut session = fixture.session();
     let rule = json!({"id":0,"tree":"category","parent":null,"name":"Original","shortcut":"A","order":0,"ignoreShortMedia":null});
     let initial = session.snapshot()["rulesRevision"].clone();
+    for command in [
+        json!({"type":"save_rule","rule":rule}),
+        json!({"type":"delete_rule","id":1}),
+    ] {
+        assert!(
+            parse_request(&serde_json::to_vec(&json!({"id":1,"command":command})).unwrap())
+                .is_err()
+        );
+    }
     execute(
         &mut session,
         json!({"type":"save_rule","rule":rule,"expectedRevision":initial}),
