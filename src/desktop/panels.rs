@@ -801,7 +801,7 @@ impl Desktop {
                                             } else {
                                                 "▾"
                                             }))
-                                            .child(div().truncate().child(label))
+                                            .child(div().flex_1().min_w_0().truncate().child(label))
                                             .cursor_pointer()
                                             .on_mouse_down(
                                                 MouseButton::Left,
