@@ -165,11 +165,17 @@ export function WorkspaceSizes({ layout, setLayout, open, close }: Omit<Props, "
   const [width, setWidth] = useState(0);
   useEffect(() => {
     if (!open) return;
-    const node = document.querySelector<HTMLElement>(".workspace-layout");
-    if (!node) return;
-    const update = () => setWidth(node.getBoundingClientRect().width);
+    const preview = document.querySelector<HTMLElement>("#workspace-page-preview");
+    const container = preview?.parentElement;
+    if (!preview || !container) return;
+    // Preview is display:none on other tabs. Its parent still has the width
+    // it will receive on return, including the Preview panel's inner padding.
+    const update = () => {
+      const style = getComputedStyle(preview);
+      setWidth(Math.max(0, container.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)));
+    };
     const observer = new ResizeObserver(update);
-    observer.observe(node);
+    observer.observe(container);
     update();
     return () => observer.disconnect();
   }, [open]);
