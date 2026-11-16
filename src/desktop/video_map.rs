@@ -1008,7 +1008,7 @@ impl VideoMapView {
         for node in &nodes {
             if !self.node_focus.contains_key(&node.node.key) {
                 let key = node.node.key.clone();
-                let handle = cx.focus_handle();
+                let handle = cx.focus_handle().tab_stop(true);
                 let subscription = cx.on_focus(&handle, window, move |this, window, cx| {
                     if window.last_input_was_keyboard() {
                         this.reveal_node(&key, cx);
@@ -1203,6 +1203,7 @@ impl VideoMapView {
                 "视频地图。使用方向键移动视图。",
             ))
             .focusable()
+            .tab_stop(true)
             .focus_visible(|style| style.border_2().border_color(cx.theme().ring))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let m = event.keystroke.modifiers;

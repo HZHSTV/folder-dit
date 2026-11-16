@@ -431,8 +431,9 @@ impl Desktop {
                         .aria_label(title)
                         .aria_selected(self.page == page)
                         .when(enabled, |tab| {
-                            tab.track_focus(&self.page_focus[index])
-                                .tab_stop(self.page == page)
+                            tab.track_focus(
+                                &self.page_focus[index].clone().tab_stop(self.page == page),
+                            )
                         })
                         .h_flex()
                         .justify_center()
