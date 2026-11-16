@@ -107,6 +107,7 @@ struct Desktop {
     modal_guard: bool,
     native_dialog_pending: bool,
     viewport: Option<gpui::Size<Pixels>>,
+    workspace_size: Option<gpui::Size<Pixels>>,
     row_fractions: Option<[f32; 3]>,
     column_fractions: [Option<f32>; 2],
 }
@@ -281,6 +282,7 @@ impl Desktop {
             modal_guard: false,
             native_dialog_pending: false,
             viewport: None,
+            workspace_size: None,
             row_fractions: None,
             column_fractions: [None, None],
         };
@@ -994,6 +996,7 @@ impl Render for Desktop {
             None
         }
         .unwrap_or_else(|| self.workspace(window, cx).into_any_element());
+        let workspace_entity = cx.entity();
         let mut root = div()
             .id("workspace")
             .relative()
@@ -1031,7 +1034,34 @@ impl Render for Desktop {
                     )
                 },
             )
-            .child(div().flex_1().min_h_0().w_full().child(content))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(content)
+                    .child(
+                        canvas(
+                            move |bounds, window, cx| {
+                                if workspace_entity.read(cx).workspace_size != Some(bounds.size) {
+                                    workspace_entity.update(cx, |this, _| {
+                                        this.workspace_size = Some(bounds.size);
+                                        this.layout_epoch += 1;
+                                    });
+                                    window.defer(cx, move |_, cx| {
+                                        workspace_entity.update(cx, |_, cx| cx.notify());
+                                    });
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    ),
+            )
             .child(self.page_tabs(cx))
             .child(
                 div()

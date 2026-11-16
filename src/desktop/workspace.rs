@@ -20,6 +20,26 @@ fn visible_fractions<const N: usize>(fractions: [f32; N], visible: [bool; N]) ->
     })
 }
 
+fn fitted_fractions<const N: usize>(
+    fractions: [f32; N],
+    visible: [bool; N],
+    minimums: [f32; N],
+) -> [f32; N] {
+    let mut fitted = visible_fractions(fractions, visible);
+    let minimums = std::array::from_fn::<_, N, _>(|i| if visible[i] { minimums[i] } else { 0. });
+    for i in 0..N {
+        fitted[i] = fitted[i].max(minimums[i]);
+    }
+    let overflow = fitted.iter().sum::<f32>() - 1.;
+    let slack: f32 = (0..N).map(|i| fitted[i] - minimums[i]).sum();
+    if overflow > 0. && slack > 0. {
+        for i in 0..N {
+            fitted[i] -= overflow.min(slack) * (fitted[i] - minimums[i]) / slack;
+        }
+    }
+    fitted
+}
+
 fn resized_rows(mut fractions: [f32; 3], visible: [bool; 3], sizes: &[f32]) -> Option<[f32; 3]> {
     if sizes.len() != visible.iter().filter(|shown| **shown).count()
         || sizes.iter().any(|size| !size.is_finite() || *size <= 0.)
@@ -106,15 +126,38 @@ pub(super) fn apply_theme(cx: &mut App, ui_scale: f32) {
 impl Desktop {
     fn compact_workspace(&self, window: &Window) -> bool {
         let size = window.viewport_size();
-        size.width.as_f32() < 900. * self.ui_scale || size.height.as_f32() < 620. * self.ui_scale
+        let minimum_height = ROW_MINIMUMS
+            .iter()
+            .enumerate()
+            .filter_map(|(i, height)| {
+                let shown = match i {
+                    0 => self.visible[0] || self.visible[1],
+                    1 => self.visible[2],
+                    _ => self.visible[3] || self.visible[4],
+                };
+                shown.then_some(height * self.ui_scale)
+            })
+            .sum::<f32>();
+        size.width.as_f32() < 900. * self.ui_scale
+            || size.height.as_f32() < 620. * self.ui_scale
+            || self
+                .workspace_size
+                .is_some_and(|size| size.height.as_f32() < minimum_height)
     }
 
     pub(super) fn layout_controls(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         if self.compact_workspace(window) {
-            return div().v_flex().gap_4().child(self.t(
+            let message = self.t(
                 "Panels are stacked to fit this window. Enlarge the window or reduce UI scale to adjust their dividers.",
                 "面板已纵向排列以适应此窗口。请放大窗口或降低界面缩放比例，再调整面板分隔线。",
-            ));
+            );
+            return div().v_flex().gap_4().child(
+                div()
+                    .id("stacked-layout-help")
+                    .role(Role::Paragraph)
+                    .aria_label(message)
+                    .child(message),
+            );
         }
         let (base, top, bottom) = match self.preset {
             1 => ([0.68, 0.12, 0.20], 0.68, 0.58),
@@ -127,11 +170,11 @@ impl Desktop {
             self.visible[2],
             self.visible[3] || self.visible[4],
         ];
-        let rows = visible_fractions(weights, visible);
         let active: Vec<_> = (0..3).filter(|i| visible[*i]).collect();
-        let height = (window.viewport_size().height.as_f32() - 112. * self.ui_scale)
-            .max(ROW_MINIMUMS.iter().sum::<f32>() * self.ui_scale);
+        let size = self.workspace_size.unwrap_or(window.viewport_size());
+        let height = size.height.as_f32().max(1.);
         let minimum = ROW_MINIMUMS.map(|size| size * self.ui_scale / height);
+        let rows = fitted_fractions(weights, visible, minimum);
         let mut content = div().v_flex().gap_4().child(self.t(
             "Adjust panels without dragging. Each button changes the boundary by 1%.",
             "无需拖动即可调整面板。每次点击将分隔线移动 1%。",
@@ -178,8 +221,7 @@ impl Desktop {
             }
             content = content.child(row);
         }
-        let minimum =
-            (COLUMN_MINIMUM * self.ui_scale / window.viewport_size().width.as_f32()).min(0.5);
+        let minimum = (COLUMN_MINIMUM * self.ui_scale / size.width.as_f32().max(1.)).min(0.5);
         for (index, name, initial, shown) in [
             (
                 0,
@@ -260,11 +302,11 @@ impl Desktop {
                 )
                 .into_any_element();
         }
-        let size = window.viewport_size();
+        let size = self.workspace_size.unwrap_or(window.viewport_size());
         // At enlarged interface sizes, stack panels and scroll the workspace.
         // Fit the preview to the viewport instead of doubling its outer height.
         if self.compact_workspace(window) {
-            let available = (size.height.as_f32() - 120. * self.ui_scale).max(320.);
+            let available = size.height.as_f32().max(320.);
             let preview_height =
                 available.max((if self.range_open { 330. } else { 260. }) * self.ui_scale);
             let library_height = available.max(300. * self.ui_scale);
@@ -316,7 +358,7 @@ impl Desktop {
                 })
                 .into_any_element();
         }
-        let height = (size.height - px(64.)).max(px(400.));
+        let height = size.height.max(px(1.));
         let (rows, top, bottom) = match self.preset {
             1 => ([0.68, 0.12, 0.20], 0.68, 0.58),
             2 => ([0.40, 0.12, 0.48], 0.45, 0.70),
@@ -328,11 +370,25 @@ impl Desktop {
             self.visible[2],
             self.visible[3] || self.visible[4],
         ];
-        let rows = visible_fractions(row_weights, visible_rows);
+        let rows = fitted_fractions(
+            row_weights,
+            visible_rows,
+            ROW_MINIMUMS.map(|size| size * self.ui_scale / height.as_f32()),
+        );
         let top = self.column_fractions[0].unwrap_or(top);
         let bottom = self.column_fractions[1].unwrap_or(bottom);
-        let top = visible_fractions([top, 1. - top], [self.visible[0], self.visible[1]]);
-        let bottom = visible_fractions([bottom, 1. - bottom], [self.visible[3], self.visible[4]]);
+        let column_minimum =
+            (COLUMN_MINIMUM * self.ui_scale / size.width.as_f32().max(1.)).min(0.5);
+        let top = fitted_fractions(
+            [top, 1. - top],
+            [self.visible[0], self.visible[1]],
+            [column_minimum; 2],
+        );
+        let bottom = fitted_fractions(
+            [bottom, 1. - bottom],
+            [self.visible[3], self.visible[4]],
+            [column_minimum; 2],
+        );
         let id =
             |name| ElementId::Name(SharedString::from(format!("{name}-{}", self.layout_epoch)));
         let mut group = v_resizable(id("rows")).on_resize(cx.listener(
@@ -527,7 +583,7 @@ pub(super) fn path_components(item: &Value) -> Vec<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{resized_rows, visible_fractions};
+    use super::{COLUMN_MINIMUM, ROW_MINIMUMS, fitted_fractions, resized_rows, visible_fractions};
 
     #[test]
     fn visible_panels_fill_their_container() {
@@ -541,6 +597,28 @@ mod tests {
             for (fraction, shown) in fractions.into_iter().zip(visible) {
                 assert_eq!(fraction > 0., shown);
             }
+        }
+        // Reduced content height (for example a warning banner) must not make
+        // the size dialog report proportions the rendered panels will clamp.
+        for (height, scale) in [(500., 1.), (700., 1.25), (1000., 2.)] {
+            for visible in [[true; 3], [true, false, true]] {
+                let minimums = ROW_MINIMUMS.map(|size| size * scale / height);
+                let rows = fitted_fractions([0.68, 0.12, 0.20], visible, minimums);
+                assert!((rows.iter().sum::<f32>() - 1.).abs() < 0.0001);
+                for i in 0..3 {
+                    if visible[i] {
+                        assert!(rows[i] * height + 0.001 >= ROW_MINIMUMS[i] * scale);
+                    } else {
+                        assert_eq!(rows[i], 0.);
+                    }
+                }
+            }
+        }
+        for (width, scale) in [(901., 1.), (1801., 2.)] {
+            let columns =
+                fitted_fractions([0.9, 0.1], [true; 2], [COLUMN_MINIMUM * scale / width; 2]);
+            assert!(columns[1] * width + 0.001 >= COLUMN_MINIMUM * scale);
+            assert!((columns.iter().sum::<f32>() - 1.).abs() < 0.0001);
         }
     }
 
