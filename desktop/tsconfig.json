@@ -16,8 +16,7 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "types": [
-      "node",
-      "vite/client"
+      "node"
     ]
   },
   "include": [
