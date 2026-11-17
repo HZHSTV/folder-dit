@@ -73,9 +73,9 @@ SQLite 通过 `libsqlite3-sys` 的 `bundled` 功能链接，无需单独安装 S
 
 ### 自动测试构建
 
-[Desktop CI](.github/workflows/desktop.yml) 在推送到 `main`、来源不是本仓库 `develop` 分支的拉取请求及手动触发时运行。它先测试打包和签名保护逻辑，再使用 `.nvmrc` 中的 Node.js 版本安装锁定的前端依赖、检查 TypeScript、构建浏览器资源并测试前端桥接层，之后编译 Rust。在原生 macOS 15 ARM64 和 Windows Server 2025 x86_64 runner 上，Rust 1.91.0 运行必要的无界面回归测试，并通过以下命令检查生产原生应用： `cargo clippy --locked --lib --bin folder -- -D warnings`。Rust 依赖及其编译产物按平台分别缓存。拉取请求不构建 release 可执行文件。每个任务都安装并检查 `ffmpeg`、`ffprobe` 和 `ffplay`；缺少媒体工具时任务失败。跨平台验证应以实际工作流结果为准。推送到 `main` 或从 `main` 手动触发时，还会用当前浏览器资源构建 release 可执行文件、运行内嵌宿主冒烟测试并打包可下载的构建。后续推送不会取消手动运行。Node.js 仅为构建工具，不随应用分发。
+[Desktop CI](.github/workflows/desktop.yml) 在推送到 `main`、手动触发以及符合条件的拉取请求中运行。来源为本仓库 `develop` 分支的 PR，以及仅修改项目指南、`docs/`、Copilot 指南、Dependabot 配置或依赖审计的 PR，均跳过桌面任务。其他 PR 在两个平台上安装锁定的 npm 依赖、检查 TypeScript 并构建浏览器资源，前端单元测试在 macOS 上执行一次。仅修改浏览器客户端、渲染器、前端测试、HTML 入口、TypeScript 配置或 npm 文件的 PR 在前端检查后结束。涉及共享数据、构建脚本、Rust 或其他原生输入的修改还会执行打包保护测试和原生检查。在原生 macOS 15 ARM64 和 Windows Server 2025 x86_64 runner 上，Rust 1.91.0 运行必要的无界面回归测试，并通过以下命令检查生产原生应用： `cargo clippy --locked --lib --bin folder -- -D warnings`。Rust 依赖及其编译产物按平台分别缓存。拉取请求不构建 release 可执行文件。每个原生回归任务都安装并检查 `ffmpeg`、`ffprobe` 和 `ffplay`；缺少媒体工具时任务失败。跨平台验证应以实际工作流结果为准。推送到 `main` 或从 `main` 手动触发时，还会用当前浏览器资源构建 release 可执行文件、运行内嵌宿主冒烟测试并打包可下载的构建。后续推送不会取消手动运行。Node.js 仅为构建工具，不随应用分发。
 
-推送到 `develop` 时运行 [Develop Rust checks](.github/workflows/develop-rust.yml)：一个 Ubuntu 24.04 任务使用独立 Rust 缓存和经过验证的 FFmpeg 工具，执行相同的必要无界面回归测试及默认特性生产目标的 Clippy。不安装 Node.js，不构建浏览器资源、release 可执行文件或安装包，也不上传二进制。当 Node.js 配置、前端、包文件、浏览器宿主或 IPC/模型桥接文件变化时，[Develop frontend checks](.github/workflows/develop-node.yml) 还会在单个 Ubuntu runner 上使用 npm 缓存执行 `npm ci`、`npm run build:ui` 和 `npm test`，不构建 Rust 可执行文件或可下载产物。来源为本仓库 `develop` 分支的拉取请求跳过 Desktop 构建任务，避免重复执行跨平台检查。
+推送到 `develop` 的修改涉及 Rust 源码、Cargo 或工具链文件、随仓库提供的 crate、桌面共享数据或 Rust 工作流输入时，会触发 [Develop Rust checks](.github/workflows/develop-rust.yml)。一个 Ubuntu 24.04 任务使用独立 Rust 缓存和经过验证的 FFmpeg 工具，执行相同的必要无界面回归测试及默认特性生产目标的 Clippy。不安装 Node.js，不构建浏览器资源、release 可执行文件或安装包，也不上传二进制。当 Node.js 配置、前端、包文件、浏览器宿主或 IPC/模型桥接文件变化时，[Develop frontend checks](.github/workflows/develop-node.yml) 还会在单个 Ubuntu runner 上使用 npm 缓存执行 `npm ci`、`npm run build:ui` 和 `npm test`，不构建 Rust 可执行文件或可下载产物。来源为本仓库 `develop` 分支的拉取请求跳过 Desktop 构建任务，避免重复执行跨平台检查。
 
 推送到 `main` 触发的 **Desktop builds** 运行成功后，可从产物中下载已签名并公证的 macOS 包 `folder-dit-macos-arm64-signed-notarized`，或 Windows 包 `folder-dit-windows-x86_64`。从 `main` 手动运行并设置 `sign_macos=true` 时提供同样的已签名 macOS 产物；否则提供未签名的 `folder-dit-macos-arm64` 产物。ZIP 包包含 macOS `.app` 或 Windows `.exe` 及运行说明，产物还附有独立的 SHA-256 校验文件。FFmpeg 仍需单独安装。从 `main` 手动运行并保持默认 `sign_macos=false` 时生成未签名测试包；这些 macOS 应用未经公证。拉取请求运行不生成安装包。
 
@@ -85,7 +85,7 @@ SQLite 通过 `libsqlite3-sys` 的 `bundled` 功能链接，无需单独安装 S
 
 [Dependabot](.github/dependabot.yml) 每周一按 America/New_York 时区的 09:00 检查 npm、Cargo（含传递依赖）及 GitHub Actions，并自动向默认分支提出依赖更新 PR。同一生态的次版本及补丁更新合并成组；主版本更新分别提出 PR。配置进入默认分支后生效。更新需要审核并通过 CI；未配置自动合并。
 
-[Dependency audit](.github/workflows/dependency-audit.yml) 在每个 PR、推送到 `main`、手动运行及每周五 UTC 00:00 定时时执行 `npm audit`。RustSec 任务只在该每周定时触发时运行，安装固定版本的预编译 `cargo-audit` 0.22.2 二进制文件，审计完整的 Cargo 锁文件。两项审计都包含开发依赖；Cargo 锁文件还包含可选 Rust 依赖。已知漏洞会使对应任务失败；RustSec 提示性警告仍显示在结果中。工作流仅拥有仓库读取权限，只检查依赖元数据，不运行应用代码。Desktop CI 继续在 macOS 和 Windows 上对依赖更新 PR 运行测试及 Clippy。
+[Dependency audit](.github/workflows/dependency-audit.yml) 在每个 PR、推送到 `main`、手动运行及每周五 UTC 00:00 定时时执行 `npm audit`。RustSec 任务只在该每周定时触发时运行，安装固定版本的预编译 `cargo-audit` 0.22.2 二进制文件，审计完整的 Cargo 锁文件。两项审计都包含开发依赖；Cargo 锁文件还包含可选 Rust 依赖。已知漏洞会使对应任务失败；RustSec 提示性警告仍显示在结果中。工作流仅拥有仓库读取权限，只检查依赖元数据，不运行应用代码。Cargo 依赖更新 PR 在 macOS 和 Windows 上运行原生测试及 Clippy。仅修改 npm 依赖的 PR 在两个平台上构建浏览器资源，并在 macOS 上运行前端测试。
 
 ## 维度与视频地图
 
