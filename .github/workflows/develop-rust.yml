@@ -3,6 +3,20 @@ name: Develop Rust checks
 on:
   push:
     branches: [develop]
+    # Cargo embeds the shared palette even though this job builds no browser assets.
+    paths:
+      - '.github/workflows/develop-rust.yml'
+      - '.cargo/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain*'
+      - 'build.rs'
+      - 'src/**'
+      - 'vendor/**'
+      - 'desktop/shared/**'
+      - 'scripts/ci/prepare_graph.py'
+      - 'scripts/ci/run_tests.py'
+      - 'scripts/ci/verify_media_tools.py'
 
 permissions:
   contents: read
@@ -39,17 +53,10 @@ jobs:
           cache-bin: 'false'
           cache-directories: .cache/lbug-native
 
-      - name: Install graph and file-dialog build dependencies
+      - name: Install graph, file-dialog and media dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends cmake g++ libssl-dev pkg-config libwayland-dev
-
-      - name: Install FFmpeg tools if needed
-        run: |
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null || ! command -v ffplay >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install --yes --no-install-recommends ffmpeg
-          fi
+          sudo apt-get install --yes --no-install-recommends cmake g++ libssl-dev pkg-config libwayland-dev ffmpeg
 
       - name: Verify media tools and H.264/AAC encoding
         run: python3 scripts/ci/verify_media_tools.py
