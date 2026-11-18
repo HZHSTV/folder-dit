@@ -1,0 +1,89 @@
+name: Ubuntu dependency setup benchmark
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+    steps:
+      - name: Check out the dependency recipe
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to the container registry
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build and publish the dependency image
+        id: publish
+        run: |
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}-ci-ubuntu"
+          metadata="$RUNNER_TEMP/image-metadata.json"
+          docker buildx build --platform linux/amd64 --push \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$repository:ubuntu-24.04" --metadata-file "$metadata" scripts/ci/ubuntu-deps
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$metadata")
+          echo "image=$repository@$digest" >> "$GITHUB_OUTPUT"
+
+  measure:
+    name: Fresh Ubuntu runner / sample ${{ matrix.sample }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [1, 2, 3]
+    env:
+      IMAGE: ${{ needs.build.outputs.image }}
+    steps:
+      - name: Check out the package installer and media preflight
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to the container registry
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Time the cold image pull
+        id: pull
+        run: |
+          if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "Benchmark image is already present on this runner" >&2
+            exit 1
+          fi
+          start=$(date +%s%3N)
+          docker pull "$IMAGE"
+          echo "ms=$(( $(date +%s%3N) - start ))" >> "$GITHUB_OUTPUT"
+      - name: Time the native Ubuntu dependency install
+        id: native
+        run: |
+          start=$(date +%s%3N)
+          sudo sh scripts/ci/ubuntu-deps/install.sh
+          echo "ms=$(( $(date +%s%3N) - start ))" >> "$GITHUB_OUTPUT"
+      - name: Verify the native and container tools
+        working-directory: scripts/ci
+        run: |
+          checks='cmake --version && g++ --version && pkg-config --exists openssl wayland-client && python3 verify_media_tools.py'
+          sh -ec "$checks"
+          docker run --rm --workdir /checks \
+            --mount "type=bind,src=$PWD/verify_media_tools.py,dst=/checks/verify_media_tools.py,readonly" \
+            "$IMAGE" sh -ec "$checks"
+      - name: Report setup times
+        env:
+          PULL_MS: ${{ steps.pull.outputs.ms }}
+          NATIVE_MS: ${{ steps.native.outputs.ms }}
+        run: |
+          echo "Cold image pull took ${PULL_MS} ms. Native package installation took ${NATIVE_MS} ms." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Image digest: \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"

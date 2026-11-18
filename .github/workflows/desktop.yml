@@ -27,13 +27,6 @@ concurrency:
   group: desktop-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_TERM_COLOR: always
-  RUSTUP_TOOLCHAIN: 1.91.0
-  # Omit debug symbols to reduce test linking and cache I/O.
-  CARGO_PROFILE_DEV_DEBUG: 0
-  CARGO_PROFILE_TEST_DEBUG: 0
-
 defaults:
   run:
     shell: bash
@@ -99,22 +92,12 @@ jobs:
         if: github.event_name != 'pull_request' || matrix.platform == 'macos'
         run: npm test
 
-      - name: Install Rust 1.91.0
+      - name: Set up the desktop Rust toolchain and cache
         if: steps.scope.outputs.browser_only != 'true'
-        run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
-          rustc --version --verbose
-          cargo --version
-
-      - name: Cache Rust dependencies and their build outputs
-        if: steps.scope.outputs.browser_only != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/desktop-rust
         with:
-          prefix-key: folder-desktop-v2
-          key: ${{ matrix.platform }}-${{ matrix.arch }}
-          cache-bin: 'false'
-          cache-directories: .cache/lbug-native
-          # Preserve the expensive native dependency build if a later check fails.
+          platform: ${{ matrix.platform }}
+          arch: ${{ matrix.arch }}
           cache-on-failure: ${{ matrix.platform == 'windows' }}
 
       - name: Install FFmpeg tools on macOS
@@ -159,43 +142,7 @@ jobs:
       - name: Prepare graph dependencies on Windows
         if: steps.scope.outputs.browser_only != 'true' && runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $candidates = @($env:OPENSSL_ROOT_DIR,
-            (Join-Path $env:ProgramFiles 'OpenSSL'),
-            (Join-Path $env:ProgramFiles 'OpenSSL-Win64'))
-          $candidates += @(Get-Command openssl.exe -All -ErrorAction SilentlyContinue |
-            ForEach-Object { Split-Path (Split-Path $_.Source -Parent) -Parent })
-          $opensslRoot = $null
-          $opensslLib = $null
-          foreach ($candidate in ($candidates | Where-Object { $_ } | Select-Object -Unique)) {
-            $program = Join-Path $candidate 'bin\openssl.exe'
-            if (-not (Test-Path $program)) { continue }
-            $version = & $program version
-            if ($LASTEXITCODE -ne 0 -or $version -notmatch '^OpenSSL 3\.') { continue }
-            foreach ($relative in @('lib\VC\x64\MD', 'lib')) {
-              $libraries = Join-Path $candidate $relative
-              if ((Test-Path (Join-Path $candidate 'include\openssl\ssl.h')) -and
-                  (Test-Path (Join-Path $libraries 'libssl.lib')) -and
-                  (Test-Path (Join-Path $libraries 'libcrypto.lib'))) {
-                $opensslRoot = $candidate
-                $opensslLib = $libraries
-                break
-              }
-            }
-            if ($opensslRoot) { break }
-          }
-          if (-not $opensslRoot) { throw 'Install OpenSSL 3 x64 development files or set OPENSSL_ROOT_DIR to their installation directory' }
-          Write-Host "Using OpenSSL at $opensslRoot"
-          cmake --version
-          if ($LASTEXITCODE -ne 0) { throw 'CMake is required to build LadybugDB' }
-          # lbug selects Ninja when available; fail early instead of silently
-          # falling back to a different native build layout.
-          ninja --version
-          if ($LASTEXITCODE -ne 0) { throw 'Ninja is required to build LadybugDB in Windows CI' }
-          "OPENSSL_ROOT_DIR=$opensslRoot" >> $env:GITHUB_ENV
-          "OPENSSL_DIR=$opensslLib" >> $env:GITHUB_ENV
-          "CMAKE_PREFIX_PATH=$opensslRoot" >> $env:GITHUB_ENV
-          (Join-Path $opensslRoot 'bin') >> $env:GITHUB_PATH
+        run: ./scripts/ci/prepare_windows_graph.ps1
 
       - name: Prepare checksum-pinned LadybugDB library
         if: steps.scope.outputs.browser_only != 'true'

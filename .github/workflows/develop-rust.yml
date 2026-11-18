@@ -12,17 +12,27 @@ on:
       - 'rust-toolchain*'
       - 'build.rs'
       - 'src/**'
+      # GPUI is compiled only on macOS and Windows. Other Rust changes still match.
+      - '!src/desktop.rs'
+      - '!src/desktop/**'
       - 'vendor/**'
       - 'desktop/shared/**'
       - 'scripts/ci/prepare_graph.py'
       - 'scripts/ci/run_tests.py'
       - 'scripts/ci/verify_media_tools.py'
+      - 'scripts/ci/ubuntu-deps/install.sh'
+  workflow_dispatch:
+    inputs:
+      benchmark_ubuntu_image:
+        description: Measure a prebuilt dependency image against the usual Ubuntu package install
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: develop-rust-${{ github.ref }}
+  group: develop-rust-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -34,6 +44,7 @@ env:
 
 jobs:
   rust:
+    if: ${{ !inputs.benchmark_ubuntu_image }}
     name: cargo test / clippy
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -54,9 +65,7 @@ jobs:
           cache-directories: .cache/lbug-native
 
       - name: Install graph, file-dialog and media dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends cmake g++ libssl-dev pkg-config libwayland-dev ffmpeg
+        run: sudo sh scripts/ci/ubuntu-deps/install.sh
 
       - name: Verify media tools and H.264/AAC encoding
         run: python3 scripts/ci/verify_media_tools.py
@@ -72,3 +81,10 @@ jobs:
 
       - name: Check and lint the production app
         run: cargo clippy --locked --lib --bin folder -- -D warnings
+
+  benchmark:
+    if: github.event_name == 'workflow_dispatch' && inputs.benchmark_ubuntu_image
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/ubuntu-deps-benchmark.yml
