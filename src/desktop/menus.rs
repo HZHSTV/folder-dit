@@ -53,7 +53,7 @@ impl Desktop {
         let mut bar = div()
             .h_flex()
             .flex_none()
-            .h(px(40.))
+            .min_h(rems(40. / 16.))
             .px_3()
             .gap_1()
             .border_b_1()
@@ -62,7 +62,7 @@ impl Desktop {
                 div()
                     .flex_1()
                     .truncate()
-                    .text_size(px(14.))
+                    .text_size(rems(14. / 16.))
                     .child(name.to_owned()),
             );
         for (id, label) in self
@@ -74,7 +74,7 @@ impl Desktop {
                 Button::new(id)
                     .ghost()
                     .small()
-                    .h(px(30.))
+                    .h(rems(30. / 16.))
                     .px_3()
                     .label(label)
                     .selected(self.menu == Some(id))
@@ -84,12 +84,15 @@ impl Desktop {
                             cx.notify();
                         }
                     }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.menu = if this.menu == Some(id) {
                             None
                         } else {
                             Some(id)
                         };
+                        if this.menu.is_none() {
+                            this.focus.focus(window, cx);
+                        }
                         cx.notify();
                     })),
             );
@@ -98,7 +101,7 @@ impl Desktop {
             Button::new("sharing")
                 .ghost()
                 .small()
-                .h(px(30.))
+                .h(rems(30. / 16.))
                 .px_3()
                 .label(if self.snapshot["session"]["sharing"] == true {
                     self.t("Sharing", "正在共享")
@@ -144,13 +147,18 @@ impl Desktop {
             "file" => vec![
                 ("open", self.t("Choose project folder…", "选择项目文件夹…")),
                 ("refresh", self.t("Refresh scan", "刷新扫描")),
-                ("import", self.t("Import SQLite…", "导入 SQLite…")),
-                ("export", self.t("Export SQLite…", "导出 SQLite…")),
+                (
+                    "import",
+                    self.t("Import project database…", "导入项目数据库…"),
+                ),
+                (
+                    "export",
+                    self.t("Export project database…", "导出项目数据库…"),
+                ),
                 ("browser", self.t("Open browser view", "打开浏览器界面")),
                 ("close", self.t("Close application", "关闭应用")),
             ],
             "project" => vec![
-                ("rules", self.t("Tag rules…", "标签规则…")),
                 ("labels", self.t("Generate all names", "批量生成名称")),
                 (
                     "organize",
@@ -159,7 +167,6 @@ impl Desktop {
             ],
             "settings" => vec![
                 ("preferences", self.t("Preferences…", "偏好设置…")),
-                ("rules", self.t("Tag rules…", "标签规则…")),
                 ("video", self.t("Video processing…", "视频处理…")),
                 ("proxy", self.t("Proxy location…", "代理位置…")),
                 ("tools", self.t("FFmpeg tools…", "FFmpeg 工具…")),
@@ -171,6 +178,10 @@ impl Desktop {
             ],
         };
         if menu == "workspace" {
+            entries.push(("panel-sizes", self.t("Panel sizes…", "面板大小…")));
+            entries.push(("rules", self.t("Tag Settings", "标签设置")));
+            entries.push(("workspace-preview", self.t("Preview", "预览")));
+            entries.push(("video-map", self.t("Video Map", "视频地图")));
             entries.extend([
                 ("panel0", self.t("Preview", "预览")),
                 ("panel1", self.t("Media library", "素材管理")),
@@ -190,14 +201,17 @@ impl Desktop {
         let selected = action
             .strip_prefix("panel")
             .and_then(|value| value.parse::<usize>().ok())
-            .is_some_and(|index| self.visible[index]);
+            .is_some_and(|index| self.visible[index])
+            || (action == "rules" && self.page == WorkspacePage::Tags)
+            || (action == "workspace-preview" && self.page == WorkspacePage::Preview)
+            || (action == "video-map" && self.page == WorkspacePage::Map);
         format!("{}{}", if selected { "✓  " } else { "" }, title)
     }
 
     pub(super) fn sync_platform_menus(&mut self, _cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         {
-            let state = (self.english, self.visible);
+            let state = (self.english, self.visible, self.page);
             if self.platform_menu_state == Some(state) {
                 return;
             }
@@ -295,7 +309,7 @@ impl Desktop {
         let mut menu = div()
             .occlude()
             .v_flex()
-            .w(px(280.))
+            .w(rems(280. / 16.))
             .p_2()
             .gap_1()
             .bg(cx.theme().popover)
@@ -310,11 +324,14 @@ impl Desktop {
                     .ghost()
                     .small()
                     .w_full()
-                    .h(px(34.))
+                    .min_h(rems(34. / 16.))
                     .px_3()
                     .justify_start()
                     .label(self.menu_label(&action, title))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        // Popup item handles disappear with the menu. Give a
+                        // modal a live workspace target to restore on close.
+                        this.focus.focus(window, cx);
                         this.menu = None;
                         this.menu_action(&action, window, cx);
                         cx.notify();
@@ -333,22 +350,31 @@ impl Desktop {
             .child(
                 div()
                     .absolute()
-                    .top(px(40.))
+                    .top(rems(40. / 16.))
                     .left_0()
                     .right_0()
                     .bottom_0()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
+                        cx.listener(|this, _, window, cx| {
                             this.menu = None;
+                            this.focus.focus(window, cx);
                             cx.notify();
                         }),
                     ),
             )
-            .child(div().absolute().top(px(40.)).right(px(right)).child(menu))
+            .child(
+                div()
+                    .absolute()
+                    .top(rems(40. / 16.))
+                    .right(rems(right / 16.))
+                    .child(menu),
+            )
     }
     fn menu_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
         match action {
+            "video-map" => self.switch_page(WorkspacePage::Map, window, cx),
+            "workspace-preview" => self.switch_page(WorkspacePage::Preview, window, cx),
             "open" => self.dialog("chooseProject", false),
             "import" => self.dialog("importDatabase", false),
             "export" => self.dialog("exportDatabase", false),
@@ -362,13 +388,14 @@ impl Desktop {
                 self.send(json!({"type":"prepare_organization"}));
                 self.open_panel(Panel::Organize, window, cx);
             }
-            "close" => cx.quit(),
+            "close" => quit(cx),
             "browser" => {
                 if let Err(error) = self.host.open_browser() {
                     self.error = Some(error);
                 }
             }
-            "rules" => self.open_panel(Panel::Tags, window, cx),
+            "panel-sizes" => self.open_panel(Panel::Layout, window, cx),
+            "rules" => self.switch_page(WorkspacePage::Tags, window, cx),
             "preferences" => self.open_panel(Panel::Settings, window, cx),
             "video" => self.open_panel(Panel::Video, window, cx),
             "tools" => self.open_panel(Panel::Tools, window, cx),

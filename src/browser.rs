@@ -148,8 +148,8 @@ fn pick_native_path(
         "importDatabase" => (
             "import_database",
             dialog
-                .set_title(title("导入 SQLite", "Import SQLite"))
-                .add_filter("SQLite", &["sqlite3", "sqlite", "db"])
+                .set_title(title("导入项目数据库", "Import project database"))
+                .add_filter("Project metadata", &["lbug", "sqlite3", "sqlite", "db"])
                 .pick_file(),
         ),
         "importPreset" => (
@@ -170,9 +170,9 @@ fn pick_native_path(
         "exportDatabase" => (
             "export_database",
             dialog
-                .set_title(title("导出 SQLite", "Export SQLite"))
-                .add_filter("SQLite", &["sqlite3"])
-                .set_file_name("tags.sqlite3")
+                .set_title(title("导出项目数据库", "Export project database"))
+                .add_filter("LadybugDB", &["lbug"])
+                .set_file_name("project.lbug")
                 .save_file(),
         ),
         "exportRange" => (

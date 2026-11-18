@@ -5,7 +5,7 @@ mod source_tape;
 use crate::services::media::DecodedImage;
 pub(crate) use filter_expression::FilterExpression;
 pub(crate) use filters::{AdvancedFilters, FilterCriteria};
-use folder::appearance::{AppearanceMode, Language};
+use folder::appearance::{AppearanceMode, Language, PreviewAudio};
 use folder::preferences::ProjectConfig;
 use folder::proxy::ProxySize;
 use folder::tagging::{TagRule, TagStore, TagTree};
@@ -19,11 +19,14 @@ pub(crate) struct AppModel {
     pub(crate) appearance_mode: AppearanceMode,
     pub(crate) language: Language,
     pub(crate) fullscreen: bool,
+    pub(crate) preview_audio: PreviewAudio,
     pub(crate) appearance_path: Option<PathBuf>,
     pub(crate) appearance_error: Option<String>,
     pub(crate) project_input: String,
     pub(crate) project_root: Option<PathBuf>,
     pub(crate) items: Vec<folder::MediaItem>,
+    /// Changes only with the map's media/metadata inputs, never playback ticks.
+    pub(crate) map_revision: u64,
     pub(crate) selected: Option<usize>,
     pub(crate) message: String,
     pub(crate) query: String,
@@ -75,11 +78,13 @@ impl Default for AppModel {
             appearance_mode: AppearanceMode::default(),
             language: Language::default(),
             fullscreen: false,
+            preview_audio: PreviewAudio::default(),
             appearance_path: None,
             appearance_error: None,
             project_input: String::new(),
             project_root: None,
             items: Vec::new(),
+            map_revision: 0,
             selected: None,
             message: "请选择一个项目文件夹开始".to_string(),
             query: String::new(),
@@ -167,6 +172,10 @@ pub(crate) fn empty_rule(tree: TagTree, parent: Option<u64>) -> TagRule {
 }
 
 impl AppModel {
+    pub(crate) fn invalidate_video_map(&mut self) {
+        self.map_revision = self.map_revision.wrapping_add(1);
+    }
+
     pub(crate) fn item_matches_search(&self, item: &folder::MediaItem) -> bool {
         self.filter_expression.as_ref().map_or_else(
             || {
@@ -245,7 +254,7 @@ impl AppModel {
             |extension| format!("{base}.{}", extension.to_string_lossy()),
         ))
     }
-    #[cfg(any(feature = "native-gui", test))]
+    #[cfg(feature = "native-gui")]
     pub(crate) fn tag_depth(&self, id: u64) -> usize {
         let mut depth = 0;
         let mut current = self

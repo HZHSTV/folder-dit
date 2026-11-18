@@ -37,10 +37,10 @@ impl FolderApp {
                 if ui
                     .add_enabled(
                         self.controller.model.project_root.is_some() && self.controller.model.tag_path.is_some(),
-                        egui::Button::new("导入 SQLite"),
+                        egui::Button::new("导入项目数据库"),
                     )
                     .on_hover_text(
-                        "用 SQLite 数据库中的标签规则、素材标记和显示名称映射替换当前项目数据",
+                        "用 LadybugDB 或旧版 SQLite 的维度、标签、素材标记和显示名称替换当前项目数据",
                     )
                     .clicked()
                 {
@@ -49,7 +49,7 @@ impl FolderApp {
                 if ui
                     .add_enabled(
                         self.controller.model.project_root.is_some() && self.controller.model.tag_path.is_some(),
-                        egui::Button::new("导出 SQLite"),
+                        egui::Button::new("导出项目数据库"),
                     )
                     .on_hover_text("导出标签、快捷键、素材标记和文件名与显示名称的映射")
                     .clicked()

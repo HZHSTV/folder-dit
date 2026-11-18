@@ -1,7 +1,7 @@
 /** Wire contract shared by the local browser bridge and the React view.
  * Rust validates every command again; only native dialogs supply filesystem destinations.
  */
-export type TagTree = 'category' | 'shot';
+export type TagTree = 'category' | 'shot' | `dimension:${number}`;
 export type AppearanceMode = 'auto' | 'light' | 'dark';
 export type Language = 'auto' | 'zh-CN' | 'en';
 export type AccelerationMode = 'software' | 'hardware';
@@ -48,6 +48,7 @@ export interface SourceTapeState {
   /** Identifies this exact ordered set of sources and durations. */
   revision: string;
 }
+export interface TagDimension { id: TagTree; name: string; order: number }
 export interface TagRule {
   id: number;
   tree: TagTree;
@@ -77,6 +78,8 @@ export interface MediaItem {
   captureTime: string | null;
   automaticDate: string | null;
   manualDate: string | null;
+  mediaId: number | null;
+  assignments: Partial<Record<TagTree, number[]>>;
   category: number[];
   shot: number[];
   error: string | null;
@@ -88,8 +91,12 @@ export interface OrganizeMove {
 }
 export interface AppState {
   mediaTools: { checking: boolean; error: string | null; platform: string };
+  previewAudio: { muted: boolean; volume: number };
   appearance: { mode: AppearanceMode; language: Language; fullscreen: boolean; error: string | null };
   rulesRevision: string;
+  /** Controller media/metadata revision; stable during playback. */
+  mapRevision: string;
+  dimensions: TagDimension[];
   /** Host: absolute project root. Guest: display name only, never a filesystem destination. */
   projectRoot: string | null;
   projectGeneration: number;
@@ -127,6 +134,8 @@ export type Command =
   | { type: 'appearance'; mode: AppearanceMode }
   | { type: 'language'; language: Language }
   | { type: 'fullscreen_default'; enabled: boolean }
+  | { type: 'toggle_preview_mute' }
+  | { type: 'preview_volume'; volume: number }
   | { type: 'merge_duplicate_rules'; expectedRevision: string }
   | { type: 'refresh' }
   | { type: 'prepare_organization' }
@@ -161,9 +170,10 @@ export type Command =
   | { type: 'apply_tag'; id: number }
   | { type: 'clear_tag'; tree: TagTree }
   | { type: 'manual_date'; value: string }
-  | { type: 'save_rule'; rule: TagRule }
-  | { type: 'delete_rule'; id: number }
-  | { type: 'shortcut'; key: string }
+  | { type: 'save_dimension'; id: TagTree | null; name: string; order: number; expectedRevision: string }
+  | { type: 'save_rule'; rule: TagRule; expectedRevision: string }
+  | { type: 'delete_rule'; id: number; expectedRevision: string }
+  | { type: 'shortcut'; key: string; tree?: TagTree }
   | { type: 'thumbnails'; indices: number[] }
   | { type: 'dialog'; open: boolean }
   | { type: 'open_proxy_dialog' }

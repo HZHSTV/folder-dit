@@ -137,6 +137,7 @@ mod tests {
             TagMark {
                 category: vec![1, 2],
                 shot: vec![3],
+                ..TagMark::default()
             },
         );
         model.tags.marks.insert(
@@ -144,6 +145,7 @@ mod tests {
             TagMark {
                 category: vec![4],
                 shot: vec![],
+                ..TagMark::default()
             },
         );
         model
