@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Developer ID signing for main pushes and opted-in manual main CI builds."""
+"""Developer ID signing for main pushes and opted-in main/develop CI builds."""
 
 import argparse
 import base64
@@ -53,11 +53,15 @@ def run(arguments, timeout=120):
 
 
 def validate_request():
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    ref = os.environ.get("GITHUB_REF")
+    allowed_ref = ref == "refs/heads/main" or (
+        ref == "refs/heads/develop" and event == "workflow_dispatch"
+    )
     if (sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true"
-            or os.environ.get("GITHUB_EVENT_NAME") not in ("push", "workflow_dispatch")
-            or os.environ.get("GITHUB_REF") != "refs/heads/main"
+            or event not in ("push", "workflow_dispatch") or not allowed_ref
             or os.environ.get("SIGN_MACOS") != "true"):
-        raise RuntimeError("Signing requires an enabled macOS CI push or manual build from main")
+        raise RuntimeError("Signing requires an enabled macOS CI main push or manual main/develop build")
     missing = [name for name in SECRET_NAMES if not os.environ.get(name, "").strip()]
     if missing:
         raise RuntimeError("Missing signing secrets: " + ", ".join(missing))
@@ -156,7 +160,7 @@ def sign_and_notarize(app):
              "--keychain", keychain])
         identity = signing_identity(run(["security", "find-identity", "-v", "-p",
                                          "codesigning", keychain]))
-        for target in (app / "Contents/MacOS/folder", app):
+        for target in (*sorted((app / "Contents/Frameworks").glob("*.dylib")), app / "Contents/MacOS/folder", app):
             run(["codesign", "--force", "--sign", identity, "--keychain", keychain,
                  "--options", "runtime", "--timestamp", target])
         run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", app])

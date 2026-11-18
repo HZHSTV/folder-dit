@@ -33,6 +33,8 @@ function item(
     captureTime: null,
     automaticDate: null,
     manualDate: null,
+    mediaId: null,
+    assignments: {},
     category: [],
     shot: [],
     error: null,

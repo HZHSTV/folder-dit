@@ -1,16 +1,20 @@
 //! GPUI host view. Domain actions use the same session as the guest website.
+mod colors;
 mod dialogs;
 mod icons;
 mod menus;
 mod panels;
 mod search;
+pub(crate) mod video_map;
 mod workspace;
 
 use crate::browser::native::NativeHost;
+use colors::{ChoiceButton, ui_color};
 use gpui::{prelude::*, *};
 use gpui_component::{
     button::*,
     input::{Input, InputEvent, InputState},
+    slider::{Slider, SliderEvent, SliderState},
     *,
 };
 use serde_json::{Value, json};
@@ -23,14 +27,21 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq)]
 enum Panel {
+    Layout,
     Settings,
-    Tags,
     Sharing,
     Confirm,
     Video,
     Tools,
     Proxy,
     Organize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum WorkspacePage {
+    Tags,
+    Preview,
+    Map,
 }
 
 struct Desktop {
@@ -48,9 +59,17 @@ struct Desktop {
     subscriptions: Vec<Subscription>,
     task: Option<Task<()>>,
     focus: FocusHandle,
+    dialog_focus: FocusHandle,
+    dialog_return: Option<FocusHandle>,
+    had_modal: bool,
+    page: WorkspacePage,
+    page_focus: [FocusHandle; 3],
+    map_view: Option<Entity<video_map::VideoMapView>>,
     panel: Option<Panel>,
     confirm: Option<(String, Value, Value)>,
     rule: Value,
+    active_dimension: String,
+    editing_dimension: Option<(String, Value)>,
     rule_context: Value,
     error: Option<String>,
     filter_baseline: Option<String>,
@@ -62,17 +81,22 @@ struct Desktop {
     initialized: bool,
     range_open: bool,
     theme_mode: String,
+    ui_scale: f32,
     english: bool,
     menu: Option<&'static str>,
+    volume_slider: Entity<SliderState>,
+    volume_focus: FocusHandle,
+    volume_save_due: Option<std::time::Instant>,
+    pending_volume: Option<u8>,
     #[cfg(target_os = "macos")]
-    platform_menu_state: Option<(bool, [bool; 5])>,
+    platform_menu_state: Option<(bool, [bool; 5], WorkspacePage)>,
     layout_epoch: u64,
     preset: usize,
     visible: [bool; 5],
     metadata_open: bool,
     tree_collapsed: HashSet<String>,
     strip_scroll: ScrollHandle,
-    library_scroll: UniformListScrollHandle,
+    library_scroll: VirtualListScrollHandle,
     date_context: Value,
     date_synced: String,
     date_dirty: bool,
@@ -88,17 +112,22 @@ struct Desktop {
     modal_guard: bool,
     native_dialog_pending: bool,
     viewport: Option<gpui::Size<Pixels>>,
+    workspace_size: Option<gpui::Size<Pixels>>,
     row_fractions: Option<[f32; 3]>,
     column_fractions: [Option<f32>; 2],
 }
 
 actions!(folder_desktop, [Quit]);
 
+fn quit(cx: &mut App) {
+    video_map::request_quit(cx);
+}
+
 fn date_save_matches(pending: &Option<String>, current: &str, command: &Value) -> bool {
     pending.as_deref() == Some(current) && command["value"].as_str() == Some(current)
 }
 
-fn shortcut_command(state: &Value, key: &Keystroke) -> Option<Value> {
+fn shortcut_command(state: &Value, dimension: &str, key: &Keystroke) -> Option<Value> {
     if key.key.len() != 1 || !key.key.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         return None;
     }
@@ -114,13 +143,20 @@ fn shortcut_command(state: &Value, key: &Keystroke) -> Option<Value> {
         }
     }
     shortcut.push_str(&key.key.to_ascii_uppercase());
-    let bound = matches!(shortcut.as_str(), "R" | "D" | "I" | "O")
+    let app_command = folder::tagging::is_reserved_shortcut(&shortcut);
+    let bound = app_command
         || state["rules"].as_array().is_some_and(|rules| {
-            rules
-                .iter()
-                .any(|rule| rule["shortcut"].as_str() == Some(shortcut.as_str()))
+            rules.iter().any(|rule| {
+                rule["tree"] == dimension && rule["shortcut"].as_str() == Some(shortcut.as_str())
+            })
         });
-    bound.then(|| json!({"type":"shortcut","key":shortcut}))
+    bound.then(|| {
+        if app_command {
+            json!({"type":"shortcut","key":shortcut})
+        } else {
+            json!({"type":"shortcut","key":shortcut,"tree":dimension})
+        }
+    })
 }
 
 pub(crate) fn run(project: Option<PathBuf>) -> Result<(), String> {
@@ -131,12 +167,16 @@ pub(crate) fn run(project: Option<PathBuf>) -> Result<(), String> {
         .with_assets(icons::DesktopAssets)
         .run(move |cx| {
             gpui_component::init(cx);
+            {
+                cx.set_quit_mode(QuitMode::Explicit);
+                video_map::install_cleanup(cx);
+            }
             cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_action(|_: &Quit, cx| quit(cx));
             menus::init_platform_menus(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
-                    cx.quit();
+                    quit(cx);
                 }
             })
             .detach();
@@ -158,17 +198,25 @@ pub(crate) fn run(project: Option<PathBuf>) -> Result<(), String> {
             );
             if let Err(error) = result {
                 *error_slot.lock().unwrap() = Some(format!("Cannot open Folder DIT: {error}"));
-                cx.quit();
+                quit(cx);
             }
             cx.activate(true);
         });
+    crate::controller::video_map::shutdown();
     startup_error.lock().unwrap().take().map_or(Ok(()), Err)
 }
 
 impl Desktop {
     fn new(host: NativeHost, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let inputs = [
-            "search", "time", "date", "name", "shortcut", "order", "idle",
+            "search",
+            "time",
+            "date",
+            "name",
+            "shortcut",
+            "order",
+            "idle",
+            "dimension",
         ]
         .into_iter()
         .map(|key| (key, cx.new(|cx| InputState::new(window, cx))))
@@ -190,9 +238,17 @@ impl Desktop {
             subscriptions: Vec::new(),
             task: None,
             focus,
+            dialog_focus: cx.focus_handle(),
+            dialog_return: None,
+            had_modal: false,
+            page: WorkspacePage::Preview,
+            page_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
+            map_view: None,
             panel: None,
             confirm: None,
             rule: Value::Null,
+            active_dimension: "category".into(),
+            editing_dimension: None,
             rule_context: Value::Null,
             error: None,
             filter_baseline: None,
@@ -203,9 +259,20 @@ impl Desktop {
             thumbnail_order: VecDeque::new(),
             initialized: false,
             range_open: false,
+            ui_scale: 1.,
             theme_mode: String::new(),
             english: true,
             menu: None,
+            volume_slider: cx.new(|_| {
+                SliderState::new()
+                    .min(0.)
+                    .max(100.)
+                    .step(1.)
+                    .default_value(50.)
+            }),
+            volume_focus: cx.focus_handle().tab_stop(true),
+            volume_save_due: None,
+            pending_volume: None,
             #[cfg(target_os = "macos")]
             platform_menu_state: None,
             layout_epoch: 0,
@@ -214,7 +281,7 @@ impl Desktop {
             metadata_open: false,
             tree_collapsed: HashSet::new(),
             strip_scroll: ScrollHandle::new(),
-            library_scroll: UniformListScrollHandle::new(),
+            library_scroll: VirtualListScrollHandle::new(),
             date_context: Value::Null,
             date_synced: String::new(),
             date_dirty: false,
@@ -230,9 +297,23 @@ impl Desktop {
             modal_guard: false,
             native_dialog_pending: false,
             viewport: None,
+            workspace_size: None,
             row_fractions: None,
             column_fractions: [None, None],
         };
+        view.subscriptions
+            .push(cx.subscribe(&view.volume_slider, |this, _, event, cx| {
+                match event {
+                    SliderEvent::Change(_) => {
+                        // The thumb and percentage track every move. Avoid restarting
+                        // the audio process for each intermediate pointer position.
+                        this.volume_save_due =
+                            Some(std::time::Instant::now() + Duration::from_millis(150));
+                    }
+                    SliderEvent::Release(_) => this.commit_preview_volume(cx),
+                }
+                cx.notify();
+            }));
         for key in ["search", "time", "date", "idle"] {
             view.subscriptions.push(cx.subscribe_in(
                 &view.inputs[key],
@@ -303,8 +384,158 @@ impl Desktop {
     fn state(&self) -> &Value {
         &self.snapshot["state"]
     }
+    fn switch_page(&mut self, page: WorkspacePage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.native_dialog_pending || self.panel.is_some() || self.state()["organizing"] == true
+        {
+            return;
+        }
+        if page == WorkspacePage::Map && self.map_view.is_none() {
+            if !self.state()["projectRoot"].is_string() {
+                return;
+            }
+            let Some(client) = self.host.client() else {
+                return;
+            };
+            match video_map::project_page(window, cx, self.english, client) {
+                Ok(map) => self.map_view = Some(map),
+                Err(error) => {
+                    self.error = Some(error);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.page = page;
+        self.menu = None;
+        self.timeline_gesture = None;
+        self.scrub_seconds = None;
+        self.dismiss_search_completion(cx);
+        if let Some(map) = &self.map_view {
+            map.update(cx, |map, cx| map.set_active(page == WorkspacePage::Map, cx));
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn page_tabs(&self, cx: &Context<Self>) -> impl IntoElement {
+        let enabled = self.state()["projectRoot"].is_string()
+            && self.state()["organizing"] != true
+            && !self.native_dialog_pending
+            && self.panel.is_none();
+        div()
+            .id("workspace-pages")
+            .role(Role::TabList)
+            .aria_label(self.t("Workspace pages", "工作区页面"))
+            .h_flex()
+            .justify_center()
+            .flex_none()
+            .min_h(rems(44. / 16.))
+            .gap_1()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary)
+            .children(
+                [
+                    (
+                        WorkspacePage::Tags,
+                        "workspace-tab-tags",
+                        self.t("Tag Settings", "标签设置"),
+                    ),
+                    (
+                        WorkspacePage::Preview,
+                        "workspace-tab-preview",
+                        self.t("Preview", "预览"),
+                    ),
+                    (
+                        WorkspacePage::Map,
+                        "workspace-tab-map",
+                        self.t("Video Map", "视频地图"),
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (page, id, title))| {
+                    div()
+                        .id(id)
+                        .role(Role::Tab)
+                        .aria_label(title)
+                        .aria_selected(self.page == page)
+                        .when(enabled, |tab| {
+                            tab.track_focus(
+                                &self.page_focus[index].clone().tab_stop(self.page == page),
+                            )
+                        })
+                        .h_flex()
+                        .justify_center()
+                        .min_w(rems(112. / 16.))
+                        .min_h(rems(32. / 16.))
+                        .px_4()
+                        .rounded_md()
+                        .border_b_2()
+                        .border_color(if self.page == page {
+                            cx.theme().ring
+                        } else {
+                            cx.theme().transparent
+                        })
+                        .cursor_pointer()
+                        .text_color(if self.page == page {
+                            cx.theme().primary
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .when(self.page == page, |tab| {
+                            tab.bg(cx.theme().accent).font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .when(!enabled, |tab| tab.opacity(0.5))
+                        .when(enabled && self.page != page, |tab| {
+                            tab.hover(|style| style.bg(cx.theme().secondary_hover))
+                        })
+                        .focus_visible(|style| style.border_color(cx.theme().ring).border_2())
+                        .child(title)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if enabled {
+                                this.switch_page(page, window, cx);
+                                this.page_focus[index].focus(window, cx);
+                            }
+                        }))
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                            if !enabled || event.is_held || event.keystroke.modifiers.modified() {
+                                return;
+                            }
+                            let next = match event.keystroke.key.as_str() {
+                                "left" => (index + 2) % 3,
+                                "right" => (index + 1) % 3,
+                                "home" => 0,
+                                "end" => 2,
+                                _ => return,
+                            };
+                            this.switch_page(
+                                [
+                                    WorkspacePage::Tags,
+                                    WorkspacePage::Preview,
+                                    WorkspacePage::Map,
+                                ][next],
+                                window,
+                                cx,
+                            );
+                            this.page_focus[next].focus(window, cx);
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }))
+                }),
+            )
+    }
+
     fn t(&self, english: &'static str, chinese: &'static str) -> &'static str {
         if self.english { english } else { chinese }
+    }
+
+    fn display_error(&self, error: &str) -> String {
+        if self.english && error == "标签规则已更新，请重新加载" {
+            "Tag rules changed. Select the tag again to reload it before saving or deleting.".into()
+        } else {
+            error.to_owned()
+        }
     }
     fn value(&self, key: &str, cx: &App) -> String {
         self.inputs[key].read(cx).value().to_string()
@@ -373,7 +604,7 @@ impl Desktop {
     ) -> Button {
         Button::new(id)
             .small()
-            .text_size(px(12.))
+            .text_size(rems(12. / 16.))
             .label(label)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.send(command.clone());
@@ -389,7 +620,7 @@ impl Desktop {
     ) -> Button {
         Button::new(id)
             .small()
-            .text_size(px(12.))
+            .text_size(rems(12. / 16.))
             .label(label)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.dialog(name, false);
@@ -398,8 +629,14 @@ impl Desktop {
     }
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.host.stopped() {
-            cx.quit();
+            quit(cx);
             return;
+        }
+        if self
+            .volume_save_due
+            .is_some_and(|due| std::time::Instant::now() >= due)
+        {
+            self.commit_preview_volume(cx);
         }
         if !self.native_dialog_pending
             && let Some(dialog) = self.host.next_dialog()
@@ -411,8 +648,12 @@ impl Desktop {
                     .spawn(async move { dialog.prepare() })
                     .await;
                 let selected = ready.and_then(|()| {
-                    this.update_in(cx, |_, _, _| dialog.pick())
-                        .unwrap_or_else(|_| Err("应用已关闭".into()))
+                    let picker = this
+                        .update_in(cx, |_, window, _| rfd::FileDialog::new().set_parent(window))
+                        .map_err(|_| "应用已关闭".to_string())?;
+                    // Release GPUI's app/window/entity borrows before entering
+                    // the OS modal loop. It synchronously messages its owner.
+                    dialog.pick(picker)
                 });
                 cx.background_executor()
                     .spawn(async move {
@@ -430,6 +671,13 @@ impl Desktop {
         let update = self.host.take_update();
         let mut changed = update.error.is_some() || !update.images.is_empty();
         for command in &update.completed {
+            if command["type"] == "preview_volume"
+                && self
+                    .pending_volume
+                    .is_some_and(|volume| command["volume"] == volume)
+            {
+                self.pending_volume = None;
+            }
             if command["type"] == "manual_date"
                 && date_save_matches(&self.pending_date, &self.value("date", cx), command)
             {
@@ -446,6 +694,7 @@ impl Desktop {
             }
         }
         if let Some(error) = update.error {
+            self.pending_volume = None;
             self.rule_saving = None;
             self.pending_idle = None;
             self.error = Some(error);
@@ -471,6 +720,29 @@ impl Desktop {
                 self.scrub_seconds = None;
             }
             self.snapshot = snapshot;
+            if let Some(volume) = self.state()["previewAudio"]["volume"].as_u64() {
+                if self.pending_volume == Some(volume as u8) {
+                    self.pending_volume = None;
+                }
+                if self.volume_save_due.is_none()
+                    && self.pending_volume.is_none()
+                    && self.volume_slider.read(cx).value().end() != volume as f32
+                {
+                    self.volume_slider
+                        .update(cx, |slider, cx| slider.set_value(volume as f32, window, cx));
+                }
+            }
+            if !self.state()["dimensions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|d| d["id"] == self.active_dimension)
+            {
+                self.active_dimension = self.state()["dimensions"][0]["id"]
+                    .as_str()
+                    .unwrap_or("category")
+                    .to_owned();
+            }
             if self
                 .pending_idle
                 .is_some_and(|seconds| self.state()["preferences"]["idleSeconds"] == seconds)
@@ -491,6 +763,8 @@ impl Desktop {
                 self.requested.clear();
                 self.tree_collapsed.clear();
                 self.rule = Value::Null;
+                self.editing_dimension = None;
+                self.set_value("dimension", "", window, cx);
                 self.panel = None;
                 self.filter_baseline = None;
                 self.pending_search = None;
@@ -535,6 +809,9 @@ impl Desktop {
                         .starts_with("zh"));
             if previous_english != self.english {
                 self.update_placeholders(window, cx);
+                if let Some(map) = &self.map_view {
+                    map.update(cx, |map, cx| map.set_language(self.english, window, cx));
+                }
             }
             let mode = self.state()["appearance"]["mode"]
                 .as_str()
@@ -547,7 +824,7 @@ impl Desktop {
                     _ => Theme::sync_system_appearance(Some(window), cx),
                 };
                 self.theme_mode = mode;
-                workspace::apply_theme(cx);
+                workspace::apply_theme(cx, self.ui_scale);
             }
             if self.panel.is_none() && self.state()["proxyLocationNeeded"] == true {
                 self.panel = Some(Panel::Proxy);
@@ -594,7 +871,7 @@ impl Desktop {
         }
         if self.theme_mode == "auto" && self.last_appearance != Some(window.appearance()) {
             Theme::sync_system_appearance(Some(window), cx);
-            workspace::apply_theme(cx);
+            workspace::apply_theme(cx, self.ui_scale);
             changed = true;
         }
         self.last_appearance = Some(window.appearance());
@@ -623,10 +900,10 @@ impl Desktop {
             }
         }
         if self.visible[2] {
-            let first = (-self.strip_scroll.offset().x.as_f32() / 140.)
+            let first = (-self.strip_scroll.offset().x.as_f32() / self.strip_item_stride())
                 .floor()
                 .max(0.) as usize;
-            let count = (self.strip_scroll.bounds().size.width.as_f32() / 140.)
+            let count = (self.strip_scroll.bounds().size.width.as_f32() / self.strip_item_stride())
                 .ceil()
                 .max(1.) as usize
                 + 2;
@@ -677,13 +954,20 @@ impl Desktop {
     fn keyboard(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         if key.key == "escape" {
+            window.prevent_default();
+            cx.stop_propagation();
+            if event.is_held {
+                return;
+            }
             self.timeline_gesture = None;
             self.scrub_seconds = None;
             cx.notify();
             if self.panel.is_some() || self.menu.is_some() {
+                if self.menu.is_some() {
+                    self.focus.focus(window, cx);
+                }
                 self.close_panel();
                 self.menu = None;
-                self.focus.focus(window, cx);
                 cx.notify();
             } else if window.is_fullscreen() {
                 window.toggle_fullscreen();
@@ -691,6 +975,7 @@ impl Desktop {
             return;
         }
         if self.native_dialog_pending
+            || self.page != WorkspacePage::Preview
             || self.panel.is_some()
             || self.menu.is_some()
             || self
@@ -704,8 +989,31 @@ impl Desktop {
             && !key.modifiers.alt
             && !key.modifiers.platform
             && !key.modifiers.shift;
+        if self.volume_focus.is_focused(window) {
+            if plain {
+                let delta = match key.key.as_str() {
+                    "left" | "down" => -1.,
+                    "right" | "up" => 1.,
+                    "pageup" => 10.,
+                    "pagedown" => -10.,
+                    "home" => -100.,
+                    "end" => 100.,
+                    _ => return,
+                };
+                self.volume_slider
+                    .update(cx, |slider, cx| slider.step_thumb(false, delta, window, cx));
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
         let command = match key.key.as_str() {
-            "space" if plain && !event.is_held && panels::playback_available(self.state()) => {
+            "space"
+                if plain
+                    && !event.is_held
+                    && self.focus.is_focused(window)
+                    && panels::playback_available(self.state()) =>
+            {
                 json!({"type":"toggle_playback"})
             }
             "left" | "right"
@@ -717,11 +1025,10 @@ impl Desktop {
             {
                 json!({"type":"step","forward":key.key=="right"})
             }
-            "d" if plain && !event.is_held => json!({"type":"trash"}),
             "up" | "down" if plain => json!({"type":"navigate","forward":key.key=="down"}),
-            "r" if plain && !event.is_held => json!({"type":"generate_label"}),
             _ if !event.is_held => {
-                let Some(command) = shortcut_command(self.state(), key) else {
+                let Some(command) = shortcut_command(self.state(), &self.active_dimension, key)
+                else {
                     return;
                 };
                 command
@@ -735,11 +1042,33 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let modal = self.panel.is_some();
+        if modal && !self.had_modal {
+            self.dialog_return = window.focused(cx);
+            self.dialog_focus.focus(window, cx);
+        } else if !modal && self.had_modal {
+            self.dialog_return
+                .take()
+                .unwrap_or_else(|| self.focus.clone())
+                .focus(window, cx);
+        }
+        self.had_modal = modal;
         self.sync_platform_menus(cx);
         if self.viewport != Some(window.viewport_size()) {
             self.viewport = Some(window.viewport_size());
             self.layout_epoch += 1;
         }
+        let content = if self.page == WorkspacePage::Tags {
+            Some(self.rules_workspace(cx).into_any_element())
+        } else if self.page == WorkspacePage::Map {
+            self.map_view
+                .as_ref()
+                .map(|map| map.clone().into_any_element())
+        } else {
+            None
+        }
+        .unwrap_or_else(|| self.workspace(window, cx).into_any_element());
+        let workspace_entity = cx.entity();
         let mut root = div()
             .id("workspace")
             .relative()
@@ -748,7 +1077,7 @@ impl Render for Desktop {
             .overflow_hidden()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .text_size(px(13.))
+            .text_size(rems(13. / 16.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::keyboard))
             .when(self.panel.is_none(), |root| {
@@ -756,7 +1085,7 @@ impl Render for Desktop {
             })
             .child(self.toolbar(window, cx))
             .when(
-                self.has_duplicate_rules() && self.panel != Some(Panel::Tags),
+                self.has_duplicate_rules() && self.page != WorkspacePage::Tags,
                 |root| {
                     root.child(
                         div()
@@ -771,7 +1100,7 @@ impl Render for Desktop {
                                     .small()
                                     .label(self.t("Review and merge", "查看并合并"))
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_panel(Panel::Tags, window, cx)
+                                        this.switch_page(WorkspacePage::Tags, window, cx)
                                     })),
                             ),
                     )
@@ -779,23 +1108,48 @@ impl Render for Desktop {
             )
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(self.workspace(window, cx)),
+                    .child(content)
+                    .child(
+                        canvas(
+                            move |bounds, window, cx| {
+                                if workspace_entity.read(cx).workspace_size != Some(bounds.size) {
+                                    workspace_entity.update(cx, |this, _| {
+                                        this.workspace_size = Some(bounds.size);
+                                        this.layout_epoch += 1;
+                                    });
+                                    window.defer(cx, move |_, cx| {
+                                        workspace_entity.update(cx, |_, cx| cx.notify());
+                                    });
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    ),
             )
+            .child(self.page_tabs(cx))
             .child(
                 div()
                     .h_flex()
                     .flex_none()
-                    .h(px(24.))
+                    .id("workspace-status")
+                    .role(Role::Status)
+                    .aria_live(accesskit::Live::Polite)
+                    .min_h(rems(24. / 16.))
                     .px_3()
                     .gap_2()
                     .items_center()
                     .justify_between()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .text_size(px(10.))
+                    .text_size(rems(10. / 16.))
                     .child(
                         div()
                             .flex_1()
@@ -812,7 +1166,7 @@ impl Render for Desktop {
                                 cx,
                             )
                             .danger()
-                            .h(px(22.))
+                            .min_h(rems(24. / 16.))
                             .flex_none(),
                         )
                     })
@@ -825,7 +1179,7 @@ impl Render for Desktop {
                                 cx,
                             )
                             .danger()
-                            .h(px(22.))
+                            .min_h(rems(24. / 16.))
                             .flex_none(),
                         )
                     })
@@ -845,10 +1199,15 @@ impl Render for Desktop {
                     .flex_none()
                     .p_2()
                     .gap_2()
+                    .id("workspace-error")
+                    .role(Role::Alert)
+                    .aria_live(accesskit::Live::Assertive)
                     .bg(cx.theme().danger)
-                    .child(error.clone())
+                    .text_color(cx.theme().danger_foreground)
+                    .child(self.display_error(error))
                     .child(
                         Button::new("dismiss")
+                            .accessibility_label(self.t("Dismiss error", "关闭错误提示"))
                             .small()
                             .label("×")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -864,10 +1223,11 @@ impl Render for Desktop {
         if self.menu.is_some() {
             root = root.child(self.menu_overlay(window, cx));
         }
-        if self.panel.is_some() {
-            root = root.child(self.overlay(window, cx));
-        }
-        root
+        div()
+            .size_full()
+            .relative()
+            .child(root.role(Role::Group).aria_hidden(modal))
+            .when(modal, |container| container.child(self.overlay(window, cx)))
     }
 }
 
@@ -878,26 +1238,66 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
-    fn unbound_keystrokes_leave_the_shared_session_untouched() {
-        let mut state = json!({"rules":[
-            {"shortcut":"N"}, {"shortcut":"Ctrl+Alt+Shift+Cmd+1"}
+    fn label_letters_are_scoped_and_app_letters_require_primary_modifier() {
+        let state = json!({"rules":[
+            {"tree":"dimension:1","shortcut":"A"},
+            {"tree":"dimension:2","shortcut":"A"},
+            {"tree":"dimension:1","shortcut":"R"},
+            {"tree":"dimension:1","shortcut":"I"}
         ]});
-        for key in ["q", "ctrl-q", "shift-n", "/", "left"] {
-            assert!(shortcut_command(&state, &Keystroke::parse(key).unwrap()).is_none());
+        for dimension in ["dimension:1", "dimension:2"] {
+            assert_eq!(
+                shortcut_command(&state, dimension, &Keystroke::parse("a").unwrap()),
+                Some(json!({"type":"shortcut","key":"A","tree":dimension}))
+            );
+        }
+        for letter in ["r", "d", "i", "o"] {
+            assert!(
+                shortcut_command(&state, "dimension:2", &Keystroke::parse(letter).unwrap())
+                    .is_none()
+            );
         }
         for (key, shortcut) in [
-            ("n", "N"),
-            ("ctrl-alt-shift-cmd-1", "Ctrl+Alt+Shift+Cmd+1"),
-            ("i", "I"),
-            ("o", "O"),
+            ("ctrl-r", "Ctrl+R"),
+            ("cmd-r", "Cmd+R"),
+            ("ctrl-d", "Ctrl+D"),
+            ("cmd-d", "Cmd+D"),
+            ("ctrl-i", "Ctrl+I"),
+            ("cmd-i", "Cmd+I"),
+            ("ctrl-o", "Ctrl+O"),
+            ("cmd-o", "Cmd+O"),
         ] {
             assert_eq!(
-                shortcut_command(&state, &Keystroke::parse(key).unwrap()),
+                shortcut_command(&state, "dimension:2", &Keystroke::parse(key).unwrap()),
                 Some(json!({"type":"shortcut","key":shortcut}))
             );
         }
+        assert_eq!(
+            shortcut_command(&state, "dimension:1", &Keystroke::parse("i").unwrap()),
+            Some(json!({"type":"shortcut","key":"I","tree":"dimension:1"}))
+        );
+    }
+
+    #[test]
+    fn unbound_keystrokes_leave_the_shared_session_untouched() {
+        let mut state = json!({"rules":[
+            {"tree":"category","shortcut":"N"}, {"tree":"category","shortcut":"Ctrl+Alt+Shift+Cmd+1"}
+        ]});
+        for key in ["q", "ctrl-q", "shift-n", "/", "left"] {
+            assert!(
+                shortcut_command(&state, "category", &Keystroke::parse(key).unwrap()).is_none()
+            );
+        }
+        for (key, shortcut) in [("n", "N"), ("ctrl-alt-shift-cmd-1", "Ctrl+Alt+Shift+Cmd+1")] {
+            assert_eq!(
+                shortcut_command(&state, "category", &Keystroke::parse(key).unwrap()),
+                Some(json!({"type":"shortcut","key":shortcut,"tree":"category"}))
+            );
+        }
         state["rules"] = json!([]);
-        assert!(shortcut_command(&state, &Keystroke::parse("n").unwrap()).is_none());
-        assert!(shortcut_command(&Value::Null, &Keystroke::parse("q").unwrap()).is_none());
+        assert!(shortcut_command(&state, "category", &Keystroke::parse("n").unwrap()).is_none());
+        assert!(
+            shortcut_command(&Value::Null, "category", &Keystroke::parse("q").unwrap()).is_none()
+        );
     }
 }

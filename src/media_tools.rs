@@ -2,7 +2,7 @@
 //! the saved installation directory, then the inherited PATH. No shell is used.
 use crate::proxy_process::{self, Files, Limits, Permit};
 use serde::{Deserialize, Serialize};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -83,16 +83,25 @@ pub fn executable(tool: &str) -> OsString {
     )
 }
 
+/// Construct a media-tool process without opening a Windows console. Keep its
+/// standard streams available for the caller's capture and cancellation logic.
+pub fn command(executable: impl AsRef<OsStr>) -> Command {
+    let command = Command::new(executable);
+    #[cfg(windows)]
+    let command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = command;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        command
+    };
+    command
+}
+
 fn verify(tool: &str, executable: OsString, cancel: &AtomicBool) -> Result<(), String> {
     let permit = Permit::acquire(cancel, false)?.ok_or("视频工具检查资源不可用")?;
     let files = Files::new(&std::env::temp_dir().join("folder-tool-check"))?;
-    let mut command = Command::new(&executable);
+    let mut command = command(&executable);
     command.args(["-version"]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
     let completed = proxy_process::run(
         command,
         files,
@@ -209,6 +218,37 @@ fn save(path: &Path, directory: PathBuf, cancel: &AtomicBool) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn background_process_has_no_console_and_preserves_output() {
+        let output = command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "media_tools::tests::console_process_fixture",
+                "--ignored",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("stdout preserved"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("stderr preserved"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "subprocess fixture for background_process_has_no_console_and_preserves_output"]
+    fn console_process_fixture() {
+        // SAFETY: Read-only query for this fixture process's console window.
+        assert!(unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() }.is_null());
+        println!("stdout preserved");
+        eprintln!("stderr preserved");
+    }
 
     #[test]
     fn explicit_overrides_win_over_saved_directory_and_path() {

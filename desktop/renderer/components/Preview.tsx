@@ -11,6 +11,8 @@ import {
   BackwardOutlined,
   ForwardOutlined,
   CaretRightOutlined,
+  MutedOutlined,
+  SoundOutlined,
 } from "@ant-design/icons";
 import type { AppState, ImageEvent, MediaItem } from "../../shared/protocol";
 import type { Run, Send } from "../useBackend";
@@ -26,6 +28,7 @@ function SourceTapeIcon() {
 }
 
 interface Props {
+  active: boolean;
   state: AppState;
   item: MediaItem | undefined;
   image: ImageEvent | null;
@@ -34,11 +37,12 @@ interface Props {
   isHost: boolean;
 }
 
-function Timeline({ state, send }: Pick<Props, "state" | "send">) {
+function Timeline({ state, send, active }: Pick<Props, "state" | "send" | "active">) {
   const { t, locale } = useI18n();
   const preview = state.preview;
   const length = preview.duration;
   const [scrub, setScrub] = useState<number | null>(null);
+  const gesture = useRef<{ selected: number | null; generation: number } | null>(null);
   const validLength = length !== null && Number.isFinite(length) && length > 0;
   const total = validLength ? length : 1;
   const position = scrub ?? preview.seconds;
@@ -51,10 +55,19 @@ function Timeline({ state, send }: Pick<Props, "state" | "send">) {
   );
   useEffect(() => {
     setScrub(null);
-  }, [state.selected, state.projectGeneration]);
+    gesture.current = null;
+  }, [state.selected, state.projectGeneration, active]);
+  function beginGesture() {
+    if (active) gesture.current = { selected: state.selected, generation: state.projectGeneration };
+  }
   function commit(value: number) {
     setScrub(null);
-    void send({ type: "seek", seconds: value });
+    if (active && validLength) void send({ type: "seek", seconds: value });
+  }
+  function commitGesture(value: number) {
+    const started = gesture.current;
+    gesture.current = null;
+    if (started?.selected === state.selected && started?.generation === state.projectGeneration) commit(value);
   }
   return (
     <div className="timeline-block">
@@ -102,16 +115,19 @@ function Timeline({ state, send }: Pick<Props, "state" | "send">) {
           max={total}
           step={1 / 24}
           value={Math.max(0, Math.min(total, position))}
-          disabled={!validLength}
-          onChange={(event) => setScrub(Number(event.target.value))}
-          onPointerUp={(event) => commit(Number(event.currentTarget.value))}
-          onPointerCancel={() => setScrub(null)}
+          disabled={!active || !validLength}
+          onPointerDown={beginGesture}
+          onKeyDown={(event) => { if (["Home", "End", "PageUp", "PageDown"].includes(event.key)) beginGesture(); }}
+          onChange={(event) => { if (active) setScrub(Number(event.target.value)); }}
+          onPointerUp={(event) => commitGesture(Number(event.currentTarget.value))}
+          onPointerCancel={() => { setScrub(null); gesture.current = null; }}
           onBlur={() => {
-            if (scrub !== null) commit(scrub);
+            if (scrub !== null) commitGesture(scrub);
+            gesture.current = null;
           }}
           onKeyUp={(event) => {
             if (["Home", "End", "PageUp", "PageDown"].includes(event.key))
-              commit(Number(event.currentTarget.value));
+              commitGesture(Number(event.currentTarget.value));
           }}
         />
       </div>
@@ -145,7 +161,61 @@ function Timeline({ state, send }: Pick<Props, "state" | "send">) {
   );
 }
 
-export function Preview({ state, item, image, send, run, isHost }: Props) {
+function PreviewAudioControls({ audio, send, active }: {
+  audio: AppState["previewAudio"];
+  send: Send;
+  active: boolean;
+}) {
+  const { t } = useI18n();
+  const [draft, setDraft] = useState<number | null>(null);
+  const pending = useRef<number | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const edit = useRef(0);
+  const volume = draft ?? audio.volume;
+
+  function commit() {
+    clearTimeout(timer.current);
+    const value = pending.current;
+    if (value === null) return;
+    pending.current = null;
+    const version = edit.current;
+    void send({ type: "preview_volume", volume: value }).finally(() => {
+      if (version === edit.current) setDraft(null);
+    });
+  }
+  function change(value: number) {
+    ++edit.current;
+    pending.current = value;
+    setDraft(value);
+    clearTimeout(timer.current);
+    // The thumb tracks every move. Coalesce FFplay restarts until the hand
+    // settles, and apply the final level immediately on release.
+    timer.current = setTimeout(commit, 150);
+  }
+  useEffect(() => {
+    if (!active) {
+      ++edit.current;
+      pending.current = null;
+      setDraft(null);
+    }
+    return () => clearTimeout(timer.current);
+  }, [active]);
+
+  return <div className="preview-audio-controls" role="group" aria-label={t("预览声音")}>
+    <Tooltip title={t(audio.muted ? "取消预览静音" : "预览静音")}>
+      <Button type="text" aria-label={t("预览静音")} aria-pressed={audio.muted}
+        icon={audio.muted ? <MutedOutlined /> : <SoundOutlined />}
+        onClick={() => void send({ type: "toggle_preview_mute" })} />
+    </Tooltip>
+    <input type="range" min={0} max={100} step={1} value={volume}
+      aria-label={t("预览音量")} aria-valuetext={volume + "%"} disabled={!active}
+      onChange={(event) => change(event.currentTarget.valueAsNumber)}
+      onPointerUp={commit} onKeyUp={commit} onBlur={commit} />
+    <span className="volume-readout" aria-hidden="true">{volume}%</span>
+  </div>;
+}
+
+export function Preview({ state, item, image, send, run, isHost, active }: Props) {
   const { t, locale } = useI18n();
   const stage = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -181,7 +251,10 @@ export function Preview({ state, item, image, send, run, isHost }: Props) {
     Number.isFinite(preview.duration) &&
     preview.duration > 0;
   const speedIndex = playbackSpeeds.indexOf(state.preferences.playbackSpeed);
-  const speedDisabled = !isHost || !state.projectRoot || Boolean(state.configError) || state.exporting;
+  const tape = state.preferences.playbackMode === "source_tape";
+  const hasTimeline = video || tape;
+  const playable = video || (tape && state.sourceTape.segments.length > 0);
+  const speedDisabled = !playable || !isHost || !state.projectRoot || Boolean(state.configError) || state.exporting;
   return (
     <section className="preview-panel panel">
       <div className="panel-heading preview-heading">
@@ -264,11 +337,11 @@ export function Preview({ state, item, image, send, run, isHost }: Props) {
       {preview.error && visibleImage && (
         <p className="inline-error padded-error">{translateBackend(preview.error, locale)}</p>
       )}
-      {(video || state.preferences.playbackMode === "source_tape") && (
+      {(isHost || hasTimeline) && (
         <div className="video-controls">
-          {state.preferences.playbackMode === "source_tape"
-            ? <SourceTapeTimeline state={state} send={send} />
-            : <Timeline state={state} send={send} />}
+          {hasTimeline && (tape
+            ? <SourceTapeTimeline active={active} state={state} send={send} />
+            : <Timeline active={active} state={state} send={send} />)}
           <div className="playback-controls">
             <div className="transport-row" role="group" aria-label={t("播放控件")}>
               <Tooltip title={t("上一预览帧（←）")}>
@@ -290,7 +363,7 @@ export function Preview({ state, item, image, send, run, isHost }: Props) {
               <Tooltip title={preview.playing ? t("暂停（空格）") : t("播放（空格）")}><Button
                 type="text" className="transport-play"
                 aria-label={preview.playing ? t("暂停") : t("播放")}
-                disabled={!video && !state.sourceTape.segments.length}
+                disabled={!playable}
                 icon={
                   preview.playing ? <PauseOutlined /> : <CaretRightOutlined />
                 }
@@ -314,6 +387,7 @@ export function Preview({ state, item, image, send, run, isHost }: Props) {
                   }}
                 />
               </Tooltip>
+              {isHost && <PreviewAudioControls audio={state.previewAudio} send={send} active={active} />}
             </div>
             <Tooltip title={t("恢复正常速度（1×）")}><Button type="text" size="small" className="speed-readout"
               aria-label={t("播放速度 {speed}×，点击恢复 1×", { speed: state.preferences.playbackSpeed })}
@@ -321,7 +395,7 @@ export function Preview({ state, item, image, send, run, isHost }: Props) {
               <span aria-live="polite">{state.preferences.playbackSpeed}×</span>
             </Button></Tooltip>
           </div>
-          {video && <details className="range-disclosure"><summary>{t("片段范围与导出")}{" "}<span className="muted">I / O</span></summary><div className="range-controls">
+          {video && <details className="range-disclosure"><summary>{t("片段范围与导出")}{" "}<span className="muted">{navigator.platform.includes("Mac") ? "⌘I / ⌘O" : "Ctrl+I / Ctrl+O"}</span></summary><div className="range-controls">
             {state.preferences.playbackMode === "source_tape" && <span className="muted export-caption">{t("入点、出点与导出仅作用于当前素材")}</span>}
             <div className="button-row">
               <Button

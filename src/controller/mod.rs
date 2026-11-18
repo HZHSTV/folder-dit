@@ -13,6 +13,14 @@ mod proxy;
 mod source_tape;
 mod tagging;
 mod thumbnails;
+#[cfg(any(
+    feature = "video-map-prototype",
+    all(
+        feature = "gpui-desktop",
+        any(target_os = "macos", target_os = "windows")
+    )
+))]
+pub(crate) mod video_map;
 
 use crate::model::*;
 use crate::presentation::Repaint;
@@ -99,7 +107,7 @@ impl Default for Controller {
 impl Controller {
     /// The legacy native timeline only represents the current source. Keep its
     /// runtime behavior local without changing the project's saved browser mode.
-    #[cfg(any(feature = "native-gui", test))]
+    #[cfg(feature = "native-gui")]
     pub(crate) fn clip_only() -> Self {
         let mut controller = Self::default();
         controller.source_tape_supported = false;
@@ -120,7 +128,7 @@ pub(crate) struct SelectedProxyScope {
     pub(crate) scan_generation: u64,
     pub(crate) source: BufferedProxySource,
     pub(crate) cache: Arc<ProxyCache>,
-    #[cfg(any(feature = "native-gui", test))]
+    #[cfg(feature = "native-gui")]
     pub(crate) start_chunk: u64,
 }
 
@@ -175,7 +183,7 @@ impl Drop for Controller {
         self.drain_thumbnails();
         self.finish_organization_on_drop();
         if let Some(path) = &self.model.tag_path
-            && let Err(error) = self.model.tags.save_sqlite(path)
+            && let Err(error) = self.model.tags.save_project(path)
         {
             eprintln!("退出前保存项目数据库失败：{error}");
         }
