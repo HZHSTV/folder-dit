@@ -41,6 +41,27 @@ pub(crate) struct MapUpdate {
 }
 
 impl MapUpdate {
+    #[cfg(all(
+        feature = "gpui-desktop",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    fn project(
+        context: &mut serde_json::Value,
+        latest: Option<serde_json::Value>,
+        command_result: Option<Result<(), String>>,
+    ) -> Option<Self> {
+        if let Some(latest) = latest {
+            *context = latest;
+        } else if command_result.is_none() {
+            return None;
+        }
+        Some(Self {
+            snapshot: Ok(project_snapshot(context)),
+            project: Some(context.clone()),
+            command_result,
+        })
+    }
+
     #[cfg(any(feature = "video-map-prototype", test))]
     fn demo(snapshot: Result<Snapshot, String>, completed: bool) -> Self {
         let command_result = completed.then(|| snapshot.as_ref().map(|_| ()).map_err(Clone::clone));
@@ -167,7 +188,6 @@ impl VideoMapController {
             while !stopping.load(Ordering::Acquire) && !client.stopped() {
                 let result = match requests.recv_timeout(Duration::from_millis(100)) {
                     Ok(request) => {
-                        last = None;
                         let command = (|| -> Result<Value, String> {
                             let state = &context["state"];
                             match request {
@@ -198,18 +218,17 @@ impl VideoMapController {
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 };
-                // The host caches projection and command revisions. Idle
-                // playback polls neither copy nor serialize the media array.
-                if let Some((revision, latest)) = client.snapshot(last) {
-                    context = latest;
+                // Reuse the displayed context to acknowledge a command when
+                // the host's map and command revisions have not changed.
+                let latest = client.snapshot(last).map(|(revision, snapshot)| {
                     last = Some(revision);
-                    if updates.send(MapUpdate {
-                        snapshot: Ok(project_snapshot(&context)),
-                        project: Some(context.clone()),
-                        command_result: result,
-                    }).is_err() { break; }
+                    snapshot
+                });
+                if let Some(update) = MapUpdate::project(&mut context, latest, result)
+                    && updates.send(update).is_err()
+                {
+                    break;
                 }
-                // Unchanged idle refreshes retain the context actually displayed.
             }
         }).map_err(|e| e.to_string())?;
         WORKERS.lock().unwrap().push(Worker {
@@ -357,6 +376,38 @@ fn project_snapshot(envelope: &serde_json::Value) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(
+        feature = "gpui-desktop",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    #[test]
+    fn project_commands_acknowledge_unchanged_snapshots_and_allow_retries() {
+        use serde_json::{Value, json};
+
+        let displayed = json!({"stateRevision": 7, "state": {"selected": 2}});
+        let mut context = Value::Null;
+        let initial = MapUpdate::project(&mut context, Some(displayed.clone()), None).unwrap();
+        assert!(initial.command_result.is_none());
+        assert!(MapUpdate::project(&mut context, None, None).is_none());
+
+        let error = Err("The project changed; try again".to_string());
+        let rejected = MapUpdate::project(&mut context, None, Some(error.clone())).unwrap();
+        assert_eq!(rejected.command_result, Some(error));
+        assert_eq!(rejected.snapshot.unwrap().revision, 7);
+        assert_eq!(rejected.project.as_ref(), Some(&displayed));
+
+        let unchanged = MapUpdate::project(&mut context, None, Some(Ok(()))).unwrap();
+        assert_eq!(unchanged.command_result, Some(Ok(())));
+        assert_eq!(unchanged.project.as_ref(), Some(&displayed));
+
+        let selected = json!({"stateRevision": 8, "state": {"selected": 3}});
+        let retry = MapUpdate::project(&mut context, Some(selected.clone()), Some(Ok(()))).unwrap();
+        assert_eq!(retry.command_result, Some(Ok(())));
+        assert_eq!(retry.snapshot.unwrap().revision, 8);
+        assert_eq!(retry.project.as_ref(), Some(&selected));
+        assert_eq!(context, selected);
+    }
 
     #[cfg(all(
         feature = "gpui-desktop",
