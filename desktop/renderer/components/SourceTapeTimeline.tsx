@@ -9,7 +9,7 @@ type TapeScope = { revision: string; generation: number };
 
 /** Tape coordinates are provided by Rust; scrubs carry the exact tape revision
  * so filtering or late metadata cannot silently redirect a seek to another file. */
-export function SourceTapeTimeline({ state, send }: { state: AppState; send: Send }) {
+export function SourceTapeTimeline({ state, send, active: visible }: { state: AppState; send: Send; active: boolean }) {
   const { t } = useI18n();
   const tape = state.sourceTape;
   const [scrub, setScrub] = useState<number | null>(null);
@@ -25,17 +25,17 @@ export function SourceTapeTimeline({ state, send }: { state: AppState; send: Sen
   const currentItem = hasPosition && hovered ? items.get(hovered.index) : undefined;
   const name = currentItem?.displayLabel || currentItem?.name || "";
   const percent = (seconds: number) => `${Math.max(0, Math.min(100, (seconds / (total || 1)) * 100))}%`;
-  useEffect(() => { setScrub(null); }, [state.projectGeneration, tape.revision]);
+  useEffect(() => { setScrub(null); gesture.current = null; }, [state.projectGeneration, tape.revision, visible]);
   function beginGesture() {
-    gesture.current = { revision: tape.revision, generation: state.projectGeneration };
+    if (visible) gesture.current = { revision: tape.revision, generation: state.projectGeneration };
   }
   function commit(seconds: number, started: TapeScope | null = null) {
     setScrub(null);
-    if (started && started.generation !== state.projectGeneration) return;
+    if (!visible || (started && (started.generation !== state.projectGeneration || started.revision !== tape.revision))) return;
     if (total > 0) void send({ type: "source_tape_seek", seconds, revision: started?.revision ?? tape.revision });
   }
   function commitGesture(seconds: number) {
-    commit(seconds, gesture.current);
+    if (gesture.current) commit(seconds, gesture.current);
     gesture.current = null;
   }
   return <div className="timeline-block source-tape-block">
@@ -69,10 +69,10 @@ export function SourceTapeTimeline({ state, send }: { state: AppState; send: Sen
       {hasPosition && <span className="playhead" style={{ left: percent(position) }} />}
       <input type="range" data-timeline="true" className="timeline-input"
         aria-label={t("源磁带时间线")} aria-valuetext={`${duration(position, true)} · ${name}`}
-        min={0} max={total || 1} step={1 / 24} value={Math.max(0, Math.min(total, position))} disabled={!total}
+        min={0} max={total || 1} step={1 / 24} value={Math.max(0, Math.min(total, position))} disabled={!visible || !total}
         onPointerDown={beginGesture}
         onKeyDown={(event) => { if (["Home", "End", "PageUp", "PageDown"].includes(event.key)) beginGesture(); }}
-        onChange={(event) => setScrub(Number(event.target.value))}
+        onChange={(event) => { if (visible) setScrub(Number(event.target.value)); }}
         onPointerUp={(event) => commitGesture(Number(event.currentTarget.value))}
         onPointerCancel={() => { setScrub(null); gesture.current = null; }}
         onBlur={() => { if (scrub !== null) commitGesture(scrub); gesture.current = null; }}

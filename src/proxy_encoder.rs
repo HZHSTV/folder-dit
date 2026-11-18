@@ -262,7 +262,7 @@ fn probe_encoders(
 ) -> Result<Option<Vec<u8>>, String> {
     let permit = Permit::acquire(cancelled, false)?.ok_or("代理探测资源不可用")?;
     let files = Files::new(&std::env::temp_dir().join("folder-encoder-probe"))?;
-    let mut command = Command::new(executable);
+    let mut command = crate::media_tools::command(executable);
     command.args(["-hide_banner", "-encoders"]);
     let result = proxy_process::run(
         command,

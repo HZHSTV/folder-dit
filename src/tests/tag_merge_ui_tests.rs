@@ -36,11 +36,12 @@ impl Fixture {
             TagMark {
                 category: vec![10, 11, 12],
                 shot: vec![],
+                ..TagMark::default()
             },
         );
         tags.display_labels
             .insert("clip.mov".into(), "Preserved label".into());
-        tags.save_sqlite_refresh(&database).unwrap();
+        tags.save_project_refresh(&database).unwrap();
         let mut app = FolderApp::default();
         app.controller.model.project_root = Some(root.clone());
         app.controller.model.tag_path = Some(database);
@@ -107,6 +108,70 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn native_dimension_rename_preserves_assignments_and_rejects_stale_edits() {
+    let mut fixture = Fixture::new();
+    let before = fixture.database_bytes();
+    fixture.click("重命名维度");
+    fixture
+        .app
+        .view
+        .dimension_edit
+        .as_mut()
+        .unwrap()
+        .dimension
+        .name = "Sport".into();
+    fixture.click("取消重命名");
+    assert_eq!(fixture.database_bytes(), before);
+
+    fixture.click("重命名维度");
+    fixture
+        .app
+        .view
+        .dimension_edit
+        .as_mut()
+        .unwrap()
+        .dimension
+        .name = "Sport".into();
+    fixture.click("保存维度");
+    assert!(fixture.app.view.dimension_edit.is_none());
+    let saved =
+        TagStore::load_project_readonly(fixture.app.controller.model.tag_path.as_ref().unwrap())
+            .unwrap();
+    assert_eq!(saved.dimensions[0].name, "Sport");
+    assert_eq!(saved.dimensions[0].id, TagTree::Category);
+    assert_eq!(saved.rules.len(), 5);
+    assert_eq!(
+        saved.marks[PathBuf::from("clip.mov").as_path()].category,
+        [10, 11, 12]
+    );
+    assert_eq!(
+        saved.display_label(PathBuf::from("clip.mov").as_path()),
+        Some("Preserved label")
+    );
+
+    let before = fixture.database_bytes();
+    fixture.click("重命名维度");
+    fixture
+        .app
+        .view
+        .dimension_edit
+        .as_mut()
+        .unwrap()
+        .dimension
+        .name = "Stale".into();
+    fixture.app.controller.model.tags.rules[0].order += 1;
+    fixture.click("保存维度");
+    assert_eq!(
+        fixture.app.controller.model.message,
+        "标签规则已更新，请重新加载"
+    );
+    assert_eq!(fixture.database_bytes(), before);
+    fixture.app.controller.model.scan_generation += 1;
+    fixture.frame(vec![]);
+    assert!(fixture.app.view.dimension_edit.is_none());
+}
+
+#[test]
 fn native_tag_merge_requires_confirmation_and_preserves_cancelled_draft() {
     let mut fixture = Fixture::new();
     let before = fixture.database_bytes();
@@ -126,7 +191,7 @@ fn native_tag_merge_requires_confirmation_and_preserves_cancelled_draft() {
     assert!(fixture.app.view.tag_merge_confirmation.is_none());
     assert!(fixture.app.controller.model.draft_rule.name.is_empty());
     let saved =
-        TagStore::load_sqlite_readonly(fixture.app.controller.model.tag_path.as_ref().unwrap())
+        TagStore::load_project_readonly(fixture.app.controller.model.tag_path.as_ref().unwrap())
             .unwrap();
     assert_eq!(saved.rules.len(), 3);
     assert_eq!(

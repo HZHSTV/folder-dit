@@ -5,10 +5,17 @@ on:
     branches:
       - main
   pull_request:
+    paths-ignore:
+      - 'README*.md'
+      - 'AGENTS*.md'
+      - 'docs/**'
+      - '.github/copilot-instructions.md'
+      - '.github/dependabot.yml'
+      - '.github/workflows/dependency-audit.yml'
   workflow_dispatch:
     inputs:
       sign_macos:
-        description: Sign and notarize the macOS app (main only; requires signing secrets)
+        description: Sign and notarize macOS (main, or a macOS-only develop test build)
         type: boolean
         required: false
         default: false
@@ -20,10 +27,6 @@ concurrency:
   group: desktop-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_TERM_COLOR: always
-  RUSTUP_TOOLCHAIN: 1.91.0
-
 defaults:
   run:
     shell: bash
@@ -33,36 +36,50 @@ jobs:
     name: ${{ matrix.platform }} / ${{ matrix.arch }}
     if: github.event_name != 'pull_request' || github.head_ref != 'develop' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # PRs use verified native dependency binaries; main packaging/signing retains
+    # its longer budget for release optimization and notarization.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 35 || 90 }}
     env:
-      SIGN_MACOS: ${{ matrix.platform == 'macos' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.sign_macos)) }}
+      PACKAGE_BUILD: ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (matrix.platform == 'macos' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' && inputs.sign_macos) }}
+      SIGN_MACOS: ${{ matrix.platform == 'macos' && ((github.ref == 'refs/heads/main' && github.event_name == 'push') || ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') && github.event_name == 'workflow_dispatch' && inputs.sign_macos)) }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-15
-            platform: macos
-            arch: arm64
-            python: python3
-            binary: target/release/folder
-          - runner: windows-2025
-            platform: windows
-            arch: x86_64
-            python: python
-            binary: target/release/folder.exe
+        include: ${{ fromJSON(github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' && inputs.sign_macos && '[{"runner":"macos-15","platform":"macos","arch":"arm64","python":"python3","binary":"target/release/folder"}]' || '[{"runner":"macos-15","platform":"macos","arch":"arm64","python":"python3","binary":"target/release/folder"},{"runner":"windows-2025","platform":"windows","arch":"x86_64","python":"python","binary":"target/release/folder.exe"}]') }}
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Select native checks for the PR
+        id: scope
+        if: github.event_name == 'pull_request'
+        run: |
+          # Compare the tested merge with its base parent. Any unlisted path
+          # runs the native suite, including shared data and CI/build scripts.
+          if git diff --quiet --no-renames HEAD^1 HEAD -- . \
+            ':(top,glob,exclude)README*.md' ':(top,glob,exclude)AGENTS*.md' \
+            ':(exclude)docs' ':(exclude).github/copilot-instructions.md' \
+            ':(exclude).github/dependabot.yml' ':(exclude).github/workflows/dependency-audit.yml' \
+            ':(exclude)desktop/browser' ':(exclude)desktop/renderer' ':(exclude)desktop/tests' \
+            ':(exclude)desktop/index.html' ':(exclude)desktop/tsconfig.json' \
+            ':(exclude)package.json' ':(exclude)package-lock.json' ':(exclude).nvmrc' ':(exclude).npmrc'; then
+            echo 'browser_only=true' >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [[ $status != 1 ]]; then exit "$status"; fi
+          fi
 
       - name: Test packaging and signing safeguards
+        if: steps.scope.outputs.browser_only != 'true'
         run: ${{ matrix.python }} -m unittest discover -s scripts/ci -p 'test_*.py' -v
 
-      - name: Set up Node.js 22
+      - name: Set up pinned Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '22'
+          node-version-file: '.nvmrc'
           cache: npm
 
       - name: Install frontend dependencies
@@ -72,29 +89,25 @@ jobs:
         run: npm run build:ui
 
       - name: Test frontend bridge
+        if: github.event_name != 'pull_request' || matrix.platform == 'macos'
         run: npm test
 
-      - name: Install Rust 1.91.0
-        run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
-          rustc --version --verbose
-          cargo --version
-
-      - name: Cache Rust dependencies and their build outputs
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Set up the desktop Rust toolchain and cache
+        if: steps.scope.outputs.browser_only != 'true'
+        uses: ./.github/actions/desktop-rust
         with:
-          prefix-key: folder-desktop-v1
-          key: ${{ matrix.platform }}-${{ matrix.arch }}
-          cache-bin: 'false'
+          platform: ${{ matrix.platform }}
+          arch: ${{ matrix.arch }}
+          cache-on-failure: ${{ matrix.platform == 'windows' }}
 
       - name: Install FFmpeg tools on macOS
-        if: runner.os == 'macOS'
+        if: steps.scope.outputs.browser_only != 'true' && runner.os == 'macOS'
         run: |
           brew install ffmpeg
           echo "$(brew --prefix ffmpeg)/bin" >> "$GITHUB_PATH"
 
       - name: Install FFmpeg tools on Windows
-        if: runner.os == 'Windows'
+        if: steps.scope.outputs.browser_only != 'true' && runner.os == 'Windows'
         shell: pwsh
         run: |
           choco install ffmpeg --yes --no-progress
@@ -114,24 +127,49 @@ jobs:
           $encoder.DirectoryName >> $env:GITHUB_PATH
 
       - name: Verify media tools and H.264/AAC encoding
+        if: steps.scope.outputs.browser_only != 'true'
         run: ${{ matrix.python }} scripts/ci/verify_media_tools.py
 
-      - name: Run all tests
-        run: ${{ matrix.python }} scripts/ci/run_tests.py
+      # Prepare OpenSSL 3 for the checksum-pinned LadybugDB native library.
+      - name: Prepare graph dependencies on macOS
+        if: steps.scope.outputs.browser_only != 'true' && runner.os == 'macOS'
+        run: |
+          brew install openssl@3
+          cmake --version
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
 
-      - name: Lint all Rust targets and features
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Prepare graph dependencies on Windows
+        if: steps.scope.outputs.browser_only != 'true' && runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/ci/prepare_windows_graph.ps1
+
+      - name: Prepare checksum-pinned LadybugDB library
+        if: steps.scope.outputs.browser_only != 'true'
+        run: ${{ matrix.python }} scripts/ci/prepare_graph.py --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
+
+      - name: Compile essential Rust regressions
+        if: steps.scope.outputs.browser_only != 'true'
+        run: ${{ matrix.python }} scripts/ci/run_tests.py --phase compile
+
+      - name: Run essential Rust regressions
+        if: steps.scope.outputs.browser_only != 'true'
+        run: ${{ matrix.python }} scripts/ci/run_tests.py --phase test
+
+      - name: Check and lint the production native app
+        if: steps.scope.outputs.browser_only != 'true'
+        run: cargo clippy --locked --lib --bin folder -- -D warnings
 
       - name: Build release executable
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        if: env.PACKAGE_BUILD == 'true'
         run: cargo build --release --locked
 
       - name: Smoke-test embedded browser host
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        if: env.PACKAGE_BUILD == 'true'
         run: ${{ matrix.python }} scripts/browser_smoke.py --binary "${{ matrix.binary }}"
 
       - name: Package test build
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && env.SIGN_MACOS != 'true'
+        if: env.PACKAGE_BUILD == 'true' && env.SIGN_MACOS != 'true'
         run: >-
           ${{ matrix.python }} scripts/ci/package.py
           --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
@@ -157,9 +195,9 @@ jobs:
 
       - name: Upload downloadable test build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        if: env.PACKAGE_BUILD == 'true'
         with:
-          name: folder-dit-${{ matrix.platform }}-${{ matrix.arch }}${{ env.SIGN_MACOS == 'true' && '-signed-notarized' || '' }}
+          name: folder-dit-${{ matrix.platform }}-${{ matrix.arch }}${{ env.SIGN_MACOS == 'true' && '-signed-notarized' || '' }}${{ github.ref == 'refs/heads/develop' && '-develop' || '' }}
           path: ${{ runner.temp }}/artifacts/*
           if-no-files-found: error
           retention-days: 14

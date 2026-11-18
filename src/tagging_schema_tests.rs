@@ -32,6 +32,7 @@ fn duplicate_siblings_reject_new_writes_but_legacy_merges_preserve_endpoints() {
         TagMark {
             category: vec![50, 51, 52],
             shot: vec![],
+            ..TagMark::default()
         },
     );
     store.marks.insert(
@@ -39,6 +40,7 @@ fn duplicate_siblings_reject_new_writes_but_legacy_merges_preserve_endpoints() {
         TagMark {
             category: vec![root, child],
             shot: vec![],
+            ..TagMark::default()
         },
     );
     store
@@ -108,8 +110,8 @@ fn preset_rules_remap_ids_by_hierarchy_and_reject_conflicts_atomically() {
     let before = store.rules.clone();
     for invalid in [
         vec![rule(1, None, "New", Some("A"))],
-        vec![rule(1, None, "Reserved", Some("I"))],
-        vec![rule(1, None, "Reserved", Some("O"))],
+        vec![rule(1, None, "Reserved", Some("Ctrl+I"))],
+        vec![rule(1, None, "Reserved", Some("Cmd+O"))],
         vec![
             rule(1, Some(2), "Cycle", None),
             rule(2, Some(1), "Cycle2", None),
@@ -551,6 +553,7 @@ fn parent_insert_order_does_not_change_tree_membership() {
         TagMark {
             category: vec![9, 1],
             shot: vec![],
+            ..TagMark::default()
         },
     );
     store.save_sqlite_refresh(&fixture.database()).unwrap();

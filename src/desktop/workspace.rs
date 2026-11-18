@@ -1,5 +1,8 @@
 //! Native rendering of the web workspace's five panels and layout presets.
 use super::*;
+
+const ROW_MINIMUMS: [f32; 3] = [200., 124., 140.];
+const COLUMN_MINIMUM: f32 = 220.;
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 
 fn visible_fractions<const N: usize>(fractions: [f32; N], visible: [bool; N]) -> [f32; N] {
@@ -15,6 +18,26 @@ fn visible_fractions<const N: usize>(fractions: [f32; N], visible: [bool; N]) ->
             0.
         }
     })
+}
+
+fn fitted_fractions<const N: usize>(
+    fractions: [f32; N],
+    visible: [bool; N],
+    minimums: [f32; N],
+) -> [f32; N] {
+    let mut fitted = visible_fractions(fractions, visible);
+    let minimums = std::array::from_fn::<_, N, _>(|i| if visible[i] { minimums[i] } else { 0. });
+    for i in 0..N {
+        fitted[i] = fitted[i].max(minimums[i]);
+    }
+    let overflow = fitted.iter().sum::<f32>() - 1.;
+    let slack: f32 = (0..N).map(|i| fitted[i] - minimums[i]).sum();
+    if overflow > 0. && slack > 0. {
+        for i in 0..N {
+            fitted[i] -= overflow.min(slack) * (fitted[i] - minimums[i]) / slack;
+        }
+    }
+    fitted
 }
 
 fn resized_rows(mut fractions: [f32; 3], visible: [bool; 3], sizes: &[f32]) -> Option<[f32; 3]> {
@@ -42,38 +65,215 @@ fn resized_rows(mut fractions: [f32; 3], visible: [bool; 3], sizes: &[f32]) -> O
     Some(fractions)
 }
 
-pub(super) fn apply_theme(cx: &mut App) {
-    // Keep these colors aligned with desktop/renderer/styles.css.
-    let theme = Theme::global_mut(cx);
-    let dark = theme.mode == ThemeMode::Dark;
-    let color = |light, dark_value| rgb(if dark { dark_value } else { light }).into();
-    theme.font_size = px(13.);
-    theme.radius = px(4.);
-    theme.background = color(0xffffff, 0x151921);
-    theme.foreground = color(0x202b3b, 0xe3e7ee);
-    theme.border = color(0xd6dde8, 0x2d3542);
-    theme.input = theme.border;
-    theme.muted_foreground = color(0x52647b, 0x92a1b6);
-    theme.secondary = color(0xf7f9fc, 0x171b23);
-    theme.secondary_foreground = theme.foreground;
-    theme.secondary_hover = color(0xedf3fb, 0x1d2633);
-    theme.accent = color(0xdce9fc, 0x21334c);
-    theme.accent_foreground = theme.foreground;
-    theme.primary = color(0x255bb4, 0x467cca);
-    theme.primary_foreground = rgb(0xffffff).into();
-    theme.popover = theme.background;
-    theme.popover_foreground = theme.foreground;
-    theme.colors.list = theme.background;
-    theme.list_hover = theme.secondary_hover;
-    theme.selection = theme.accent;
+pub(super) fn apply_theme(cx: &mut App, ui_scale: f32) {
+    // Updating through Theme keeps component tokens and Base controls in sync.
+    Theme::update(cx, |theme| {
+        let dark = theme.mode == ThemeMode::Dark;
+        let c = |name| colors::color(name, dark);
+        // GPUI Kit's root plugin applies this font size to the window's rem size.
+        theme.font_size = px(16. * ui_scale);
+        theme.radius = px(4.);
+        theme.background = c("surface");
+        theme.foreground = c("text");
+        theme.border = c("border");
+        theme.input = c("border-strong");
+        theme.ring = c("focus");
+        theme.muted_foreground = c("text-muted");
+        theme.secondary = c("surface-toolbar");
+        theme.secondary_foreground = c("text");
+        theme.secondary_hover = c("surface-hover");
+        theme.secondary_active = c("surface-selected");
+        theme.accent = c("surface-selected");
+        theme.accent_foreground = c("text");
+        theme.primary = c("primary");
+        theme.primary_hover = c("primary-hover");
+        theme.primary_active = c("primary-active");
+        theme.primary_foreground = c("primary-text");
+        theme.button = c("surface");
+        theme.button_hover = c("surface-hover");
+        theme.button_active = c("surface-selected");
+        theme.button_foreground = c("text");
+        theme.button_primary = c("primary");
+        theme.button_primary_hover = c("primary-hover");
+        theme.button_primary_active = c("primary-active");
+        theme.button_primary_foreground = c("primary-text");
+        theme.button_secondary = c("surface-toolbar");
+        theme.button_secondary_hover = c("surface-hover");
+        theme.button_secondary_active = c("surface-selected");
+        theme.button_secondary_foreground = c("text");
+        theme.danger = c("error");
+        theme.button_danger = c("danger");
+        theme.button_danger_hover = c("danger-hover");
+        theme.button_danger_active = c("danger");
+        theme.button_danger_foreground = c("danger-text");
+        theme.success = c("success");
+        theme.warning = c("warning");
+        theme.link = c("accent");
+        theme.link_hover = c("accent");
+        theme.link_active = c("accent");
+        theme.popover = c("surface");
+        theme.popover_foreground = c("text");
+        theme.colors.list = c("surface");
+        theme.list_hover = c("surface-hover");
+        theme.list_active = c("surface-selected");
+        theme.list_active_border = c("focus");
+        theme.selection = c("surface-selected");
+        theme.scrollbar_thumb = c("border-strong");
+        theme.scrollbar_thumb_hover = c("graphic");
+    });
 }
 
 impl Desktop {
+    fn compact_workspace(&self, window: &Window) -> bool {
+        let size = window.viewport_size();
+        let minimum_height = ROW_MINIMUMS
+            .iter()
+            .enumerate()
+            .filter_map(|(i, height)| {
+                let shown = match i {
+                    0 => self.visible[0] || self.visible[1],
+                    1 => self.visible[2],
+                    _ => self.visible[3] || self.visible[4],
+                };
+                shown.then_some(height * self.ui_scale)
+            })
+            .sum::<f32>();
+        size.width.as_f32() < 900. * self.ui_scale
+            || size.height.as_f32() < 620. * self.ui_scale
+            || self
+                .workspace_size
+                .is_some_and(|size| size.height.as_f32() < minimum_height)
+    }
+
+    pub(super) fn layout_controls(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        if self.compact_workspace(window) {
+            let message = self.t(
+                "Panels are stacked to fit this window. Enlarge the window or reduce UI scale to adjust their dividers.",
+                "面板已纵向排列以适应此窗口。请放大窗口或降低界面缩放比例，再调整面板分隔线。",
+            );
+            return div().v_flex().gap_4().child(
+                div()
+                    .id("stacked-layout-help")
+                    .role(Role::Paragraph)
+                    .aria_label(message)
+                    .child(message),
+            );
+        }
+        let (base, top, bottom) = match self.preset {
+            1 => ([0.68, 0.12, 0.20], 0.68, 0.58),
+            2 => ([0.40, 0.12, 0.48], 0.45, 0.70),
+            _ => ([0.56, 0.16, 0.28], 0.50, 0.58),
+        };
+        let weights = self.row_fractions.unwrap_or(base);
+        let visible = [
+            self.visible[0] || self.visible[1],
+            self.visible[2],
+            self.visible[3] || self.visible[4],
+        ];
+        let active: Vec<_> = (0..3).filter(|i| visible[*i]).collect();
+        let size = self.workspace_size.unwrap_or(window.viewport_size());
+        let height = size.height.as_f32().max(1.);
+        let minimum = ROW_MINIMUMS.map(|size| size * self.ui_scale / height);
+        let rows = fitted_fractions(weights, visible, minimum);
+        let mut content = div().v_flex().gap_4().child(self.t(
+            "Adjust panels without dragging. Each button changes the boundary by 1%.",
+            "无需拖动即可调整面板。每次点击将分隔线移动 1%。",
+        ));
+        for pair in active.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let name = [
+                self.t("Preview and library", "预览与素材管理"),
+                self.t("Media strip", "素材串"),
+                self.t("Classification and information", "分类与素材信息"),
+            ][a];
+            let mut row = div().h_flex().flex_wrap().gap_2().child(
+                div()
+                    .flex_1()
+                    .child(format!("{name}: {:.0}%", rows[a] * 100.)),
+            );
+            for (key, label, delta) in [
+                ("less", self.t("Smaller", "缩小"), -0.01_f32),
+                ("more", self.t("Larger", "放大"), 0.01),
+            ] {
+                let lower = minimum[a] - rows[a];
+                let upper = rows[b] - minimum[b];
+                let movement = if lower <= upper {
+                    delta.clamp(lower, upper)
+                } else {
+                    0.
+                };
+                row = row.child(
+                    Button::new(SharedString::from(format!("row-{a}-{key}")))
+                        .label(label)
+                        .accessibility_label(format!("{name}: {label}"))
+                        .disabled(movement.abs() < 0.0001 || movement.signum() != delta.signum())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut next = rows;
+                            next[a] += movement;
+                            next[b] -= movement;
+                            let sizes: Vec<_> =
+                                (0..3).filter(|i| visible[*i]).map(|i| next[i]).collect();
+                            this.row_fractions = resized_rows(weights, visible, &sizes);
+                            this.layout_epoch += 1;
+                            cx.notify();
+                        })),
+                );
+            }
+            content = content.child(row);
+        }
+        let minimum = (COLUMN_MINIMUM * self.ui_scale / size.width.as_f32().max(1.)).min(0.5);
+        for (index, name, initial, shown) in [
+            (
+                0,
+                self.t("Preview width", "预览宽度"),
+                top,
+                self.visible[0] && self.visible[1],
+            ),
+            (
+                1,
+                self.t("Classification width", "分类宽度"),
+                bottom,
+                self.visible[3] && self.visible[4],
+            ),
+        ] {
+            if !shown {
+                continue;
+            }
+            let fraction = self.column_fractions[index]
+                .unwrap_or(initial)
+                .clamp(minimum, 1. - minimum);
+            let mut row = div().h_flex().flex_wrap().gap_2().child(
+                div()
+                    .flex_1()
+                    .child(format!("{name}: {:.0}%", fraction * 100.)),
+            );
+            for (key, label, delta) in [
+                ("less", self.t("Smaller", "缩小"), -0.01),
+                ("more", self.t("Larger", "放大"), 0.01),
+            ] {
+                let next = (fraction + delta).clamp(minimum, 1. - minimum);
+                row = row.child(
+                    Button::new(SharedString::from(format!("column-{index}-{key}")))
+                        .label(label)
+                        .accessibility_label(format!("{name}: {label}"))
+                        .disabled((next - fraction).abs() < 0.0001)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.column_fractions[index] = Some(next);
+                            this.layout_epoch += 1;
+                            cx.notify();
+                        })),
+                );
+            }
+            content = content.child(row);
+        }
+        content
+    }
+
     pub(super) fn heading(&self, title: impl Into<SharedString>, cx: &App) -> Div {
         div()
             .h_flex()
             .flex_none()
-            .h(px(36.))
+            .min_h(rems(36. / 16.))
             .px_3()
             .gap_2()
             .border_b_1()
@@ -82,8 +282,83 @@ impl Desktop {
             .child(title.into())
     }
     pub(super) fn workspace(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let size = window.viewport_size();
-        let height = (size.height - px(64.)).max(px(400.));
+        if !self.visible.iter().any(|visible| *visible) {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Button::new("restore-layout")
+                        .label(self.t("Restore default layout", "恢复默认布局"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.visible = [true; 5];
+                            this.preset = 0;
+                            this.row_fractions = None;
+                            this.column_fractions = [None, None];
+                            this.layout_epoch += 1;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element();
+        }
+        let size = self.workspace_size.unwrap_or(window.viewport_size());
+        // At enlarged interface sizes, stack panels and scroll the workspace.
+        // Fit the preview to the viewport instead of doubling its outer height.
+        if self.compact_workspace(window) {
+            let available = size.height.as_f32().max(320.);
+            let preview_height =
+                available.max((if self.range_open { 330. } else { 260. }) * self.ui_scale);
+            let library_height = available.max(300. * self.ui_scale);
+            return div()
+                .id("compact-workspace")
+                .size_full()
+                .overflow_y_scroll()
+                .v_flex()
+                .gap_2()
+                .when(self.visible[0], |view| {
+                    view.child(
+                        div()
+                            .h(px(preview_height))
+                            .flex_none()
+                            .child(self.preview_panel(cx)),
+                    )
+                })
+                .when(self.visible[1], |view| {
+                    view.child(
+                        div()
+                            .h(px(library_height))
+                            .flex_none()
+                            .child(self.library(cx)),
+                    )
+                })
+                .when(self.visible[2], |view| {
+                    view.child(
+                        div()
+                            .h(rems(136. / 16.))
+                            .flex_none()
+                            .child(self.filmstrip(cx)),
+                    )
+                })
+                .when(self.visible[3], |view| {
+                    view.child(
+                        div()
+                            .h(px(available.max(240. * self.ui_scale)))
+                            .flex_none()
+                            .child(self.tags(cx)),
+                    )
+                })
+                .when(self.visible[4], |view| {
+                    view.child(
+                        div()
+                            .h(px(available.max(240. * self.ui_scale)))
+                            .flex_none()
+                            .child(self.metadata(cx)),
+                    )
+                })
+                .into_any_element();
+        }
+        let height = size.height.max(px(1.));
         let (rows, top, bottom) = match self.preset {
             1 => ([0.68, 0.12, 0.20], 0.68, 0.58),
             2 => ([0.40, 0.12, 0.48], 0.45, 0.70),
@@ -95,11 +370,25 @@ impl Desktop {
             self.visible[2],
             self.visible[3] || self.visible[4],
         ];
-        let rows = visible_fractions(row_weights, visible_rows);
+        let rows = fitted_fractions(
+            row_weights,
+            visible_rows,
+            ROW_MINIMUMS.map(|size| size * self.ui_scale / height.as_f32()),
+        );
         let top = self.column_fractions[0].unwrap_or(top);
         let bottom = self.column_fractions[1].unwrap_or(bottom);
-        let top = visible_fractions([top, 1. - top], [self.visible[0], self.visible[1]]);
-        let bottom = visible_fractions([bottom, 1. - bottom], [self.visible[3], self.visible[4]]);
+        let column_minimum =
+            (COLUMN_MINIMUM * self.ui_scale / size.width.as_f32().max(1.)).min(0.5);
+        let top = fitted_fractions(
+            [top, 1. - top],
+            [self.visible[0], self.visible[1]],
+            [column_minimum; 2],
+        );
+        let bottom = fitted_fractions(
+            [bottom, 1. - bottom],
+            [self.visible[3], self.visible[4]],
+            [column_minimum; 2],
+        );
         let id =
             |name| ElementId::Name(SharedString::from(format!("{name}-{}", self.layout_epoch)));
         let mut group = v_resizable(id("rows")).on_resize(cx.listener(
@@ -128,7 +417,7 @@ impl Desktop {
                 pair = pair.child(
                     resizable_panel()
                         .size(size.width * top[0])
-                        .size_range(px(220.)..Pixels::MAX)
+                        .size_range(px(COLUMN_MINIMUM * self.ui_scale)..Pixels::MAX)
                         .child(self.preview_panel(cx)),
                 );
             }
@@ -136,14 +425,14 @@ impl Desktop {
                 pair = pair.child(
                     resizable_panel()
                         .size(size.width * top[1])
-                        .size_range(px(220.)..Pixels::MAX)
+                        .size_range(px(COLUMN_MINIMUM * self.ui_scale)..Pixels::MAX)
                         .child(self.library(cx)),
                 );
             }
             group = group.child(
                 resizable_panel()
                     .size(height * rows[0])
-                    .size_range(px(200.)..Pixels::MAX)
+                    .size_range(px(ROW_MINIMUMS[0] * self.ui_scale)..Pixels::MAX)
                     .child(pair),
             );
         }
@@ -151,7 +440,7 @@ impl Desktop {
             group = group.child(
                 resizable_panel()
                     .size(height * rows[1])
-                    .size_range(px(104.)..Pixels::MAX)
+                    .size_range(px(ROW_MINIMUMS[1] * self.ui_scale)..Pixels::MAX)
                     .child(self.filmstrip(cx)),
             );
         }
@@ -168,7 +457,7 @@ impl Desktop {
                 pair = pair.child(
                     resizable_panel()
                         .size(size.width * bottom[0])
-                        .size_range(px(220.)..Pixels::MAX)
+                        .size_range(px(COLUMN_MINIMUM * self.ui_scale)..Pixels::MAX)
                         .child(self.tags(cx)),
                 );
             }
@@ -176,36 +465,16 @@ impl Desktop {
                 pair = pair.child(
                     resizable_panel()
                         .size(size.width * bottom[1])
-                        .size_range(px(220.)..Pixels::MAX)
+                        .size_range(px(COLUMN_MINIMUM * self.ui_scale)..Pixels::MAX)
                         .child(self.metadata(cx)),
                 );
             }
             group = group.child(
                 resizable_panel()
                     .size(height * rows[2])
-                    .size_range(px(140.)..Pixels::MAX)
+                    .size_range(px(ROW_MINIMUMS[2] * self.ui_scale)..Pixels::MAX)
                     .child(pair),
             );
-        }
-        if !self.visible.iter().any(|visible| *visible) {
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    Button::new("restore-layout")
-                        .label(self.t("Restore default layout", "恢复默认布局"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.visible = [true; 5];
-                            this.preset = 0;
-                            this.row_fractions = None;
-                            this.column_fractions = [None, None];
-                            this.layout_epoch += 1;
-                            cx.notify();
-                        })),
-                )
-                .into_any_element();
         }
         group.into_any_element()
     }
@@ -246,11 +515,12 @@ impl Desktop {
         {
             let width = self.strip_scroll.bounds().size.width.as_f32();
             let left = -self.strip_scroll.offset().x.as_f32();
-            let x = position as f32 * 140.;
+            let stride = self.strip_item_stride();
+            let x = position as f32 * stride;
             let next = if x < left {
                 x
-            } else if x + 140. > left + width {
-                (x + 140. - width).max(0.)
+            } else if x + stride > left + width {
+                (x + stride - width).max(0.)
             } else {
                 left
             };
@@ -313,7 +583,7 @@ pub(super) fn path_components(item: &Value) -> Vec<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{resized_rows, visible_fractions};
+    use super::{COLUMN_MINIMUM, ROW_MINIMUMS, fitted_fractions, resized_rows, visible_fractions};
 
     #[test]
     fn visible_panels_fill_their_container() {
@@ -327,6 +597,28 @@ mod tests {
             for (fraction, shown) in fractions.into_iter().zip(visible) {
                 assert_eq!(fraction > 0., shown);
             }
+        }
+        // Reduced content height (for example a warning banner) must not make
+        // the size dialog report proportions the rendered panels will clamp.
+        for (height, scale) in [(500., 1.), (700., 1.25), (1000., 2.)] {
+            for visible in [[true; 3], [true, false, true]] {
+                let minimums = ROW_MINIMUMS.map(|size| size * scale / height);
+                let rows = fitted_fractions([0.68, 0.12, 0.20], visible, minimums);
+                assert!((rows.iter().sum::<f32>() - 1.).abs() < 0.0001);
+                for i in 0..3 {
+                    if visible[i] {
+                        assert!(rows[i] * height + 0.001 >= ROW_MINIMUMS[i] * scale);
+                    } else {
+                        assert_eq!(rows[i], 0.);
+                    }
+                }
+            }
+        }
+        for (width, scale) in [(901., 1.), (1801., 2.)] {
+            let columns =
+                fitted_fractions([0.9, 0.1], [true; 2], [COLUMN_MINIMUM * scale / width; 2]);
+            assert!(columns[1] * width + 0.001 >= COLUMN_MINIMUM * scale);
+            assert!((columns.iter().sum::<f32>() - 1.).abs() < 0.0001);
         }
     }
 

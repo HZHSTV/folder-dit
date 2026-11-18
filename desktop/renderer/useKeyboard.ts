@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import type { AppState } from "../shared/protocol";
+import type { AppState, TagTree } from "../shared/protocol";
 import type { Send } from "./useBackend";
 import { guestCommand, keyboardAction } from "./keyboard";
 
@@ -8,6 +8,7 @@ export function useKeyboard(
   dialogOpen: boolean,
   send: Send,
   isHost = true,
+  activeDimension: TagTree = "category",
 ) {
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
@@ -32,21 +33,26 @@ export function useKeyboard(
         tapePlayable: state.preferences.playbackMode === "source_tape" && state.sourceTape.segments.length > 0,
         playing: state.preview.playing,
         shortcuts: new Set(
-          state.rules.flatMap((rule) => (rule.shortcut ? [rule.shortcut] : [])),
+          state.rules.filter((rule) => rule.tree === activeDimension).flatMap((rule) => (rule.shortcut ? [rule.shortcut] : [])),
         ),
       });
       if (!action) return;
       event.preventDefault();
       if (action.command) {
-        const command = isHost ? action.command : guestCommand(action.command, {
+        const actionCommand = action.command;
+        const scoped = actionCommand.type === "shortcut" && !/^(Ctrl|Cmd)\+[RDIO]$/.test(actionCommand.key)
+          ? state.rules.find((r) => r.tree === activeDimension && r.shortcut === (actionCommand.type === "shortcut" ? actionCommand.key : ""))
+          : undefined;
+        const resolved = scoped ? { type: "apply_tag" as const, id: scoped.id } : action.command;
+        const command = isHost ? resolved : guestCommand(resolved, {
           video,
           duration: state.preview.duration,
-          rules: state.rules,
+          rules: state.rules.filter((r) => r.tree === activeDimension),
         });
         if (command) void send(command);
       }
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [state, dialogOpen, send, isHost]);
+  }, [state, dialogOpen, send, isHost, activeDimension]);
 }

@@ -517,6 +517,8 @@ test('guests may seek the Source Tape but cannot change its saved playback mode'
   await until(() => ready);
   await assert.rejects(client.command({ type: 'playback_mode', mode: 'source_tape' }), /主机/);
   await assert.rejects(client.command({ type: 'idle_delay', seconds: 15 }), /主机/);
+  await assert.rejects(client.command({ type: 'toggle_preview_mute' }), /主机/);
+  await assert.rejects(client.command({ type: 'preview_volume', volume: 75 }), /主机/);
   await client.command({ type: 'source_tape_seek', seconds: 2.5, revision });
   assert.deepEqual(requests.map((value) => value.command), [{ type: 'source_tape_seek', seconds: 2.5, revision }]);
 });
@@ -535,7 +537,7 @@ test('invalid Source Tape coordinates, missing revisions, and unknown modes fail
   assert.equal(writes, 0);
 });
 
-test('background idle delay validates integer bounds before sending host preferences', async (t) => {
+test('idle delay and preview volume validate integer bounds before sending host preferences', async (t) => {
   const commands: unknown[] = [];
   const client = createBrowserClient({ token: 'host-token', pollInterval: 1000, fetch: async (url, init) => {
     if (String(url).startsWith('/api/poll')) return response({ revision: 1, state: state(1), images: [], error: null });
@@ -545,6 +547,9 @@ test('background idle delay validates integer bounds before sending host prefere
   t.after(() => client.dispose());
   for (const seconds of [0, 4, 3601, 15.5, NaN, Infinity]) {
     await assert.rejects(client.command({ type: 'idle_delay', seconds }), /5 到 3600/);
+  }
+  for (const volume of [-1, 101, 2.5, NaN, Infinity]) {
+    await assert.rejects(client.command({ type: 'preview_volume', volume }), /0 到 100/);
   }
   assert.deepEqual(commands, []);
   for (const seconds of [5, 15, 3600]) await client.command({ type: 'idle_delay', seconds });

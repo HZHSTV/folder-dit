@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, KeyboardEvent, ReactNode, SetStateAction } from "react";
-import { Button, Empty, Splitter } from "antd";
+import { Button, Empty, InputNumber, Modal, Splitter } from "antd";
 import { useI18n } from "../i18n";
 import {
   createWorkspaceLayout,
@@ -155,4 +155,51 @@ export function Workspace({ layout, setLayout, panels }: Props) {
       {rows.map((id, index) => <Splitter.Panel key={id} min={`${WORKSPACE_ROW_MIN[id]}%`} size={`${sizes[index]}%`}>{row(id)}</Splitter.Panel>)}
     </Splitter>
   </div>;
+}
+
+/** Pointer and keyboard alternative to dragging the workspace separators. */
+export function WorkspaceSizes({ layout, setLayout, open, close }: Omit<Props, "panels"> & { open: boolean; close: () => void }) {
+  const { t, locale } = useI18n();
+  const id = useId();
+  const compact = useCompactWorkspace();
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    if (!open) return;
+    const preview = document.querySelector<HTMLElement>("#workspace-page-preview");
+    const container = preview?.parentElement;
+    if (!preview || !container) return;
+    // Preview is display:none on other tabs. Its parent still has the width
+    // it will receive on return, including the Preview panel's inner padding.
+    const update = () => {
+      const style = getComputedStyle(preview);
+      setWidth(Math.max(0, container.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)));
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(container);
+    update();
+    return () => observer.disconnect();
+  }, [open]);
+  const minimum = width > 0 ? Math.min(50, WORKSPACE_COLUMN_MIN / width * 100) : 50;
+  const rows = visibleWorkspaceRows(layout);
+  const sizes = visibleWorkspaceSizes(layout);
+  return <Modal title={locale === "en" ? "Panel sizes" : "面板大小"} open={open} onCancel={close} footer={<Button onClick={close}>{t("完成")}</Button>}>
+    <div className="settings-form">
+      {compact && <p>{locale === "en" ? "Panels are stacked at this window width. Widen the window to adjust panel sizes." : "当前窗口宽度下，面板已纵向排列。请加宽窗口后调整面板大小。"}</p>}
+      {rows.slice(0, -1).map((row, index) => <label key={row} className="setting-row" htmlFor={`${id}-row-${row}`}><span>{t(rowNames[row])} (%)</span>
+        <InputNumber id={`${id}-row-${row}`} disabled={compact} value={Math.round(sizes[index])} min={WORKSPACE_ROW_MIN[row]} max={sizes[index] + sizes[index + 1] - WORKSPACE_ROW_MIN[rows[index + 1]]} step={1}
+          onChange={(value) => { if (value !== null) setLayout((previous) => {
+            const current = visibleWorkspaceSizes(previous);
+            return resizeWorkspaceRows(previous, moveWorkspaceDivider(current, index, value - current[index], rows.map((r) => WORKSPACE_ROW_MIN[r])));
+          }); }} />
+      </label>)}
+      {(["top", "bottom"] as const).map((group) => <label key={group} className="setting-row" htmlFor={`${id}-${group}`}><span>{t(group === "top" ? "预览" : "分类操作区")} (%)</span>
+        <InputNumber id={`${id}-${group}`} value={visibleWorkspaceColumnSize(layout[group], width)} min={minimum} max={100 - minimum} precision={2} step={1}
+          disabled={compact || width <= 0 || !(group === "top" ? layout.visible.preview && layout.visible.library : layout.visible.classification && layout.visible.information)}
+          onChange={(value) => { if (value !== null) setLayout((previous) => {
+            const bounded = visibleWorkspaceColumnSize(value, width);
+            return resizeWorkspaceColumns(previous, group, [bounded, 100 - bounded]);
+          }); }} />
+      </label>)}
+    </div>
+  </Modal>;
 }

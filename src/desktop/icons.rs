@@ -28,17 +28,23 @@ impl IconNamed for TransportIcon {
     }
 }
 
+gpui_component_assets::icon_assets!(PreviewAudioIcons, [VolumeX, Volume2]);
+
 pub(super) struct DesktopAssets;
 impl AssetSource for DesktopAssets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         if let Some((_, bytes)) = ICONS.iter().find(|(name, _)| *name == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
+        if let Some(bytes) = PreviewAudioIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
         gpui_component_assets::Assets.load(path)
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
         let mut entries = gpui_component_assets::Assets.list(path)?;
+        entries.extend(PreviewAudioIcons.list(path)?);
         entries.extend(
             ICONS
                 .iter()

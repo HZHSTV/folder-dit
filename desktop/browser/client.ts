@@ -29,6 +29,7 @@ interface ClientOptions {
   token: string;
   fetch: typeof fetch;
   pollInterval?: number;
+  companion?: boolean;
 }
 
 /** The browser has no filesystem/process API. Every mutation goes to the
@@ -59,6 +60,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
       method: body === undefined ? 'GET' : 'POST',
       headers: {
         Authorization: `Bearer ${options.token}`,
+        ...(options.companion ? { "X-Folder-Companion": "map" } : {}),
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -165,6 +167,11 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
   let pendingRepeat: PendingRepeat | null = null;
   const api: DesktopAPI & { dispose(): void } = {
     command(command: Command) {
+      const hostAudio = command.type === 'toggle_preview_mute' || command.type === 'preview_volume';
+      if (hostAudio && session?.role === 'guest') return Promise.reject(new Error('此操作只能由主机执行'));
+      if (command.type === 'preview_volume' && (!Number.isInteger(command.volume) || command.volume < 0 || command.volume > 100)) {
+        return Promise.reject(new Error('预览音量必须是 0 到 100 的整数'));
+      }
       if (command.type === 'idle_delay') {
         if (session?.role === 'guest') return Promise.reject(new Error('此操作只能由主机执行'));
         if (!Number.isInteger(command.seconds) || command.seconds < 5 || command.seconds > 3600) return Promise.reject(new Error('后台准备延迟必须为 5 到 3600 秒的整数'));
@@ -185,9 +192,9 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
       const repeatType = command.type === 'step' || command.type === 'navigate' ? command.type : null;
       const repeatPredecessor = repeatType && pendingRepeat?.type === repeatType
         && pendingRepeat.projectGeneration === projectGeneration ? pendingRepeat : null;
-      // Thumbnail/viewport traffic is transparent; other commands end repeats.
-      const background = command.type === 'thumbnails' || command.type === 'preview_width';
-      if (!background) pendingRepeat = null;
+      // View updates and host audio leave the selected media and shared revision intact.
+      const preservesSelection = hostAudio || command.type === 'thumbnails' || command.type === 'preview_width';
+      if (!preservesSelection) pendingRepeat = null;
       // Playback, frame-step, navigation, and subsequent tape seeks may be
       // queued before a seek's new selection arrives. Use its exact response;
       // metadata edits retain their original scope, and newer polls must never
@@ -197,7 +204,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
         && pendingTapeSeek.revision === state?.sourceTape?.revision
         && (command.type !== 'source_tape_seek' || command.revision === pendingTapeSeek.revision)
         ? pendingTapeSeek : null;
-      if (!background) pendingTapeSeek = null;
+      if (!preservesSelection) pendingTapeSeek = null;
       const run = async (): Promise<CommandResponse> => {
         let selection = expectedSelection;
         let revision = commandRevision;
@@ -308,11 +315,12 @@ if (typeof window !== 'undefined') {
   const fromFragment = new URLSearchParams(location.hash.slice(1)).get('token');
   if (fromFragment) {
     sessionStorage.setItem('folder-dit-session', fromFragment);
-    history.replaceState(null, '', location.pathname);
+    history.replaceState(null, '', location.pathname + location.search);
   }
   const token = fromFragment ?? sessionStorage.getItem('folder-dit-session') ?? '';
-  window.folder = createBrowserClient({ token, fetch: window.fetch.bind(window) });
+  const companion = new URLSearchParams(location.search).get("view") === "map";
+  window.folder = createBrowserClient({ token, fetch: window.fetch.bind(window), companion });
   window.addEventListener('pagehide', () => {
-    navigator.sendBeacon('/api/disconnect', JSON.stringify({ token }));
+    if (!companion) navigator.sendBeacon('/api/disconnect', JSON.stringify({ token }));
   });
 }

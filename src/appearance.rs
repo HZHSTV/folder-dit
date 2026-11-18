@@ -1,4 +1,4 @@
-//! Global browser appearance, independent of media projects and loopback ports.
+//! Host-wide display and preview audio preferences, independent of media projects.
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
@@ -28,6 +28,54 @@ pub enum Language {
     English,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "u8")]
+pub struct VolumePercent(u8);
+
+impl TryFrom<u8> for VolumePercent {
+    type Error = String;
+
+    fn try_from(percent: u8) -> Result<Self, Self::Error> {
+        if percent <= 100 {
+            Ok(Self(percent))
+        } else {
+            Err("预览音量必须是 0 到 100 的整数".into())
+        }
+    }
+}
+
+impl VolumePercent {
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewAudio {
+    pub muted: bool,
+    pub volume: VolumePercent,
+}
+
+impl Default for PreviewAudio {
+    fn default() -> Self {
+        Self {
+            muted: true,
+            volume: VolumePercent(50),
+        }
+    }
+}
+
+impl PreviewAudio {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn effective_volume(self) -> u8 {
+        if self.muted { 0 } else { self.volume.get() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppearanceConfig {
@@ -37,6 +85,8 @@ pub struct AppearanceConfig {
     pub language: Language,
     #[serde(default)]
     pub fullscreen: bool,
+    #[serde(default, skip_serializing_if = "PreviewAudio::is_default")]
+    pub preview_audio: PreviewAudio,
 }
 
 impl Default for AppearanceConfig {
@@ -46,6 +96,7 @@ impl Default for AppearanceConfig {
             mode: AppearanceMode::default(),
             language: Language::default(),
             fullscreen: false,
+            preview_audio: PreviewAudio::default(),
         }
     }
 }
@@ -73,7 +124,7 @@ pub fn load(path: &Path) -> Result<AppearanceMode, String> {
     load_config(path).map(|config| config.mode)
 }
 
-/// Read both global browser preferences; old version-1 files follow the browser.
+/// Read the host preferences, supplying defaults for older version-1 files.
 pub fn load_config(path: &Path) -> Result<AppearanceConfig, String> {
     let contents = match fs::read_to_string(path) {
         Ok(contents) => contents,
@@ -116,6 +167,12 @@ pub fn save_language(path: &Path, language: Language) -> Result<(), String> {
 pub fn save_fullscreen(path: &Path, enabled: bool) -> Result<(), String> {
     let mut config = load_config(path)?;
     config.fullscreen = enabled;
+    save_config(path, &config)
+}
+
+pub fn save_preview_audio(path: &Path, audio: PreviewAudio) -> Result<(), String> {
+    let mut config = load_config(path)?;
+    config.preview_audio = audio;
     save_config(path, &config)
 }
 

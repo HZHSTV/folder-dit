@@ -49,7 +49,7 @@ class PackageTests(unittest.TestCase):
                 previous = Path.cwd()
                 try:
                     os.chdir(root)
-                    with patch.object(sys, "argv", arguments), \
+                    with patch.object(package, "bundle_macos"), patch.object(sys, "argv", arguments), \
                             patch.object(sign_macos, "sign_and_notarize", side_effect=signer):
                         if accepted:
                             package.main()

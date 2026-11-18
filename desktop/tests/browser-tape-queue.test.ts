@@ -54,7 +54,7 @@ test('tape seek successors use the successful seek and then their own repeat cha
           await delayed.pending;
           selected = 1;
           revision = 2;
-        } else if (request.command.type !== 'thumbnails' && request.command.type !== 'preview_width') {
+        } else if (!['thumbnails', 'preview_width', 'preview_volume'].includes(request.command.type)) {
           if (request.projectGeneration !== 1 || request.expectedSelection !== selected || request.commandRevision !== revision) {
             return response({ error: 'Selection changed' }, 400);
           }
@@ -72,6 +72,7 @@ test('tape seek successors use the successful seek and then their own repeat cha
         client.command({ type: 'thumbnails', indices: [0] }),
         client.command({ type: 'preview_width', width: 640 }),
       );
+      if (background && role === 'host') pending.push(client.command({ type: 'preview_volume', volume: 10 }));
       pending.push(client.command(command));
       if (command.type !== 'toggle_playback') pending.push(client.command(command));
       const outcomes = Promise.allSettled(pending);

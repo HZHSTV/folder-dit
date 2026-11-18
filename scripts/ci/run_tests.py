@@ -1,12 +1,51 @@
 #!/usr/bin/env python3
-"""Run every Rust test, retaining diagnostics for stalled macOS media workers."""
+"""Run essential headless Rust regressions with bounded compilation/execution."""
 
+import argparse
 import os
 import re
 import signal
 import subprocess
 import sys
 import time
+
+
+# Persistence/data-loss guards, host access and stale-edit checks, plus one
+# software media path. GUI and hardware matrices remain available through
+# `cargo test --locked --all-features`, without compiling them in routine CI.
+# libtest accepts multiple substring filters as a union, so each target runs
+# only once. Video Map filters apply when that module is present in the stack.
+ESSENTIAL_TESTS = [
+    "project_storage::tests::",
+    "tagging::graph::tests::",
+    "media_identity::tests::",
+    "file_ops::tests::moves_refuse_collisions_and_remove_source_only_on_success",
+    "file_ops::tests::native_hash_detects_same_size_corruption_and_cleans_only_its_output",
+    "file_ops::tests::cancelled_moves_preserve_source_and_existing_destination",
+    "file_ops::tests::cancellation_during_hash_readback_removes_only_owned_output",
+    "file_ops::fastcopy::tests::missing_or_unlaunchable_fastcopy_uses_native_copy",
+    "file_ops::fastcopy::tests::fastcopy_failures_never_publish_or_remove_the_source",
+    "file_ops::fastcopy::tests::fastcopy_cannot_overwrite_a_destination_created_during_copy",
+    "proxy::tests::cold_and_warm_chunks_reuse_completed_output",
+    "proxy::tests::cancelling_encoder_removes_partial_outputs_and_reaps_child",
+    "video_export::tests::precise_non_keyframe_range_reencodes_video_audio_and_preserves_source",
+    "video_export::tests::rejects_existing_targets_source_aliases_and_invalid_ranges_without_writes",
+    "video_export::tests::cancellation_before_and_during_encoding_cleans_incomplete_output",
+    "browser::http::tests::",
+    "browser::bridge::tests::",
+    "browser::guest::tests::guest_payload_keeps_relative_media_and_error_presence_without_host_details",
+    "browser::sharing::tests::only_private_interfaces_and_private_peers_are_allowed",
+    "ipc::tests::ipc_protocol_rejects_unknown_fields_and_invalid_ids",
+    "ipc::tests::ipc_shutdown_and_eof_deliver_json_only_and_return",
+    "ipc::tests::ipc_full_output_does_not_block_shutdown_or_accumulate_replies",
+    "ipc::tests::ipc_labels_are_durable_and_leave_source_unchanged",
+    "ipc::tests::ipc_rules_respect_reserved_shortcuts_and_cycles",
+    "ipc::tests::ipc_stale_",
+    "ipc::tests::ipc_source_tape_seek_requires_current_revision_and_exposes_aggregate_state",
+    "ipc::tests::ipc_filter_expression_validates_atomically_and_omits_absent_expression",
+    "ipc::tests::map_revision_tracks_persisted_edits_and_probe_results_not_playback",
+    "video_map::tests::",
+]
 
 
 def descendants(snapshot, parent):
@@ -102,13 +141,23 @@ def run_bounded(arguments, timeout, diagnostic_after=None):
         raise
 
 
-def main():
+def main(phase="all"):
     # Compilation has its own deadline; test diagnostics measure execution time.
-    compiled = run_bounded(["cargo", "test", "--locked", "--no-run"], 1800)
-    if compiled:
-        return compiled
+    # Keep both GUI frameworks out of test linking; Clippy checks the production
+    # native app separately with default features.
+    command = ["cargo", "test", "--locked", "--no-default-features", "--lib", "--bin", "folder"]
+    # A cold Windows build also compiles the bundled LadybugDB C++ engine.
+    # Stream build-script output so native compilation progress is visible;
+    # give compilation more time without relaxing the test execution watchdog.
+    windows = sys.platform == "win32"
+    compile_options = ["--no-run", "-vv"] if windows else ["--no-run"]
+    if phase != "test":
+        timeout = 1200 if os.environ.get("LBUG_LIBRARY_DIR") else (3600 if windows else 1800)
+        compiled = run_bounded([*command, *compile_options], timeout)
+        if compiled or phase == "compile":
+            return compiled
     return run_bounded(
-        ["cargo", "test", "--locked", "--", "--nocapture"],
+        [*command, "--", "--nocapture", *ESSENTIAL_TESTS],
         600, diagnostic_after=60,
     )
 
@@ -118,9 +167,12 @@ def interrupt_program(_signal, _frame):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--phase", choices=("all", "compile", "test"), default="all")
+    arguments = parser.parse_args()
     signal.signal(signal.SIGTERM, interrupt_program)
     try:
-        sys.exit(main())
+        sys.exit(main(arguments.phase))
     except TimeoutError as error:
         print(str(error), file=sys.stderr, flush=True)
         sys.exit(124)

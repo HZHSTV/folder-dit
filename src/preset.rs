@@ -1,5 +1,5 @@
 //! Portable tag preferences only: never application preferences or media data.
-use crate::tagging::{TagRule, TagStore};
+use crate::tagging::{TagDimension, TagRule, TagStore};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -12,33 +12,63 @@ const MAX_BYTES: u64 = 1024 * 1024;
 pub struct Preset {
     pub format: String,
     pub version: u32,
+    #[serde(default)]
+    pub dimensions: Vec<TagDimension>,
     pub rules: Vec<TagRule>,
 }
 
 impl Preset {
     /// Copy portable tag preferences without changing the source project.
-    /// Legacy I/O bindings cannot be assigned in new projects: range controls
-    /// own those keys, so keep their tags but omit these two exported bindings.
+    /// App commands own Ctrl/Command+R/D/I/O. Keep their labels, omit those
+    /// reserved bindings, and preserve plain letters in each dimension.
     pub fn new(tags: &TagStore) -> Self {
-        let mut rules = tags.rules.clone();
-        for rule in &mut rules {
-            if matches!(rule.shortcut.as_deref(), Some("I" | "O")) {
-                rule.shortcut = None;
-            }
-        }
         Self {
             format: "folder-dit-tag-preset".into(),
-            version: 1,
-            rules,
+            version: 2,
+            dimensions: tags.dimensions.clone(),
+            rules: tags
+                .rules
+                .iter()
+                .cloned()
+                .map(|mut rule| {
+                    if rule
+                        .shortcut
+                        .as_deref()
+                        .is_some_and(crate::tagging::is_reserved_shortcut)
+                    {
+                        rule.shortcut = None;
+                    }
+                    rule
+                })
+                .collect(),
         }
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.format != "folder-dit-tag-preset" || self.version != 1 {
+        if self.format != "folder-dit-tag-preset" || !matches!(self.version, 1 | 2) {
             return Err("不支持的标签预设格式或版本".into());
         }
-        TagStore::default().import_rules(&self.rules)?;
+        let mut tags = TagStore::default();
+        self.apply(&mut tags)?;
         Ok(())
+    }
+
+    pub fn apply(&self, tags: &mut TagStore) -> Result<usize, String> {
+        if self.version == 1 {
+            if !self.dimensions.is_empty()
+                || self
+                    .rules
+                    .iter()
+                    .any(|r| matches!(r.tree, crate::tagging::TagTree::Dimension(_)))
+            {
+                return Err("Version 1 presets cannot contain custom dimensions".into());
+            }
+            return tags.import_rules(&self.rules);
+        }
+        if self.dimensions.is_empty() || self.dimensions.len() > 64 {
+            return Err("Invalid preset dimensions".into());
+        }
+        tags.import_dimensions(&self.dimensions, &self.rules)
     }
 
     pub fn read(path: &Path) -> Result<Self, String> {
