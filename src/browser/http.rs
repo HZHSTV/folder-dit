@@ -301,7 +301,7 @@ fn handle(
         );
         return;
     }
-    if guest.is_none() {
+    if guest.is_none() && header(&request, "X-Folder-Companion") != Some("map") {
         bridge.touch();
     }
     // Pair snapshots and the collaboration revision atomically. A client must
@@ -538,18 +538,22 @@ pub(super) fn execute_command(
     {
         return Err("请先完成本地文件选择".into());
     }
+    let host_audio = matches!(kind, "toggle_preview_mute" | "preview_volume");
+    let project_scoped = !host_audio
+        && !matches!(
+            kind,
+            "preview_width" | "dialog" | "appearance" | "language" | "fullscreen_default"
+        );
     if let Some(state) = bridge.state()
-        && kind != "preview_width"
-        && kind != "dialog"
-        && kind != "appearance"
-        && kind != "language"
-        && kind != "fullscreen_default"
+        && project_scoped
         && value["projectGeneration"] != state["projectGeneration"]
     {
         return Err("素材列表已更新，请重试此操作".into());
     }
     let shared = guest.is_some() || bridge.sharing.lock().unwrap().is_some();
-    let changes_shared_state = !matches!(kind, "thumbnails" | "preview_width" | "dialog");
+    // Host speaker controls do not depend on a guest's latest media edit.
+    let changes_shared_state =
+        !host_audio && !matches!(kind, "thumbnails" | "preview_width" | "dialog");
     if shared
         && changes_shared_state
         && value["commandRevision"].as_u64()
@@ -568,13 +572,10 @@ pub(super) fn execute_command(
     } else {
         None
     };
-    let scope = if matches!(
-        kind,
-        "preview_width" | "dialog" | "appearance" | "language" | "fullscreen_default"
-    ) {
-        None
-    } else {
+    let scope = if project_scoped {
         value["projectGeneration"].as_u64()
+    } else {
+        None
     };
     bridge.command_guarded(command.clone(), scope, selection)
 }
@@ -591,6 +592,8 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "appearance"
             | "language"
             | "fullscreen_default"
+            | "toggle_preview_mute"
+            | "preview_volume"
             | "merge_duplicate_rules"
             | "select"
             | "navigate"
@@ -621,6 +624,7 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "clear_tag"
             | "manual_date"
             | "save_rule"
+            | "save_dimension"
             | "delete_rule"
             | "shortcut"
             | "thumbnails"
@@ -795,6 +799,11 @@ mod tests {
     #[test]
     fn guest_commands_exclude_file_mutations_settings_and_generic_shortcuts() {
         assert!(renderer_command_allowed("idle_delay"));
+        for kind in ["toggle_preview_mute", "preview_volume"] {
+            assert!(renderer_command_allowed(kind));
+            assert!(!guest_command_allowed(kind));
+            assert!(!selection_command(kind));
+        }
         for command in [
             "fullscreen_default",
             "merge_duplicate_rules",

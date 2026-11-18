@@ -55,6 +55,32 @@ pub(crate) struct NativeHost {
     worker: Option<JoinHandle<()>>,
 }
 
+/// A workspace page borrows the owner's session, never its lifetime or DB.
+#[derive(Clone)]
+pub(crate) struct NativeClient {
+    bridge: Arc<Bridge>,
+}
+
+impl NativeClient {
+    pub fn snapshot(&self, previous: Option<(u64, u64)>) -> Option<((u64, u64), Value)> {
+        self.bridge.map_snapshot(previous)
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.bridge.stopping.load(Ordering::Relaxed)
+    }
+
+    /// Called only by the map page's background controller worker.
+    pub fn command(&self, command: Value, context: &Value) -> Result<(), String> {
+        let _serial = self
+            .bridge
+            .command_gate
+            .lock()
+            .map_err(|_| "Session lock failed")?;
+        http::execute_command(&self.bridge, &command_context(command, context), None)
+    }
+}
+
 pub(crate) struct NativeDialog {
     bridge: Arc<Bridge>,
     action: NativeAction,
@@ -69,9 +95,10 @@ impl NativeDialog {
         (self, result)
     }
 
-    /// Only the OS picker runs on the UI thread; it does no IPC or persistence.
-    pub fn pick(&self) -> Result<super::NativePath, String> {
-        super::pick_native_path(&self.action, self.root.as_deref(), rfd::FileDialog::new())
+    /// Run on the UI thread, outside a GPUI update: the modal loop can re-enter
+    /// the app through native window messages. The caller supplies the owner.
+    pub fn pick(&self, picker: rfd::FileDialog) -> Result<super::NativePath, String> {
+        super::pick_native_path(&self.action, self.root.as_deref(), picker)
     }
 
     /// Keep the guard until the backend has acknowledged and published the result.
@@ -84,6 +111,11 @@ impl NativeDialog {
 }
 
 impl NativeHost {
+    pub fn client(&self) -> Option<NativeClient> {
+        self.host.as_ref().map(|host| NativeClient {
+            bridge: Arc::clone(&host.bridge),
+        })
+    }
     pub fn start(project: Option<PathBuf>) -> Result<Self, String> {
         let host = Host::start(project, true)?;
         println!("Folder DIT: {}", host.url());
@@ -120,6 +152,7 @@ impl NativeHost {
                                     "filters"
                                         | "save_rule"
                                         | "manual_date"
+                                        | "preview_volume"
                                         | "merge_duplicate_rules"
                                 )
                             )

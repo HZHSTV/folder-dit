@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
 pub fn project_database_path(project_root: &Path) -> PathBuf {
-    project_root.join(".dit-folder").join("project.sqlite3")
+    project_root.join(".dit-folder").join("project.lbug")
 }
 
 /// Open the authoritative local database or create it from a checked snapshot.
@@ -31,67 +31,71 @@ pub fn open_project_database(
     }
     let directory = destination.parent().ok_or("无法确定项目元数据目录")?;
     fs::create_dir_all(directory).map_err(|error| format!("无法创建项目元数据目录：{error}"))?;
-    let temporary = TemporaryDatabase::reserve(directory, ".project-migration")?;
-    let source_db = existing_file(legacy_db)?;
-    if let Some(source) = source_db {
-        sqlite_snapshot(&source, &temporary.path)?;
-        make_standalone(&temporary.path)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".project-migration-")
+        .tempdir_in(directory)
+        .map_err(|e| e.to_string())?;
+    let staged_graph = staging.path().join("project.lbug");
+    let local_sqlite = directory.join("project.sqlite3");
+    let source_db = if local_sqlite.try_exists().map_err(|e| e.to_string())? {
+        existing_file(Some(&local_sqlite))?
+    } else {
+        existing_file(legacy_db)?
+    };
+    let store = if let Some(source) = source_db {
         let backups = directory.join("backups");
         fs::create_dir_all(&backups).map_err(|error| error.to_string())?;
-        let mut backup = TemporaryDatabase::reserve(&backups, "project-before-migration")?;
-        sqlite_snapshot(&temporary.path, &backup.path)?;
+        let mut backup = TemporaryDatabase::reserve(&backups, "project-before-graph")?;
+        sqlite_snapshot(&source, &backup.path)?;
         make_standalone(&backup.path)?;
-        // Reading validates legacy/current records but does not upgrade this copy.
-        TagStore::load_sqlite_readonly(&backup.path)?;
+        let store = TagStore::load_sqlite_readonly(&backup.path)?;
         OpenOptions::new()
             .read(true)
             .write(true)
             .open(&backup.path)
             .and_then(|file| file.sync_all())
-            .map_err(|error| format!("无法同步项目数据库备份：{error}"))?;
+            .map_err(|e| e.to_string())?;
         sync_directory(&backups)?;
         backup.keep();
-        // The backend owns the atomic schema upgrade and semantic validation.
-        TagStore::load_sqlite(&temporary.path)?;
+        store
     } else if let Some(source) = resolve_legacy_tsv(legacy_tsv)? {
         let original = fs::read(&source).map_err(|error| error.to_string())?;
         let store = TagStore::load(&source)?;
-        // Do not migrate one version while backing up a concurrently changed file.
         if fs::read(&source).map_err(|error| error.to_string())? != original {
             return Err("旧标签文件在迁移期间发生变化，请重试".into());
         }
         let backups = directory.join("backups");
         fs::create_dir_all(&backups).map_err(|error| error.to_string())?;
-        let backup = unique_path(&backups, "tags-before-migration", "tsv");
+        let backup = unique_path(&backups, "tags-before-graph", "tsv");
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&backup)
-            .map_err(|error| format!("无法创建旧标签备份：{error}"))?;
+            .map_err(|e| e.to_string())?;
         file.write_all(&original)
             .and_then(|()| file.sync_all())
-            .map_err(|error| format!("无法保存旧标签备份：{error}"))?;
-        if fs::read(&backup).map_err(|error| error.to_string())? != original {
+            .map_err(|e| e.to_string())?;
+        if fs::read(&backup).map_err(|e| e.to_string())? != original {
             return Err("旧标签备份校验失败".into());
         }
         sync_directory(&backups)?;
-        store.save_sqlite(&temporary.path)?;
-        TagStore::load_sqlite(&temporary.path)?;
+        store
     } else {
-        TagStore::default().save_sqlite(&temporary.path)?;
-        TagStore::load_sqlite(&temporary.path)?;
+        TagStore::default()
+    };
+    // Dropping every writer checkpoints the graph before checking and publishing.
+    store.save_project(&staged_graph)?;
+    {
+        let verified = TagStore::load_project_readonly(&staged_graph)?;
+        store.verify_migration(&verified)?;
     }
-    // Publish only a self-contained, checked main database, without WAL state
-    // left behind under the temporary name.
-    make_standalone(&temporary.path)?;
-    TagStore::load_sqlite_readonly(&temporary.path)?;
     OpenOptions::new()
         .read(true)
         .write(true)
-        .open(&temporary.path)
+        .open(&staged_graph)
         .and_then(|file| file.sync_all())
-        .map_err(|error| format!("无法同步迁移后的数据库：{error}"))?;
-    match crate::file_ops::publish_file_without_overwrite(&temporary.path, &destination) {
+        .map_err(|e| e.to_string())?;
+    match crate::file_ops::publish_file_without_overwrite(&staged_graph, &destination) {
         Ok(()) => {
             sync_directory(directory)?;
             sync_directory(project_root)?;
@@ -112,7 +116,7 @@ fn open_authoritative(path: PathBuf) -> Result<(PathBuf, TagStore), String> {
     if !metadata.is_file() || metadata.len() == 0 {
         return Err("本地项目数据库不是有效文件；已保留原文件，未用旧数据库替换".into());
     }
-    let store = TagStore::load_sqlite(&path)?;
+    let store = TagStore::load_project(&path)?;
     Ok((path, store))
 }
 
@@ -444,7 +448,7 @@ mod tests {
         let fixture = Fixture::new();
         let original = labelled_store();
         original
-            .save_sqlite(&project_database_path(&fixture.project()))
+            .save_project(&project_database_path(&fixture.project()))
             .unwrap();
         fs::create_dir_all(fixture.legacy().parent().unwrap()).unwrap();
         fs::write(fixture.legacy(), b"not a database").unwrap();
@@ -538,7 +542,14 @@ mod tests {
         );
         let (local, _) =
             open_project_database(&fixture.project(), Some(&fixture.legacy()), None).unwrap();
-        let copy = Database::open(&local, false).unwrap();
+        let _graph = TagStore::load_project(&local).unwrap();
+        let backup = fs::read_dir(fixture.project().join(".dit-folder/backups"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let copy = Database::open(&backup, false).unwrap();
         assert_eq!(
             copy.scalar("SELECT value FROM migration_wal_fixture")
                 .unwrap(),

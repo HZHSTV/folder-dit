@@ -27,6 +27,8 @@ def snapshot(host: BrowserHost) -> dict:
 
 def command(host: BrowserHost, value: dict, scope: dict | None = None, expected=200) -> dict:
     scope = scope or snapshot(host)
+    if value["type"] in ("save_rule", "delete_rule") and "expectedRevision" not in value:
+        value = {**value, "expectedRevision": scope["state"]["rulesRevision"]}
     status, _, body = host.request("/api/command", method="POST", value={
         "command": value,
         "projectGeneration": scope["state"]["projectGeneration"],

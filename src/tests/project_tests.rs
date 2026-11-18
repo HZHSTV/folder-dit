@@ -84,6 +84,7 @@ fn scanned_images_retain_dimensions_for_resolution_filters_and_reject_stale_resu
     );
     assert_eq!(controller.model.visible_media_indices(), vec![0]);
     let generation = controller.model.scan_generation;
+    let map_revision = controller.model.map_revision;
     controller
         .worker_sender
         .send(WorkerResult::ImageValidation(
@@ -94,6 +95,7 @@ fn scanned_images_retain_dimensions_for_resolution_filters_and_reject_stale_resu
         .unwrap();
     controller.poll_workers(&Repaint::default());
     assert_eq!(controller.model.visible_media_indices(), vec![0]);
+    assert_eq!(controller.model.map_revision, map_revision);
     controller
         .worker_sender
         .send(WorkerResult::ImageValidation(
@@ -104,6 +106,7 @@ fn scanned_images_retain_dimensions_for_resolution_filters_and_reject_stale_resu
         .unwrap();
     controller.poll_workers(&Repaint::default());
     assert!(controller.model.visible_media_indices().is_empty());
+    assert!(controller.model.map_revision > map_revision);
 }
 
 #[test]
@@ -353,7 +356,7 @@ fn completed_scan_relocates_labels_and_persists_same_media_id() {
     reconcile_media_identities(&mut tags, &inventory);
     tags.display_labels
         .insert(PathBuf::from("old.mov"), "My clip".into());
-    tags.save_sqlite_refresh(&database).unwrap();
+    tags.save_project_refresh(&database).unwrap();
     let id = tags.media_records[&PathBuf::from("old.mov")].id;
     fs::rename(fixture.0.join("old.mov"), fixture.0.join("new.mov")).unwrap();
     let item = fixture.media("new.mov");
@@ -379,7 +382,7 @@ fn completed_scan_relocates_labels_and_persists_same_media_id() {
         ))
         .unwrap();
     app.controller.poll_workers(&Repaint::default());
-    let saved = TagStore::load_sqlite_readonly(&database).unwrap();
+    let saved = TagStore::load_project_readonly(&database).unwrap();
     assert_eq!(
         saved.display_label(std::path::Path::new("new.mov")),
         Some("My clip")
@@ -409,6 +412,7 @@ fn older_scan_cannot_replace_current_project_inventory() {
     app.controller.poll_workers(&Repaint::default());
     assert!(app.controller.model.scanning);
     assert!(app.controller.model.tag_path.is_none());
+    assert_eq!(app.controller.model.map_revision, 0);
 }
 
 #[test]
@@ -440,6 +444,8 @@ fn later_scans_show_current_status_and_preserve_the_organization_report() {
             "扫描完成：0 个素材",
         ),
     ] {
+        let previous_map_revision = controller.model.map_revision;
+        let changes_media = result.is_ok();
         controller.model.scanning = true;
         controller.model.scan_generation += 1;
         controller
@@ -451,6 +457,10 @@ fn later_scans_show_current_status_and_preserve_the_organization_report() {
             ))
             .unwrap();
         controller.poll_workers(&Repaint::default());
+        assert_eq!(
+            controller.model.map_revision > previous_map_revision,
+            changes_media
+        );
         assert!(!controller.model.scanning);
         assert_eq!(controller.model.message, expected);
         assert_eq!(
@@ -526,6 +536,61 @@ fn range_markers_swap_reversed_points_and_reject_equal_or_incomplete_range() {
 }
 
 #[test]
+fn timeline_focus_keeps_plain_labels_scoped_to_the_active_dimension() {
+    let fixture = ProjectFixture::new();
+    let mut app = video_app();
+    let (database, mut tags) =
+        folder::project_storage::open_project_database(&fixture.0, None, None).unwrap();
+    for tree in [TagTree::Category, TagTree::Shot] {
+        for key in ["A", "I", "O"] {
+            let mut rule = crate::model::empty_rule(tree, None);
+            rule.name = key.into();
+            rule.shortcut = Some(key.into());
+            tags.upsert(rule).unwrap();
+        }
+    }
+    tags.save_project_refresh(&database).unwrap();
+    app.controller.model.tags = tags;
+    app.controller.model.project_root = Some(fixture.0.clone());
+    app.controller.model.tag_path = Some(database);
+    let path = app.controller.model.items[0].relative_path.clone();
+    let context = egui::Context::default();
+    let timeline_id = egui::Id::new("label-test-timeline");
+    app.view.timeline_slider_id = Some(timeline_id);
+    for (tree, expected_tree) in [
+        (TagTree::Category, TagTree::Category),
+        (TagTree::Shot, TagTree::Shot),
+        (TagTree::Dimension(999), TagTree::Category),
+    ] {
+        app.view.active_dimension = Some(tree);
+        for key in [egui::Key::A, egui::Key::I, egui::Key::O] {
+            let _ = context.run(arrow_input(key, false, egui::Modifiers::NONE), |ctx| {
+                ctx.memory_mut(|memory| memory.request_focus(timeline_id));
+                app.handle_keyboard(ctx);
+            });
+            let expected = app
+                .controller
+                .model
+                .tags
+                .shortcut_target_in(expected_tree, key.name())
+                .unwrap();
+            assert_eq!(
+                app.controller.model.tags.marks[&path].path(expected_tree),
+                &[expected]
+            );
+            assert_eq!(app.view.active_dimension, Some(expected_tree));
+            assert!(app.controller.model.split_in.is_none());
+            assert!(app.controller.model.split_out.is_none());
+            let mut released = arrow_input(key, false, egui::Modifiers::NONE);
+            if let egui::Event::Key { pressed, .. } = &mut released.events[0] {
+                *pressed = false;
+            }
+            let _ = context.run(released, |_| {});
+        }
+    }
+}
+
+#[test]
 fn io_shortcuts_mark_video_but_respect_text_entry() {
     let mut app = video_app();
     let context = egui::Context::default();
@@ -542,7 +607,7 @@ fn io_shortcuts_mark_video_but_respect_text_entry() {
                 physical_key: None,
                 pressed: true,
                 repeat: false,
-                modifiers: egui::Modifiers::NONE,
+                modifiers: egui::Modifiers::CTRL,
             }],
             ..Default::default()
         };
@@ -557,7 +622,7 @@ fn io_shortcuts_mark_video_but_respect_text_entry() {
                     physical_key: None,
                     pressed: false,
                     repeat: false,
-                    modifiers: egui::Modifiers::NONE,
+                    modifiers: egui::Modifiers::CTRL,
                 }],
                 ..Default::default()
             },

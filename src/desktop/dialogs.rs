@@ -9,7 +9,7 @@ fn dialog_row() -> Div {
 }
 
 fn dialog_action(id: impl Into<ElementId>) -> Button {
-    Button::new(id).h(px(36.)).px_4()
+    Button::new(id).min_h(rems(36. / 16.)).px_4()
 }
 
 fn dialog_field(label: &'static str, input: impl IntoElement) -> Div {
@@ -25,7 +25,7 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> Button {
         self.command_button(id, label, command, cx)
-            .h(px(36.))
+            .min_h(rems(36. / 16.))
             .px_4()
     }
 
@@ -36,13 +36,15 @@ impl Desktop {
         name: &'static str,
         cx: &Context<Self>,
     ) -> Button {
-        self.dialog_button(id, label, name, cx).h(px(36.)).px_4()
+        self.dialog_button(id, label, name, cx)
+            .min_h(rems(36. / 16.))
+            .px_4()
     }
 
     pub(super) fn overlay(&self, window: &mut Window, cx: &Context<Self>) -> impl IntoElement {
         let title = match self.panel {
             Some(Panel::Settings) => self.t("Preferences", "偏好设置"),
-            Some(Panel::Tags) => self.t("Tag rules and shortcuts", "标签规则与快捷键"),
+            Some(Panel::Layout) => self.t("Panel sizes", "面板大小"),
             Some(Panel::Sharing) => self.t("Local-network collaboration", "局域网协作"),
             Some(Panel::Video) => self.t("Video processing", "视频处理"),
             Some(Panel::Tools) => self.t("FFmpeg video tools", "FFmpeg 视频工具"),
@@ -54,7 +56,7 @@ impl Desktop {
         };
         let content = match self.panel {
             Some(Panel::Settings) => self.settings(cx).into_any_element(),
-            Some(Panel::Tags) => self.rules(cx).into_any_element(),
+            Some(Panel::Layout) => self.layout_controls(window, cx).into_any_element(),
             Some(Panel::Sharing) => self.sharing(cx).into_any_element(),
             Some(Panel::Video) => self.video_settings(cx).into_any_element(),
             Some(Panel::Tools) => self.tools(cx).into_any_element(),
@@ -74,13 +76,19 @@ impl Desktop {
             .child(
                 div()
                     .id("dialog")
+                    .role(Role::Dialog)
+                    .aria_label(title)
+                    .aria_modal(true)
+                    .track_focus(&self.dialog_focus)
+                    .focus_trap("workspace-dialog-trap", &self.dialog_focus)
+                    .on_key_down(cx.listener(Self::keyboard))
                     .occlude()
                     .v_flex()
-                    .w(px(
-                        if matches!(self.panel, Some(Panel::Tags | Panel::Organize)) {
-                            900.
+                    .w(rems(
+                        if matches!(self.panel, Some(Panel::Organize)) {
+                            900. / 16.
                         } else {
-                            560.
+                            560. / 16.
                         },
                     ))
                     .max_w(relative(0.95))
@@ -99,13 +107,12 @@ impl Desktop {
                             .child(div().text_lg().font_weight(FontWeight::BOLD).child(title))
                             .child(
                                 dialog_action("close-dialog")
-                                    .w(px(36.))
+                                    .w(rems(36. / 16.))
                                     .px_0()
-                                    .label("×")
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                    .label("×").accessibility_label(self.t("Close dialog", "关闭对话框"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
                                         this.close_panel();
                                         this.confirm = None;
-                                        this.focus.focus(window, cx);
                                         cx.notify();
                                     })),
                             ),
@@ -117,13 +124,17 @@ impl Desktop {
                             .min_h_0()
                             .child(content)
                             .when_some(self.error.clone(), |content, error| {
-                                content
-                                    .child(div().p_3().text_color(cx.theme().danger).child(error))
+                                content.child(
+                                    div()
+                                        .p_3()
+                                        .text_color(cx.theme().danger)
+                                        .child(self.display_error(&error)),
+                                )
                             }),
                     )
                     .child(
                         dialog_row().flex_none().justify_end().when(self.panel == Some(Panel::Video), |footer| {
-                            footer.child(dialog_action("save-video").min_w(px(80.)).primary().label(self.t("Save", "保存"))
+                            footer.child(dialog_action("save-video").min_w(rems(80. / 16.)).primary().label(self.t("Save", "保存"))
                                 .disabled(self.state()["exporting"] == true)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let command = json!({"type":"video_acceleration", "decode":this.video_draft["decode"], "encode":this.video_draft["encode"]});
@@ -135,11 +146,10 @@ impl Desktop {
                                 })))
                         }).child(
                             dialog_action("done-dialog")
-                                .min_w(px(80.))
+                                .min_w(rems(80. / 16.))
                                 .label(self.t("Done", "完成"))
-                                .on_click(cx.listener(|this, _, window, cx| {
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.close_panel();
-                                    this.focus.focus(window, cx);
                                     cx.notify();
                                 })),
                         ),
@@ -149,13 +159,40 @@ impl Desktop {
 
     fn settings(&self, cx: &Context<Self>) -> impl IntoElement {
         let mut content = dialog_body();
+        let mut text_size = dialog_row().px_3().child(
+            div()
+                .w(rems(88. / 16.))
+                .flex_none()
+                .child(self.t("UI scale", "界面缩放")),
+        );
+        for (index, scale) in [1., 1.25, 1.5, 2.].into_iter().enumerate() {
+            text_size = text_size.child(
+                dialog_action(("ui-scale", index))
+                    .label(format!("{:.0}%", scale * 100.))
+                    .choice(self.ui_scale == scale)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.ui_scale = scale;
+                        Theme::update(cx, |theme| theme.font_size = px(16. * scale));
+                        this.layout_epoch += 1;
+                        this.reveal_selection(window, cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        content = content.child(text_size);
         let mut appearance = div()
             .h_flex()
+            .flex_wrap()
             .items_center()
             .px_3()
             .py_1()
             .gap_3()
-            .child(div().w(px(88.)).child(self.t("Appearance", "外观")));
+            .child(
+                div()
+                    .w(rems(88. / 16.))
+                    .flex_none()
+                    .child(self.t("Appearance", "外观")),
+            );
         for (mode, label) in [
             ("auto", self.t("System", "跟随系统")),
             ("light", self.t("Light", "浅色")),
@@ -168,19 +205,25 @@ impl Desktop {
                     json!({"type":"appearance","mode":mode}),
                     cx,
                 )
-                .h(px(36.))
+                .min_h(rems(36. / 16.))
                 .px_4()
-                .selected(self.state()["appearance"]["mode"] == mode),
+                .choice(self.state()["appearance"]["mode"] == mode),
             );
         }
         content = content.child(appearance);
         let mut language = div()
             .h_flex()
+            .flex_wrap()
             .items_center()
             .px_3()
             .py_1()
             .gap_3()
-            .child(div().w(px(88.)).child(self.t("Language", "语言")));
+            .child(
+                div()
+                    .w(rems(88. / 16.))
+                    .flex_none()
+                    .child(self.t("Language", "语言")),
+            );
         for (value, label) in [
             ("auto", self.t("System", "跟随系统")),
             ("en", "English"),
@@ -193,9 +236,9 @@ impl Desktop {
                     json!({"type":"language","language":value}),
                     cx,
                 )
-                .h(px(36.))
+                .min_h(rems(36. / 16.))
                 .px_4()
-                .selected(self.state()["appearance"]["language"] == value),
+                .choice(self.state()["appearance"]["language"] == value),
             );
         }
         content = content.child(language);
@@ -235,8 +278,9 @@ impl Desktop {
                     json!({"type":kind,"enabled":!current}),
                     cx,
                 )
+                .toggled(current)
                 .w_full()
-                .h(px(40.))
+                .min_h(rems(40. / 16.))
                 .px_3()
                 .justify_start(),
             );
@@ -249,7 +293,12 @@ impl Desktop {
                 .gap_4()
                 .items_center()
                 .child(self.t("Idle delay (5–3600 seconds)", "闲时等待（5–3600 秒）"))
-                .child(Input::new(&self.inputs["idle"]).h(px(36.)).w(px(100.))),
+                .child(
+                    Input::new(&self.inputs["idle"])
+                        .aria_label(self.t("Background delay in seconds", "后台准备延迟（秒）"))
+                        .min_h(rems(36. / 16.))
+                        .w(rems(100. / 16.)),
+                ),
         )
     }
     fn video_settings(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -258,7 +307,9 @@ impl Desktop {
             ("decode", self.t("Decode", "解码")),
             ("encode", self.t("Encode", "编码")),
         ] {
-            let mut row = dialog_row().px_3().child(div().w(px(88.)).child(title));
+            let mut row = dialog_row()
+                .px_3()
+                .child(div().w(rems(88. / 16.)).child(title));
             for (mode, label) in [
                 ("software", self.t("Software", "软件")),
                 ("hardware", self.t("Hardware", "硬件")),
@@ -271,7 +322,7 @@ impl Desktop {
                             this.video_draft[field] = json!(mode);
                             cx.notify();
                         }))
-                        .selected(self.video_draft[field] == mode),
+                        .choice(self.video_draft[field] == mode),
                 );
             }
             content = content.child(row);
@@ -369,8 +420,9 @@ impl Desktop {
                     json!({"type":"copy_verification","enabled":!enabled}),
                     cx,
                 )
+                .toggled(enabled)
                 .justify_start()
-                .h(px(40.)),
+                .min_h(rems(40. / 16.)),
             )
             .child(
                 dialog_row()
@@ -469,23 +521,55 @@ impl Desktop {
         content
     }
 
+    pub(super) fn rules_workspace(&self, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .id("tag-settings-page")
+            .role(Role::TabPanel)
+            .aria_label(self.t("Tag Settings", "标签设置"))
+            .size_full()
+            .overflow_y_scroll()
+            .p_4()
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::BOLD)
+                    .child(self.t("Tag Settings", "标签设置")),
+            )
+            .child(self.rules(cx))
+    }
+
     fn rules(&self, cx: &Context<Self>) -> impl IntoElement {
+        let compact = self
+            .viewport
+            .is_some_and(|size| size.width.as_f32() < 900. * self.ui_scale);
         let mut list = div()
             .id("rules-list")
             .v_flex()
-            .w(relative(0.44))
+            .w(if compact {
+                relative(1.)
+            } else {
+                relative(0.44)
+            })
             .flex_shrink_0()
-            .max_h(px(500.))
             .overflow_y_scroll()
             .p_2()
             .gap_2();
-        for (tree, title) in [
-            ("category", self.t("Categories", "分类")),
-            ("shot", self.t("Shot tags", "镜头类别")),
-        ] {
-            list=list.child(dialog_row().px_2().justify_between().child(title)
-                .child(dialog_action(SharedString::from(format!("new-{tree}"))).w(px(36.)).px_0().label("+").on_click(cx.listener(move |this,_,window,cx|{
-                    this.edit_rule(json!({"id":0,"tree":tree,"parent":null,"name":"","shortcut":null,"order":0,"ignoreShortMedia":null}),window,cx);
+        for dimension in self.state()["dimensions"].as_array().into_iter().flatten() {
+            let tree = dimension["id"].as_str().unwrap_or_default().to_owned();
+            let title = dimension["name"].as_str().unwrap_or_default().to_owned();
+            let key = tree.clone();
+            let edit_id = tree.clone();
+            list = list.child(dialog_row().px_2().gap_2().child(div().flex_1().min_w_0().child(title.clone()))
+                .child(dialog_action(SharedString::from(format!("edit-dimension-{tree}"))).small().label(self.t("Edit", "编辑")).accessibility_label(format!("{} {title}", self.t("Edit", "编辑"))).on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(dimension) = this.state()["dimensions"].as_array().into_iter().flatten().find(|d| d["id"] == edit_id) {
+                        let name = dimension["name"].as_str().unwrap_or_default().to_owned();
+                        this.editing_dimension = Some((edit_id.clone(), this.snapshot.clone()));
+                        this.set_value("dimension", name, window, cx);
+                    }
+                    cx.notify();
+                })))
+                .child(dialog_action(SharedString::from(format!("new-{tree}"))).small().label(self.t("+ Label", "+ 标签")).accessibility_label(format!("{}: {title}", self.t("+ Label", "+ 标签"))).on_click(cx.listener(move |this, _, window, cx| {
+                    this.edit_rule(json!({"id":0,"tree":key,"parent":null,"name":"","shortcut":null,"order":0,"ignoreShortMedia":null}),window,cx);
                 }))));
             for rule in self.state()["rules"]
                 .as_array()
@@ -502,7 +586,7 @@ impl Desktop {
                         .w_full()
                         .justify_start()
                         .label(self.tag_path(id))
-                        .selected(selected)
+                        .choice(selected)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.edit_rule(rule.clone(), window, cx)
                         })),
@@ -514,18 +598,18 @@ impl Desktop {
             let tree = self.rule["tree"].as_str().unwrap_or("category");
             editor = editor
                 .child(self.t("Tree", "所属树"))
-                .child(dialog_row().px_3().child(self.t(
-                    if tree == "category" {
-                        "Category"
-                    } else {
-                        "Shot type"
-                    },
-                    if tree == "category" {
-                        "分类"
-                    } else {
-                        "镜头类别"
-                    },
-                )))
+                .child(
+                    dialog_row().px_3().child(
+                        self.state()["dimensions"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|d| d["id"] == tree)
+                            .and_then(|d| d["name"].as_str())
+                            .unwrap_or(tree)
+                            .to_owned(),
+                    ),
+                )
                 .child(self.t("Parent tag", "上级标签"))
                 .child(
                     dialog_action("parent-selector")
@@ -546,7 +630,7 @@ impl Desktop {
                 let mut parents = div()
                     .id("parents")
                     .v_flex()
-                    .max_h(px(200.))
+                    .max_h(rems(200. / 16.))
                     .overflow_y_scroll()
                     .p_2()
                     .gap_2()
@@ -587,9 +671,9 @@ impl Desktop {
                 }
                 editor = editor.child(parents);
             }
-            editor=editor.child(dialog_field(self.t("Name", "名称"), Input::new(&self.inputs["name"]).h(px(36.))))
-                .child(dialog_field(self.t("Shortcut", "快捷键"), Input::new(&self.inputs["shortcut"]).h(px(36.))))
-                .child(dialog_field(self.t("Sort order", "排序顺序"), Input::new(&self.inputs["order"]).h(px(36.))))
+            editor=editor.child(dialog_field(self.t("Name", "名称"), Input::new(&self.inputs["name"]).aria_label(self.t("Name", "名称")).min_h(rems(36. / 16.))))
+                .child(dialog_field(self.t("Shortcut", "快捷键"), Input::new(&self.inputs["shortcut"]).aria_label(self.t("Shortcut", "快捷键")).min_h(rems(36. / 16.))))
+                .child(dialog_field(self.t("Sort order", "排序顺序"), Input::new(&self.inputs["order"]).aria_label(self.t("Sort order", "排序顺序")).min_h(rems(36. / 16.))))
                 .child(dialog_row()
                     .child(dialog_action("save-rule").disabled(self.rule_saving.is_some()).primary().label(self.t("Save tag", "保存标签")).on_click(cx.listener(|this,_,_,cx|{
                         let mut rule=this.rule.clone();
@@ -598,24 +682,41 @@ impl Desktop {
                         rule["shortcut"]=if shortcut.trim().is_empty(){Value::Null}else{json!(shortcut)};
                         let Ok(order)=this.value("order",cx).parse::<i32>() else {this.error=Some(this.t("Enter a whole-number sort order.","排序顺序须为整数。").into());cx.notify();return;};
                         rule["order"]=json!(order);
-                        if let Err(error)=this.host.command(json!({"type":"save_rule","rule":rule}),&this.rule_context){this.error=Some(error);}else{this.rule_saving=Some(rule);}
+                        if let Err(error)=this.host.command(json!({"type":"save_rule","rule":rule,"expectedRevision":this.rule_context["state"]["rulesRevision"]}),&this.rule_context){this.error=Some(error);}else{this.rule_saving=Some(rule);}
                         cx.notify();
                     })))
                     .child(dialog_action("child-rule").label(self.t("Add child", "添加子标签")).disabled(self.rule["id"]==0).on_click(cx.listener(|this,_,window,cx|{
                         this.edit_rule(json!({"id":0,"tree":this.rule["tree"],"parent":this.rule["id"],"name":"","shortcut":null,"order":0,"ignoreShortMedia":null}),window,cx);
                     }))))
                 .child(dialog_action("delete-rule").label(self.t("Delete tag and children…", "删除标签及子标签…")).disabled(self.rule["id"]==0).on_click(cx.listener(|this,_,_,cx|{
-                    this.confirm=Some((this.t("Delete this tag and its children, including media assignments?", "删除此标签、子标签及对应素材标记？").into(),json!({"type":"delete_rule","id":this.rule["id"]}),this.rule_context.clone()));this.panel=Some(Panel::Confirm);cx.notify();
+                    this.confirm=Some((this.t("Delete this tag and its children, including media assignments?", "删除此标签、子标签及对应素材标记？").into(),json!({"type":"delete_rule","id":this.rule["id"],"expectedRevision":this.rule_context["state"]["rulesRevision"]}),this.rule_context.clone()));this.panel=Some(Panel::Confirm);cx.notify();
                 })));
         }
-        dialog_body().child(div().h_flex().items_start().gap_6().child(list).child(editor))
+        dialog_body()
+            .child(self.t("Choose a dimension, then its label. Plain letters can be reused across dimensions; app commands use Ctrl/Command.", "先选择维度，再选择标签。普通字母可在不同维度重复使用；应用操作使用 Ctrl/Command。"))
+            .child(dialog_row().gap_2()
+                .child(Input::new(&self.inputs["dimension"]).aria_label(self.t("Dimension name", "维度名称")).min_h(rems(36. / 16.)).flex_1())
+                .child(dialog_action("save-dimension").label(if self.editing_dimension.is_some() { self.t("Save dimension", "保存维度") } else { self.t("Add dimension", "添加维度") }).on_click(cx.listener(|this, _, window, cx| {
+                    let name = this.value("dimension", cx);
+                    let id = this.editing_dimension.as_ref().map(|(id, _)| id.as_str());
+                    let context = this.editing_dimension.as_ref().map(|(_, context)| context).unwrap_or(&this.snapshot);
+                    let state = &context["state"];
+                    let order = state["dimensions"].as_array().into_iter().flatten().find(|d| d["id"].as_str() == id).and_then(|d| d["order"].as_u64()).unwrap_or_else(|| state["dimensions"].as_array().map_or(0, Vec::len) as u64);
+                    match this.host.command(json!({"type":"save_dimension","id":id,"name":name,"order":order,"expectedRevision":state["rulesRevision"]}), context) {
+                        Ok(()) => { this.editing_dimension = None; this.set_value("dimension", "", window, cx); }
+                        Err(error) => this.error = Some(error),
+                    }
+                    cx.notify();
+                })))
+                .child(dialog_action("new-dimension").label(self.t("New", "新建")).on_click(cx.listener(|this, _, window, cx| { this.editing_dimension = None; this.set_value("dimension", "", window, cx); cx.notify(); }))))
+            .child(div().h_flex().when(compact, |row| row.flex_col()).items_start().gap_6().child(list).child(editor.when(compact, |editor| editor.w_full())))
             .child(dialog_row()
                 .child(self.dialog_file_button("import-preset",self.t("Import tag preset…", "导入标签预设…"),"importPreset",cx))
                 .child(self.dialog_file_button("export-preset",self.t("Export tag preset…", "导出标签预设…"),"exportPreset",cx))
                 .child(dialog_action("merge-tags").disabled(!self.has_duplicate_rules()).small().label(self.t("Merge duplicate tags…", "合并重复标签…")).on_click(cx.listener(|this,_,_,cx|{
                     this.confirm=Some((this.t("Merge duplicate sibling tags and preserve their media assignments?", "合并同级重复标签并保留素材标记？").into(),json!({"type":"merge_duplicate_rules","expectedRevision":this.state()["rulesRevision"]}),this.snapshot.clone()));this.panel=Some(Panel::Confirm);cx.notify();
                 }))))
-            .child(self.t("Presets contain tags and shortcuts only. Legacy I/O shortcuts are omitted on export.","预设仅包含标签与快捷键，导出时会略去旧版 I/O 快捷键。"))
+            .child(self.t("Presets contain dimensions, labels and their shortcuts.","预设包含维度、标签与对应快捷键。"))
     }
 
     pub(super) fn edit_rule(&mut self, rule: Value, window: &mut Window, cx: &mut Context<Self>) {

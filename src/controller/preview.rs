@@ -34,7 +34,11 @@ impl Controller {
         }
         self.model.message = format!(
             "已标记{}：{position:.3} 秒",
-            if mark_in { "入点 (I)" } else { "出点 (O)" }
+            if mark_in {
+                "入点 (Ctrl/Command+I)"
+            } else {
+                "出点 (Ctrl/Command+O)"
+            }
         );
     }
     pub(crate) fn selected_video_range(&self) -> Option<(f64, f64)> {
@@ -319,6 +323,7 @@ impl Controller {
         self.model.preview_proxy_size = Some(proxy_size);
         self.model.preview_error = None;
         let control = Arc::new(PlaybackControl::default());
+        control.set_audio_volume(self.model.preview_audio.effective_volume());
         let thread_control = Arc::clone(&control);
         let (sender, receiver) = mpsc::sync_channel(2);
         let offset_seconds = self.model.preview_seconds;

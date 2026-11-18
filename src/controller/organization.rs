@@ -189,7 +189,10 @@ impl Controller {
             }
         };
         match outcome.tags {
-            Ok(tags) => self.model.tags = tags,
+            Ok(tags) => {
+                self.model.tags = tags;
+                self.model.invalidate_video_map();
+            }
             Err(error) => {
                 self.model.tag_path = None;
                 self.model.tag_load_error = Some(error.clone());
@@ -230,7 +233,7 @@ fn organize(
     ) -> std::io::Result<()>,
 ) -> OrganizationOutcome {
     organize_with_io(input, cancelled, move_file, |tags, database| {
-        tags.save_sqlite_refresh(database)
+        tags.save_project_refresh(database)
     })
 }
 
@@ -246,7 +249,7 @@ fn organize_with_io(
     mut save_tags: impl FnMut(&mut TagStore, &Path) -> Result<(), String>,
 ) -> OrganizationOutcome {
     let finish = |report, changed_plan| OrganizationOutcome {
-        tags: TagStore::load_sqlite_readonly(&input.database),
+        tags: TagStore::load_project_readonly(&input.database),
         report,
         changed_plan,
     };
@@ -680,7 +683,7 @@ mod execution_tests {
                     probe_error: None,
                 });
             }
-            tags.save_sqlite_refresh(&database).unwrap();
+            tags.save_project_refresh(&database).unwrap();
             let mut controller = Controller::default();
             controller.model.project_root = Some(self.0.clone());
             controller.model.tag_path = Some(database);
@@ -771,7 +774,7 @@ mod execution_tests {
                 .contains("已取消")
         );
         assert_eq!(
-            TagStore::load_sqlite_readonly(&database)
+            TagStore::load_project_readonly(&database)
                 .unwrap()
                 .display_label(Path::new("imports/0.jpg")),
             Some("label 0")
@@ -900,7 +903,7 @@ mod execution_tests {
         controller
             .model
             .tags
-            .save_sqlite_refresh(controller.model.tag_path.as_ref().unwrap())
+            .save_project_refresh(controller.model.tag_path.as_ref().unwrap())
             .unwrap();
         let redirect = fixture.0.join("Redirect");
         fs::create_dir(&redirect).unwrap();
@@ -1004,7 +1007,7 @@ mod execution_tests {
             .unwrap();
         entered.recv_timeout(Duration::from_secs(3)).unwrap();
         drop(controller);
-        let tags = TagStore::load_sqlite_readonly(&database).unwrap();
+        let tags = TagStore::load_project_readonly(&database).unwrap();
         assert_eq!(
             tags.display_label(Path::new("Category/0.jpg")),
             Some("label 0")

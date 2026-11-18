@@ -97,6 +97,7 @@ impl Controller {
                 Ok(metadata) => item.metadata = Some(metadata),
                 Err(error) => item.probe_error = Some(error.to_string()),
             }
+            self.model.invalidate_video_map();
             false
         } else {
             // Scan completion schedules the current inventory if it is still

@@ -14,9 +14,11 @@ import zhCN from "antd/locale/zh_CN";
 import enUS from "antd/locale/en_US";
 import { workspacePanelMenuItems } from "./workspaceMenu";
 import { I18nProvider, useI18n, resolveLocale, translateBackend } from "./i18n";
-import { Workspace, useWorkspaceLayout } from "./components/Workspace";
+import { Workspace, WorkspaceSizes, useWorkspaceLayout } from "./components/Workspace";
+import { WorkspaceTabs, type WorkspacePage } from "./components/WorkspaceTabs";
+import { VideoMap } from "./components/VideoMap";
 import type { WorkspacePanel, WorkspacePreset } from "./workspace";
-import type { AccelerationMode, AppearanceMode } from "../shared/protocol";
+import type { AccelerationMode, AppearanceMode, TagTree } from "../shared/protocol";
 import {
   CheckOutlined,
   FolderOpenOutlined,
@@ -61,6 +63,7 @@ export function App() {
 function AppContent({ language, setLanguage }: { language: LanguagePreference; setLanguage: (value: LanguagePreference) => void }) {
   const { locale, t } = useI18n();
   const { layout, setLayout, applyPreset, togglePanel } = useWorkspaceLayout();
+  const [page, setPage] = useState<WorkspacePage>(() => new URLSearchParams(location.search).get("view") === "map" ? "map" : "preview");
   const {
     state,
     error,
@@ -71,7 +74,9 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
     run,
     requestThumbnail,
   } = useBackend();
-  const [rulesOpen, setRulesOpen] = useState(false);
+  const [activeDimension, setActiveDimension] = useState<TagTree>("category");
+  useEffect(() => { if (state && !state.dimensions.some((d) => d.id === activeDimension)) setActiveDimension(state.dimensions[0]?.id ?? "category"); }, [state?.dimensions, activeDimension]);
+  const [rulesModalOpen, setRulesModalOpen] = useState(false);
   const [nativeBusy, setNativeBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState<AppMenu | null>(null);
   function changeMenu(menu: AppMenu, open: boolean) {
@@ -81,6 +86,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   function hoverMenu(menu: AppMenu) {
     setMenuOpen((current) => current === null ? null : menu);
   }
+  const [layoutOpen, setLayoutOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sharingOpen, setSharingOpen] = useState(false);
   const session = useBrowserSession(run);
@@ -109,9 +115,9 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   const organizeOpen = isHost && state?.organizePlan !== null && state?.organizePlan !== undefined;
   const toolsVisible = isHost && (toolsOpen || Boolean(state?.mediaTools.error && !toolsDismissed));
   const localDialogOpen =
-    rulesOpen || proxyOpen || organizeOpen || settingsOpen || sharingOpen || appearanceOpen || videoOpen || toolsVisible;
+    layoutOpen || rulesModalOpen || proxyOpen || organizeOpen || settingsOpen || sharingOpen || appearanceOpen || videoOpen || toolsVisible;
   const dialogOpen = localDialogOpen || menuOpen !== null || nativeBusy || closed || Boolean(state?.organizing);
-  useKeyboard(state, dialogOpen, send, isHost);
+  useKeyboard(state, dialogOpen || page !== "preview", send, isHost, activeDimension);
   useEffect(() => {
     // Native pickers own their backend dialog guard; restore local modal state
     // after they close, and never queue work after shutdown.
@@ -120,7 +126,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
     }
   }, [localDialogOpen, nativeBusy, closed, Boolean(state), send, isHost]);
   useEffect(() => {
-    setRulesOpen(false);
+    setRulesModalOpen(false);
     setVideoOpen(false);
   }, [state?.projectGeneration]);
   async function nativeAction<T>(action: () => Promise<T>): Promise<T> {
@@ -142,6 +148,9 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
     ?.replaceAll("\\", "/")
     .split("/")
     .at(-1);
+  useEffect(() => {
+    document.title = `${page === "tags" ? (locale === "en" ? "Tag Settings" : "标签设置") : page === "map" ? t("视频地图") : t("预览")} · ${projectName ?? "Folder DIT"}`;
+  }, [page, projectName, t, locale]);
   const organizePlan = state?.organizePlan ?? [];
   const movable = organizePlan.filter(
     (entry) => !entry.error && entry.source !== entry.destination,
@@ -149,7 +158,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   const blocked = organizePlan.filter((entry) => entry.error).length;
   return (
     <ConfigProvider locale={locale === "en" ? enUS : zhCN} theme={appearanceTheme}>
-      <div className="application">
+      <div className="application" inert={localDialogOpen}>
+        {state?.projectRoot && <a className="skip-link" href={`#workspace-page-${page}`}>{locale === "en" ? "Skip to workspace" : "跳到工作区"}</a>}
         <header className="app-header">
           <div className="project-heading">
             <strong title={state?.projectRoot || undefined}>{projectName || t("尚未打开项目")}</strong>
@@ -160,8 +170,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 { key: "open", label: t("选择项目文件夹…"), disabled: !isHost || nativeBusy || closed || state?.organizing },
                 { key: "refresh", label: t("刷新扫描"), disabled: !isHost || !projectReady || state?.scanning },
                 { type: "divider" },
-                { key: "import", label: t("导入 SQLite…"), disabled: !isHost || !tagReady },
-                { key: "export", label: t("导出 SQLite…"), disabled: !isHost || !tagReady },
+                { key: "import", label: (locale === "en" ? "Import project database…" : "导入项目数据库…"), disabled: !isHost || !tagReady },
+                { key: "export", label: (locale === "en" ? "Export project database…" : "导出项目数据库…"), disabled: !isHost || !tagReady },
                 { type: "divider" },
                 { key: "close", label: t("关闭应用"), disabled: !isHost || closed },
               ],
@@ -176,13 +186,11 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             }}><Button type="text" onMouseEnter={() => hoverMenu("file")}>{t("文件")}</Button></Dropdown>
             <Dropdown open={menuOpen === "project"} onOpenChange={(open) => changeMenu("project", open)} trigger={["click"]} menu={{
               items: [
-                { key: "rules", label: t("标签规则…"), disabled: !isHost || !tagReady },
                 { key: "labels", label: t("批量生成名称"), disabled: !isHost || !tagReady || state?.scanning },
                 { key: "organize", label: t("按分类整理媒体文件…"), disabled: !isHost || !tagReady || state?.scanning },
               ],
               onClick: ({ key }) => {
                 setMenuOpen(null);
-                if (key === "rules") setRulesOpen(true);
                 if (key === "labels") void send({ type: "generate_all_labels" });
                 if (key === "organize") void send({ type: "prepare_organization" });
               },
@@ -190,7 +198,6 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             <Dropdown open={menuOpen === "settings"} onOpenChange={(open) => changeMenu("settings", open)} trigger={["click"]} menu={{
               items: [
                 { key: "preferences", label: t("偏好设置…"), disabled: !state || nativeBusy || closed },
-                { key: "rules", label: t("标签规则…"), disabled: !isHost || !tagReady },
                 { key: "video", label: t("视频处理…"), disabled: !configReady || state?.exporting },
                 { key: "proxy", label: t("代理位置…"), disabled: !isHost || !projectReady },
                 { key: "tools", label: t("FFmpeg 工具…"), disabled: !isHost || !state || nativeBusy || closed || state.exporting || state.organizing },
@@ -198,7 +205,6 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
               onClick: ({ key }) => {
                 setMenuOpen(null);
                 if (key === "preferences") setSettingsOpen(true);
-                if (key === "rules") setRulesOpen(true);
                 if (key === "video") { if (state) setVideoDraft(state.preferences.video); setVideoOpen(true); }
                 if (key === "proxy") void send({ type: "open_proxy_dialog" });
                 if (key === "tools") setToolsOpen(true);
@@ -206,10 +212,14 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             }}><Button type="text" onMouseEnter={() => hoverMenu("settings")}>{t("设置")}</Button></Dropdown>
             <Dropdown open={menuOpen === "workspace"} onOpenChange={(open) => changeMenu("workspace", open)} trigger={["click"]} menu={{
               items: [
+                { key: "panel-sizes", label: locale === "en" ? "Panel sizes…" : "面板大小…" },
                 { key: "preset:balanced", label: t("均衡布局") },
                 { key: "preset:preview", label: t("预览优先") },
                 { key: "preset:classification", label: t("分类优先") },
                 { type: "divider" },
+                ...(isHost ? [{ key: "workspace-tags", label: locale === "en" ? "Tag Settings" : "标签设置" }] : []),
+                { key: "workspace-preview", label: t("预览") },
+                { key: "video-map", label: t("视频地图") },
                 ...workspacePanelMenuItems(layout, t).map((item) => ({
                   ...item, icon: <CheckOutlined aria-hidden="true" style={{ opacity: item["aria-checked"] ? 1 : 0 }} />,
                 })),
@@ -217,8 +227,10 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 { key: "reset", label: t("重置工作区布局") },
               ],
               onClick: ({ key }) => {
+                if (key === "workspace-tags" || key === "video-map" || key === "workspace-preview") { setPage(key === "workspace-tags" ? "tags" : key === "video-map" ? "map" : "preview"); setMenuOpen(null); return; }
                 setMenuOpen(null);
-                if (key.startsWith("preset:")) applyPreset(key.slice(7) as WorkspacePreset);
+                if (key === "panel-sizes") setLayoutOpen(true);
+                else if (key.startsWith("preset:")) applyPreset(key.slice(7) as WorkspacePreset);
                 else if (key.startsWith("panel:")) togglePanel(key.slice(6) as WorkspacePanel);
                 else applyPreset("balanced");
               },
@@ -234,9 +246,9 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             </Tooltip>
           </nav>
         </header>
-        {isHost && !rulesOpen && duplicateGroups(state?.rules ?? []).length > 0 && <Alert className="app-alert" type="warning"
+        {isHost && page !== "tags" && duplicateGroups(state?.rules ?? []).length > 0 && <Alert className="app-alert" type="warning"
           title={t("项目中存在重复标签")}
-          action={<Button disabled={!tagReady} onClick={() => setRulesOpen(true)}>{t("查看并合并")}</Button>} />}
+          action={<Button disabled={!tagReady} onClick={() => setPage("tags")}>{t("查看并合并")}</Button>} />}
         {error && (
           <Alert
             className="app-alert"
@@ -323,16 +335,25 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             </div>
           </main>
         ) : (
-          <main className="workspace" inert={state.organizing} aria-busy={state.organizing}>
+          <>
+          {isHost && <section id="workspace-page-tags" role="tabpanel" tabIndex={-1} aria-labelledby="workspace-tab-tags" hidden={page !== "tags"} className="workspace-tabpanel" inert={state.organizing} aria-busy={state.organizing}>
+            <RulesDialog key={state.projectGeneration} state={state} nativeAction={nativeAction} onModalChange={setRulesModalOpen} />
+          </section>}
+          <main id="workspace-page-preview" role="tabpanel" tabIndex={-1} aria-labelledby="workspace-tab-preview" hidden={page !== "preview"} className="workspace workspace-tabpanel" inert={state.organizing} aria-busy={state.organizing}>
             <Workspace layout={layout} setLayout={setLayout} panels={{
-              preview: <Preview state={state} item={selected} image={preview} send={send} run={native} isHost={isHost} />,
+              preview: <Preview active={page === "preview" && !dialogOpen} state={state} item={selected} image={preview} send={send} run={native} isHost={isHost} />,
               library: <Library key={state.projectGeneration} state={state} send={send} thumbnails={thumbnails} requestThumbnail={requestThumbnail} isHost={isHost} />,
               strip: <MediaStrip state={state} send={send} thumbnails={thumbnails} requestThumbnail={requestThumbnail} />,
-              classification: <Details key={`tags:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="classification" isHost={isHost} />,
-              information: <Details key={`info:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="information" isHost={isHost} />,
+              classification: <Details activeDimension={activeDimension} setActiveDimension={setActiveDimension} key={`tags:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="classification" isHost={isHost} />,
+              information: <Details activeDimension={activeDimension} setActiveDimension={setActiveDimension} key={`info:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="information" isHost={isHost} />,
             }} />
           </main>
+          <section id="workspace-page-map" role="tabpanel" tabIndex={-1} aria-labelledby="workspace-tab-map" hidden={page !== "map"} className="workspace-tabpanel" inert={state.organizing} aria-busy={state.organizing}>
+            <VideoMap state={state} send={send} active={page === "map" && !dialogOpen} />
+          </section>
+          </>
         )}
+        <WorkspaceTabs isHost={isHost} active={page} disabled={!projectReady} onChange={setPage} />
         <footer className="status-bar" role="status">
           <span className={`status-dot ${error || closed ? "inactive" : ""}`} />
           <span className="status-message">
@@ -364,6 +385,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
           )}
           <span className="status-local">{session?.sharing ? t("局域网 · 共享选择与播放") : t("本地 · 无云端上传")}</span>
         </footer>
+        <WorkspaceSizes layout={layout} setLayout={setLayout} open={layoutOpen} close={() => setLayoutOpen(false)} />
         <SessionDialog session={session} open={sharingOpen} close={() => setSharingOpen(false)} run={run} projectReady={projectReady} />
         <Modal title={t("偏好设置")} open={settingsOpen} onCancel={() => setSettingsOpen(false)} footer={<Button onClick={() => setSettingsOpen(false)}>{t("完成")}</Button>}>
           <div className="settings-form">
@@ -393,17 +415,10 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 disabled={!configReady} busy={preferenceSaving} seconds={state?.preferences.idleSeconds ?? 15}
                 run={run} save={savePreference} />
             </label>
-            <p className="muted">{t("当前视频持续缓冲；其他视频在电脑闲置 {seconds} 秒后逐个准备。播放与代理设置保存在当前项目，外观应用于本机所有项目。", { seconds: state?.preferences.idleSeconds ?? 15 })}</p>
+            <p className="muted">{t("当前视频持续缓冲；其他视频在电脑闲置 {seconds} 秒后逐个准备。自动播放与代理设置保存在当前项目，外观和预览声音应用于本机所有项目。", { seconds: state?.preferences.idleSeconds ?? 15 })}</p>
             </>}
           </div>
         </Modal>
-        {state && rulesOpen && (
-          <RulesDialog
-            state={state}
-            nativeAction={nativeAction}
-            close={() => setRulesOpen(false)}
-          />
-        )}
         <Modal
           title={t("按分类与镜头整理目录")}
           open={organizeOpen}

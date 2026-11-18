@@ -123,6 +123,9 @@ def run(binary: Path, native: bool = False):
             for kind in ("trash", "shortcut", "save_rule", "execute_organization", "appearance", "language", "playback_speed", "preview_width", "dialog", "open_project", "shutdown"):
                 status, _ = command(origin, token, guest["state"], guest["session"], {"type": kind})
                 require(status == 400, f"Guest command was not restricted: {kind}")
+            for audio_command in ({"type": "toggle_preview_mute"}, {"type": "preview_volume", "volume": 85}):
+                status, rejected = command(origin, token, guest["state"], guest["session"], audio_command)
+                require(status == 400 and rejected.get("error") == "此操作只能由主机执行", "Guest could change host audio")
             for path, value in (("/api/action", {"name": "shutdown"}), ("/api/sharing", {"enabled": False})):
                 status, _ = request(origin, token, path, value)
                 require(status == 404, "Guest accessed an owner endpoint")

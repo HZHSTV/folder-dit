@@ -6,26 +6,33 @@ Folder DIT is a desktop application for browsing, tagging, and assigning display
 
 The Cargo package and executable are named `folder`.
 
+On Windows, double-clicking `folder.exe` opens the app without a terminal window. Media tools also run without console windows. Launching from an existing terminal still supports command-line output and redirected streams.
+
 ## Build and run on macOS
 
 Prerequisites:
 
 - Rust 1.91 or newer with Cargo. The project uses Rust edition 2024 and declares `rust-version = "1.91"`; Rust 1.91.0 is the locally verified baseline.
-- Node.js 22.12 or newer with npm to build the browser interface; Node.js is not required to run the built application.
-- Xcode Command Line Tools, including a C compiler for the bundled SQLite dependency.
+- Node.js 22.23.5+ (22.x), 24.22.3+ (24.x), or 26.13.1+ (26.x), with npm, to build the browser interface. These minimums include the [November 2026 security fixes](https://nodejs.org/en/blog/vulnerability/november-2026-security-releases). Node.js is not required to run the built application.
+- Xcode Command Line Tools, including C++ support, CMake and OpenSSL 3 for LadybugDB.
 - FFmpeg tools for video features: `ffprobe` reads metadata, `ffmpeg` generates previews and proxy chunks, and `ffplay` plays audio.
 - A graphical desktop session with GPU support and native folder/file dialogs; a browser for the optional browser view and LAN guests.
 
 If needed, install Apple's build tools with `xcode-select --install`. With Homebrew installed, `brew install ffmpeg` installs the media tools; confirm that `ffmpeg`, `ffprobe`, and `ffplay` are on your `PATH`.
 
+CI uses Node.js 22.23.5 from `.nvmrc`. If you use nvm, run `nvm install` and `nvm use` in the repository first. The repository's `.npmrc` enforces the supported Node.js versions during dependency installation.
+
 From the repository root, install the frontend dependencies and launch the native interface:
 
 ```sh
+brew install cmake openssl@3
+export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+export CMAKE_PREFIX_PATH="$OPENSSL_ROOT_DIR"
 npm install
 npm run dev
 ```
 
-`npm run dev` builds the TypeScript/React interface and Rust executable, then opens the native GPUI interface on macOS/Windows (the browser interface on other platforms). The Rust host serves compiled local files; this command does not provide hot reload, so rerun it after source changes. The initial screen waits for a project folder and does not automatically scan a directory. The first build downloads dependencies and compiles bundled SQLite. Use **文件 → 关闭应用** (File → Close app) to stop the local host and its media workers. For terminal launches, keep the command running while using the application; Ctrl+C in that terminal also stops the app.
+`npm run dev` builds the TypeScript/React interface and Rust executable, then opens the native GPUI interface on macOS/Windows (the browser interface on other platforms). The Rust host serves compiled local files; this command does not provide hot reload, so rerun it after source changes. The initial screen waits for a project folder and does not automatically scan a directory. The first build downloads dependencies and compiles LadybugDB and the legacy SQLite migration reader. Use **文件 → 关闭应用** (File → Close app) to stop the local host and its media workers. For terminal launches, keep the command running while using the application; Ctrl+C in that terminal also stops the app.
 
 To build without launching, then open the built native interface:
 
@@ -66,33 +73,49 @@ SQLite is linked through `libsqlite3-sys` with its `bundled` feature, so a separ
 
 ### Automated test builds
 
-[Desktop CI](.github/workflows/desktop.yml) runs on pushes to `main`, pull requests other than those from this repository’s `develop` branch, and manual dispatches. It first tests the packaging and signing safeguards, then uses Node.js 22 to install locked frontend dependencies, check TypeScript, build the browser assets, and test the frontend bridge before compiling Rust. On native macOS 15 ARM64 and Windows Server 2025 x86_64 runners, Rust 1.91.0 runs locked tests and `cargo clippy --locked --all-targets --all-features -- -D warnings`. Rust dependencies and their build outputs are cached separately for each platform. Pull requests do not build release executables. Each job installs and checks `ffmpeg`, `ffprobe`, and `ffplay`; missing media tools fail the job. Cross-platform validation depends on the actual workflow results. Pushes to `main` and manual runs from `main` also build release executables with the current browser assets, run the embedded-host smoke test, and package downloadable builds. Manual runs cannot be canceled by later pushes. Node.js is build tooling and is not shipped.
+[Desktop CI](.github/workflows/desktop.yml) runs on pushes to `main`, manual dispatches, and eligible pull requests. PRs from this repository’s `develop` branch and PRs limited to the project guides, `docs/`, Copilot instructions, Dependabot configuration, or the dependency audit skip the desktop jobs. On other PRs, both platforms install locked npm dependencies and build the browser assets with TypeScript checking. macOS runs the frontend unit suite once. PRs limited to the browser client, renderer, tests, HTML entry point, TypeScript configuration, or npm files finish after the frontend checks. Changes to shared data, build scripts, Rust, or other native inputs also run the packaging safeguards and native checks. On native macOS 15 ARM64 and Windows Server 2025 x86_64 runners, Rust 1.91.0 runs focused headless regressions and checks the production native app with `cargo clippy --locked --lib --bin folder -- -D warnings`. Rust dependencies and their build outputs are cached separately for each platform. Pull requests do not build release executables. Each native regression job installs and checks `ffmpeg`, `ffprobe`, and `ffplay`; missing media tools fail the job. Cross-platform validation depends on the actual workflow results. Pushes to `main` and manual runs from `main` also build release executables with the current browser assets, run the embedded-host smoke test, and package downloadable builds. Manual runs cannot be canceled by later pushes. Node.js is build tooling and is not shipped.
 
-Pushes to `develop` use [Develop Rust checks](.github/workflows/develop-rust.yml): one Ubuntu 24.04 job runs locked Rust tests and default-feature Clippy with a separate Rust cache and verified FFmpeg tools. It does not install Node.js, build browser assets or release executables, package apps, or upload binaries. When frontend, package, browser-host, or IPC/model bridge files change, [Develop frontend checks](.github/workflows/develop-node.yml) also runs `npm ci`, `npm run build:ui`, and `npm test` on one Ubuntu runner with npm caching. It builds no Rust executable or downloadable artifact. Pull requests from this repository’s `develop` branch skip the Desktop build job to avoid duplicate cross-platform work.
+Pushes to `develop` that change Rust sources outside `src/desktop.rs` and `src/desktop/**`, Cargo or toolchain files, vendored crates, shared desktop data, or inputs to the Rust workflow trigger [Develop Rust checks](.github/workflows/develop-rust.yml). One Ubuntu 24.04 job runs the same essential headless regressions and production-target default-feature Clippy with a separate Rust cache and verified FFmpeg tools. It does not install Node.js, build browser assets or release executables, package apps, or upload binaries. When Node.js configuration, frontend, package, browser-host, or IPC/model bridge files change, [Develop frontend checks](.github/workflows/develop-node.yml) also runs `npm ci`, `npm run build:ui`, and `npm test` on one Ubuntu runner with npm caching. It builds no Rust executable or downloadable artifact. Pull requests from this repository’s `develop` branch skip the Desktop build job to avoid duplicate cross-platform work.
 
-After a successful **Desktop builds** run on a push to `main`, download `folder-dit-macos-arm64-signed-notarized` for the signed and notarized macOS build or `folder-dit-windows-x86_64` from its artifacts. Manual runs from `main` with `sign_macos=true` provide the same signed macOS artifact; otherwise they provide the unsigned `folder-dit-macos-arm64` artifact. The ZIP contains a macOS `.app` or Windows `.exe` and runtime instructions; the artifact also includes a separate SHA-256 checksum. FFmpeg remains an external prerequisite. Manual runs with the default `sign_macos=false` produce unsigned test packages; those macOS apps are not notarized. Pull-request runs produce no packages.
+The [Windows Rust cache workflow](.github/workflows/develop-windows-cache.yml) prepares the desktop dependency cache on `develop` when Cargo, vendored dependencies or cache setup inputs change. PRs targeting `develop` can restore it. To compare Ubuntu dependency setup times, run `gh workflow run develop-rust.yml --ref develop -f benchmark_ubuntu_image=true`. It publishes a dependency-only image to GHCR and measures a digest-pinned pull and the native package install on three fresh runners. Each sample verifies the build tools and FFmpeg codecs. Only `develop` can publish the image. To benchmark a feature branch, pass `-f ubuntu_image_digest=sha256:…` with the previously published digest. The sampling jobs have read-only registry access.
 
-Pushes to `main` automatically sign, notarize, and package the macOS app using the six repository secrets listed in the signing step of [desktop.yml](.github/workflows/desktop.yml). An owner can also enable signing when manually running **Desktop builds** from `main` with `sign_macos=true`. Notarization uses `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_SPECIFIC_PASSWORD`; generate the app-specific password at [Apple Account → Sign-In and Security → App-Specific Passwords](https://support.apple.com/en-us/102654) with two-factor authentication enabled. Use an app-specific password, never the normal Apple Account password. No `.p8`, API key ID, or Issuer ID is required; repository Secrets and Actions permissions are still needed. Signing requires exactly `refs/heads/main` and either a `push` event or a `workflow_dispatch` event with `sign_macos=true`; other events and refs do not sign. A successful signed run provides the `folder-dit-macos-arm64-signed-notarized` artifact containing `folder-dit-macos-arm64-signed-notarized.zip` and its checksum. Windows stays unsigned. No path publishes a GitHub release or deploys the app. Verify the actual signed workflow results and the downloaded app before treating a build as successfully signed and notarized.
+After a successful **Desktop builds** run on a push to `main`, download `folder-dit-macos-arm64-signed-notarized` for the signed and notarized macOS build or `folder-dit-windows-x86_64` from its artifacts. Manual runs from `main` with `sign_macos=true` provide the same signed macOS artifact; otherwise they provide the unsigned `folder-dit-macos-arm64` artifact. The ZIP contains a macOS `.app` or Windows `.exe` and runtime instructions; the artifact also includes a separate SHA-256 checksum. FFmpeg remains an external prerequisite. Manual runs from `main` with the default `sign_macos=false` produce unsigned test packages; those macOS apps are not notarized. Pull-request runs produce no packages.
+
+Pushes to `main` automatically sign, notarize, and package the macOS app using the six repository secrets listed in the signing step of [desktop.yml](.github/workflows/desktop.yml). An owner can also enable signing when manually running **Desktop builds** from `main` or `develop` with `sign_macos=true`. A signed `develop` dispatch runs only macOS ARM64, builds the selected commit, and provides the `folder-dit-macos-arm64-signed-notarized-develop` artifact for testers; it does not change `main`. For example: `gh workflow run desktop.yml --ref develop -f sign_macos=true`. Notarization uses `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_SPECIFIC_PASSWORD`; generate the app-specific password at [Apple Account → Sign-In and Security → App-Specific Passwords](https://support.apple.com/en-us/102654) with two-factor authentication enabled. Use an app-specific password, never the normal Apple Account password. No `.p8`, API key ID, or Issuer ID is required; repository Secrets and Actions permissions are still needed. Signing permits a `push` on exactly `refs/heads/main`, or an opted-in `workflow_dispatch` on exactly `refs/heads/main` or `refs/heads/develop`; other events and refs do not sign. Ordinary `develop` pushes do not package or sign. A successful signed run provides the `folder-dit-macos-arm64-signed-notarized` artifact containing `folder-dit-macos-arm64-signed-notarized.zip` and its checksum. Windows stays unsigned. No path publishes a GitHub release or deploys the app. Verify the actual signed workflow results and the downloaded app before treating a build as successfully signed and notarized.
 
 ### Dependency maintenance
 
 [Dependabot](.github/dependabot.yml) checks npm, Cargo (including transitive dependencies), and GitHub Actions every Monday at 09:00 America/New_York and automatically opens update pull requests against the default branch. Minor and patch updates are grouped per ecosystem; major updates get separate pull requests. The configuration takes effect after it reaches the default branch. Updates require review and passing CI; no automatic merge is configured.
 
-[Dependency audit](.github/workflows/dependency-audit.yml) runs `npm audit` on every pull request, pushes to `main`, manual runs, and a Friday 00:00 UTC schedule. The RustSec job runs only on that weekly schedule, installing a pinned prebuilt `cargo-audit` 0.22.2 binary to audit the complete Cargo lockfile. Both audits include development dependencies; the Cargo lockfile also includes optional Rust dependencies. Known vulnerabilities fail the corresponding job, while RustSec informational warnings remain visible. The workflow uses read-only repository permissions and checks dependency metadata without running application code. Desktop CI still tests and runs Clippy on dependency-update pull requests on macOS and Windows.
+[Dependency audit](.github/workflows/dependency-audit.yml) runs `npm audit` on every pull request, pushes to `main`, manual runs, and a Friday 00:00 UTC schedule. The RustSec job runs only on that weekly schedule, installing a pinned prebuilt `cargo-audit` 0.22.2 binary to audit the complete Cargo lockfile. Both audits include development dependencies; the Cargo lockfile also includes optional Rust dependencies. Known vulnerabilities fail the corresponding job, while RustSec informational warnings remain visible. The workflow uses read-only repository permissions and checks dependency metadata without running application code. Cargo dependency PRs run native tests and Clippy on macOS and Windows. npm-only PRs build the browser assets on both platforms and run the frontend suite on macOS.
+
+## Dimensions and Video Map
+
+Project metadata is stored locally in embedded LadybugDB (`.dit-folder/project.lbug`). No database server is required. Opening an existing project migrates its SQLite or legacy TSV metadata through a checked backup and a staged graph, preserving tag IDs, hierarchy, assignments, display labels, original names, manual dates, media IDs/fingerprints, and operation history. The original database and recovery backup remain intact. An invalid existing graph is reported, never replaced with old metadata.
+
+In the **Tag Settings** tab, add or rename dimensions such as Day, Sport, Athlete, or Location, then add their labels and shortcuts. Category and Shot are the initial dimensions for compatibility. Classification shows horizontally scrollable dimension cells; select a cell to highlight the active dimension, then choose a label. Plain letters apply only within that dimension, so Day and Sport can both use A. Each video has an optional selected label in each dimension; choosing a child also records its ancestors. Dimensions can be skipped independently.
+
+The bottom workspace tabs are **Tag Settings → Preview → Video Map**. Tag Settings gives dimension and label editing a full page; Preview retains the five-panel workspace; Video Map shows the video tree. Tag Settings is host-only, so guest browsers show Preview and Video Map. The **Workspace** menu also switches pages. Preview and Video Map share the same real project videos and selection. Use any or all project dimensions for grouping, reverse their order, collapse branches, and assign labels in the inspector. There is no separate grouping-depth limit. Day → Sport and Sport → Day are different projections of the same assignments. Unassigned dimensions remain visible. Drag the canvas or a node, use the arrow keys, or click the floating direction buttons to pan freely in any direction. The wheel/trackpad also pans; in narrow or enlarged stacked layouts, ordinary scrolling moves the page and Shift+scroll pans horizontally. A normal click still selects a video or collapses a branch. The floating controls inside the map provide zoom, **Fit** to frame the visible graph, and **Reset view** to restore the default zoom/position and expand all branches. Group order, zoom, and pan are local to the window. The current projection is bounded to 2,048 nodes; reduce grouping if that limit is reached. Switching tabs preserves tag-editing drafts, preview layout and drafts, and the map’s grouping, collapsed branches, zoom, and pan. Selecting a video in the map also selects it in Preview. Preview shortcuts are inactive while another tab is shown.
+
+LadybugDB is pinned to `lbug` 0.22.3 and compiled from bundled C++ source, with CMake and OpenSSL **3.x**. The first build can take several minutes. On macOS, run `brew install cmake openssl@3`, then export `OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"` and `CMAKE_PREFIX_PATH="$OPENSSL_ROOT_DIR"` before Cargo/npm builds. Windows requires MSVC C++, CMake, and OpenSSL 3 development libraries; CI sets `OPENSSL_ROOT_DIR` and `OPENSSL_DIR` to the installation and import-library directories. Packaged apps include the OpenSSL runtime and license.
+
+The optional `video-map-prototype` feature still provides `cargo run --locked --features video-map-prototype -- video-map-demo`: an isolated temporary sports-meeting demo, separate from real project storage. Its data is removed after the worker closes.
 
 ## Use the desktop app
 
 1. Click **选择项目文件夹** (Choose project folder). The app registers the folder and recursively lists recognized images and videos. If the project has no saved proxy location, choose whether to store proxies inside the project or in another folder. Use **设置 → 代理位置** (Settings → Proxy location) to change this choice later.
 2. Select a file to view its preview and available metadata. Videos play automatically by default. Turn off **设置 → 偏好设置 → 自动播放视频** (Settings → Preferences → Autoplay videos) to show a still preview on selection; the setting is saved for this project across launches. Click the preview or **播放** (Play) to start playback, and use the time slider to seek. Metadata and previews load in background workers.
-3. Open **项目 → 标签规则** (Project → Tag rules) to create a hierarchy of **分类** (Category) tags and a separate **镜头类别** (Shot type) hierarchy. Rules can have keyboard shortcuts.
+3. Open **Tag Settings** to create user-defined dimensions and their label hierarchies. Rules can have keyboard shortcuts.
 4. Apply tags to the selected file using its tag buttons or assigned shortcuts. Search by source filename/path or display name, applied tag, or an inclusive `YYYYMMDD` date range.
-5. Use **生成名称 (R)** (Generate name) for the selected categorized file, or **批量生成名称** (Generate names in bulk) for all categorized files in the project. Bulk generation skips uncategorized files and is not limited to the current search results. These actions save display names in SQLite without changing files on disk.
+5. Use **生成名称 (Ctrl/Command+R)** (Generate name) for the selected categorized file, or **批量生成名称** (Generate names in bulk) for all categorized files in the project. Bulk generation skips uncategorized files and is not limited to the current search results. These actions save display names in the project graph without changing files on disk.
 
 The native and browser workspaces place a compact preview at upper left and media management at upper right, with a full-width media strip beneath them. Classification controls sit below the preview; additional metadata is collapsed by default on the right. Source paths and display labels remain separate. The top **文件** (File), **项目** (Project), **工作区** (Workspace), and **设置** (Settings) menus hold project operations, layout controls, and infrequently changed settings.
 
 On macOS, the native app places these menus in the system menu bar. Windows and the browser view keep them inside the window. Click a menu to open it, then move the pointer across the other headings to switch menus without another click.
 
-Drag the dividers to resize the upper and lower panels, or adjust row heights around the media strip. Use **工作区** (Workspace) to choose **均衡布局** (Balanced), **预览优先** (Preview focused), or **分类优先** (Classification focused), show or hide individual panels, and restore the default layout. Layout choices stay local to this window and reset when it closes. In the browser, a focused divider also supports arrow keys, larger steps with Shift, and Home/End; narrow browser windows stack the visible panels.
+Drag the dividers to resize the upper and lower panels, or adjust row heights around the media strip. Use **工作区** (Workspace) to choose **均衡布局** (Balanced), **预览优先** (Preview focused), or **分类优先** (Classification focused), show or hide individual panels, and restore the default layout. Layout choices stay local to this window and reset when it closes. **Workspace → Panel sizes** provides controls for resizing without dragging. In the browser, a focused divider also supports arrow keys, larger steps with Shift, and Home/End. Narrow or enlarged windows stack the visible panels. Native **Settings → Preferences → UI scale** offers 100%, 125%, 150%, and 200% for text, controls, thumbnails, and the media strip; this scale is local to the window. Browser users can use their browser’s zoom controls.
+
+The light and dark palettes, keyboard controls, focus handling, and enlarged layouts are checked against WCAG 2.2 AA requirements. See the [accessibility audit](docs/accessibility-audit.md) for verified fixes, scope, and remaining platform/media checks; this is not a claim of complete conformance.
 
 Use **设置 → 偏好设置 → 语言 / Language** (Settings → Preferences → Language) to choose **跟随浏览器** (Follow browser), **简体中文**, or **English**. In the native window, Auto uses the system locale. In the browser, Follow browser is the default: it uses the first supported Chinese/English language in the browser preferences and falls back to English. The host saves its choice globally across projects and launches; collaborators can choose a language for their own browser session independently. Native dialog titles follow the resolved host-browser language; operating-system controls and external diagnostics retain their own language.
 
@@ -104,9 +127,9 @@ Category and shot tags must have unique names within the same parent and tree, i
 
 The optional native GUI exposes the same **查看并合并** (Review and merge) action in **标签规则** (Tag rules), with a confirmation dialog before saving. Cancel keeps existing tags and unsaved edits intact.
 
-**Settings → Tag rules → Import tag preset / Export tag preset** uses portable JSON files containing category/shot tag hierarchies, shortcuts, order and tag options. Import recreates these tags in another project without entering them again. It restores matching tag shortcuts/order, adds missing tags by hierarchy, and keeps other tags, local tag IDs and all media assignments. Importing the same preset again does not create duplicate tags. Conflicting shortcuts or invalid presets are rejected before changes; merge existing duplicate tags before exporting. Presets contain no system, appearance, playback or proxy preferences, media files, display labels, paths or workspace layout. Import changes only tag preferences and leaves playback and media assignments intact. Exports refuse to overwrite an existing file. Preset actions are host-only and use native file dialogs.
+**Tag Settings → Import tag preset / Export tag preset** uses portable JSON files containing user-defined dimensions and label hierarchies, shortcuts, order and tag options. Import recreates these tags in another project without entering them again. It restores matching tag shortcuts/order, adds missing tags by hierarchy, and keeps other tags, local tag IDs and all media assignments. Importing the same preset again does not create duplicate tags. Conflicting shortcuts or invalid presets are rejected before changes; merge existing duplicate tags before exporting. Presets contain no system, appearance, playback or proxy preferences, media files, display labels, paths or workspace layout. Import changes only tag preferences and leaves playback and media assignments intact. Exports refuse to overwrite an existing file. Preset actions are host-only and use native file dialogs.
 
-Legacy unmodified `I` / `O` shortcuts are omitted from exported presets because those keys now mark video ranges. Their tags, hierarchy and other options are retained, modified shortcuts such as `Ctrl+I` are preserved, and the source project is unchanged. The dialog explains this when legacy bindings exist, and the export status reports the omission.
+Plain I/O/R/D bindings are preserved in presets. Reserved Ctrl/Command+I/O/R/D bindings are omitted from exported presets while retaining their tags and other options; the original project is unchanged.
 
 The media panel defaults to **目录树** (Directory tree), with expandable folders built from the imported media paths. Switch to **列表** (List) for a flat view; the choice is remembered for the project. Searches show only branches containing matching files. In tree view, next/previous keyboard navigation follows the tree's file order and opens the selected file's parent folders.
 
@@ -143,7 +166,7 @@ The host runs the installed Folder DIT application and opens a project. Click **
 
 Everyone shares one selection, playback position, filters, and tag/display-name state. Guests can browse, control preview playback, set range markers, and edit the selected media's classification and display labels. The host retains project opening, settings, tag-rule editing, database import/export, range export, file organization, Trash, and application shutdown. Conflicting stale edits are rejected so a delayed command cannot silently apply to another selected source. This is a shared workspace, not independent per-user playheads or multiple app instances writing directly to a NAS database.
 
-The host centrally generates, caches, and decodes proxies; guest browsers receive the resulting preview images and thumbnails. Guests do not generate proxies or download the original media. Audio plays on the host through `ffplay`; guest browsers currently receive no audio stream. Project files and SQLite stay on the host, with all durable edits routed through its Rust controller.
+The host centrally generates, caches, and decodes proxies; guest browsers receive the resulting preview images and thumbnails. Guests do not generate proxies or download the original media. Audio plays on the host through `ffplay`; guest browsers currently receive no audio stream. Project files and the graph stay on the host, with all durable edits routed through its Rust controller.
 
 Guest responses contain the project name and relative media paths. Host filesystem locations, organization plans/reports, and detailed process/database diagnostics remain on the host; guests are directed there for error details.
 
@@ -158,6 +181,12 @@ Source Tape places the currently filtered videos in the media view’s tree or l
 Playback advances to the next tape segment when the current video finishes and stops at the final segment. Seeking across segments preserves playing or paused state. Paused Left/Right frame steps can cross segment boundaries. The blue buffer indicator and I/O marks describe only the current source, offset to its position in the tape. Range export remains limited to that source; Source Tape does not join files or export a multi-source edit. Preparing an uncached next source may introduce a pause between clips.
 
 The legacy `gui` view keeps single-clip playback and frame stepping because it has only a source-local timeline. It preserves the saved browser timeline mode, including when another preference is changed.
+
+### Preview audio
+
+Previews start muted. Use the speaker button beside the preview playback controls to turn sound on or off. Drag the adjacent volume slider from 0% to 100%, or focus it and use the arrow keys for 1% adjustments. It starts at 50% and remains adjustable while muted.
+
+Folder DIT remembers both settings across clips, Source Tape segments, projects, and app restarts. Changing them during playback keeps the video at its current position. These controls affect only the host preview. Exports retain their source audio, and LAN guests cannot change the host volume.
 
 ### Playback speed
 
@@ -179,7 +208,7 @@ Proxy generation and playback are local; the app does not upload proxies to a cl
 
 ### Export a video range
 
-Select a video with a known duration, seek to its start point, and press **I** or **标记入点 (I)** (Mark in). Seek to its end point and press **O** or **标记出点 (O)** (Mark out). The timeline fills the available preview-panel width and resizes with it; compact current-time and duration readouts appear on a separate row. Compact white opposing brackets mark In and Out around a neutral range band, with a distinct red playhead showing the current position. Both points must be marked within the video duration. Reversed points swap automatically, whether you mark Out before an existing In or In after an existing Out; equal points remain invalid for export. Use **清除入点** (Clear in) or **清除出点** (Clear out) to remove one marker, or **清除范围** (Clear range) to remove both. Marking and clearing only change the range selection; they do not alter the media file.
+Select a video with a known duration, seek to its start point, and press **Ctrl/Command+I** or **标记入点 (Ctrl/Command+I)** (Mark in). Seek to its end point and press **Ctrl/Command+O** or **标记出点 (Ctrl/Command+O)** (Mark out). The timeline fills the available preview-panel width and resizes with it; compact current-time and duration readouts appear on a separate row. Compact white opposing brackets mark In and Out around a neutral range band, with a distinct red playhead showing the current position. Both points must be marked within the video duration. Reversed points swap automatically, whether you mark Out before an existing In or In after an existing Out; equal points remain invalid for export. Use **清除入点** (Clear in) or **清除出点** (Clear out) to remove one marker, or **清除范围** (Clear range) to remove both. Marking and clearing only change the range selection; they do not alter the media file.
 
 While paused, use **Left/Right** to refine the playhead by one 24 fps preview frame (`1/24` second) before marking a boundary. This advances preview time rather than indexing native source frames. Holding an arrow repeats the step, including with timeline focus; Clip mode clamps steps at the video start and end; Source Tape steps can cross into the previous or next eligible video. Arrows do not seek during playback, text editing, or open dialogs.
 
@@ -198,7 +227,7 @@ Tag hierarchy components are joined with hyphens. A category is required; shot t
 
 The tree and list show the display name when one is set, with the source filename/path shown separately. The details panel shows **磁盘文件** (Disk file) and **显示名称** (Display name), or **未设置** (Not set). Use **清除显示名称** (Clear display name) to return to showing the source name. Search matches both source paths and display names.
 
-Generating or clearing a display name only updates the SQLite mapping. It does not rename or move the original file. Folder hierarchy, playback, proxies, and tag assignments continue to use the actual source paths. Bulk generation saves the label changes in one database transaction.
+Generating or clearing a display name only updates the project graph mapping. It does not rename or move the original file. Folder hierarchy, playback, proxies, and tag assignments continue to use the actual source paths. Bulk generation saves the label changes in one database transaction.
 
 Dates use the video's parsed capture time when available, otherwise the file modification time, and finally a saved manual date. Capture times are displayed in the laptop's current system timezone, including the UTC offset and daylight-saving rules for that timestamp. A timestamp without a valid source timezone stays visible as its marked original value instead of receiving an assumed timezone. Generated names and date filters use the same local date. The manual date field appears only when no automatic date is available. In the native window, **Reload** discards a manual-date draft and restores the current saved value after a conflicting edit.
 
@@ -210,12 +239,12 @@ Dates use the video's parsed capture time when available, otherwise the file mod
 | Up or Shift+Enter | Select the previous matching file in the current view's order |
 | Space | Toggle play/pause for the selected video, including when the timeline has focus |
 | Left / Right | While paused, step backward / forward by one 24 fps preview frame (`1/24` second); hold to repeat |
-| R | Generate a display name for the selected categorized file |
-| D | Move the selected file to the system Trash |
-| I / O | Mark the selected video's in / out point at the current playhead |
+| Ctrl/Command+R | Generate a display name for the selected categorized file |
+| Ctrl/Command+D | Move the selected file to the system Trash |
+| Ctrl/Command+I / O | Mark the selected video's in / out point at the current playhead |
 | Configured tag shortcut | Apply its tag to the selected file |
 
-Space toggles once per press; it ignores held-key repeats, modifier combinations, text inputs, and open dialogs. Shortcuts are suppressed while editing text or tag rules. Plain `R` and `D` are reserved. The tag editor also prevents new `I`/`O` bindings; existing bindings are retained, but video range controls take precedence when a video is selected. **D** and the **移入回收站** button act immediately; the app does not show its own confirmation dialog. On macOS, the Trash action uses Finder through `osascript` and may trigger an Automation permission prompt.
+Space toggles once per press and ignores repeats, modifiers, text inputs, and dialogs. App letter commands use Ctrl on Windows/Linux and Command on macOS. Plain R, D, I, and O are available as labels in the active dimension. Ctrl/Command+D and the Trash button act immediately; macOS may request Finder Automation permission.
 
 ## Command-line interface
 
@@ -260,18 +289,18 @@ Each media project keeps its active database, settings, default proxies, and mig
 ```text
 <project>/.dit-folder/
   config.json
-  project.sqlite3
+  project.lbug
   proxies/
   backups/
 ```
 
-SQLite may also create WAL and shared-memory sidecar files. The recent-project index is stored at `~/.folder/projects.tsv` (`HOME`, falling back to `USERPROFILE`); it records project names and paths, not active tag metadata. Project IDs in that index are derived from the project path.
+LadybugDB may also create write-ahead-log sidecars; keep these with an active graph. The recent-project index is stored at `~/.folder/projects.tsv` (`HOME`, falling back to `USERPROFILE`); it records project names and paths, not active tag metadata. Project IDs in that index are derived from the project path.
 
-Global appearance and host-language preferences are stored separately at `~/.folder/appearance.json`, for example `{"version":1,"mode":"auto","language":"auto","fullscreen":false}`. The supported appearance modes are `"auto"`, `"light"`, and `"dark"`; `language` accepts `"auto"`, `"zh-CN"`, and `"en"`. Older version-1 files without `language` follow the browser. Missing settings default to Auto for both fields; invalid existing data is preserved and reported as an error. Changing appearance preserves language, and changing language preserves appearance. Appearance does not change project configuration or the database schema; active media metadata remains inside each project.
+Global appearance, host language, and preview audio preferences are stored together at `~/.folder/appearance.json`, for example `{"version":1,"mode":"auto","language":"auto","fullscreen":false}`. The supported appearance modes are `"auto"`, `"light"`, and `"dark"`; `language` accepts `"auto"`, `"zh-CN"`, and `"en"`. Older version-1 files without `language` follow the browser. Missing settings default to Auto for both fields; invalid existing data is preserved and reported as an error. Changing appearance preserves language, and changing language preserves appearance. Appearance does not change project configuration or the database schema; active media metadata remains inside each project.
 
 For isolated development or smoke-test sessions, set `FOLDER_PROJECT_REGISTRY` and `FOLDER_APPEARANCE_CONFIG` to separate absolute temporary file paths. The first changes only the recent-project index, and the second changes only the appearance preference file. Leave both unset for normal use.
 
-On first opening an older project, the app migrates its old home-directory database or legacy TSV into `.dit-folder`. SQLite migration uses the online backup API, including committed WAL data, and validates the snapshot before publishing the upgraded database. A recovery copy is saved in `.dit-folder/backups`. The old home-directory database is left untouched for recovery; once the local database exists, it is authoritative and the app no longer reads or writes the old database. Invalid local metadata produces an error instead of being silently replaced.
+Opening an older project first checks its local SQLite database, then legacy home-directory SQLite/TSV. A checked snapshot includes committed WAL data and is retained under `.dit-folder/backups`. The staged graph is validated and atomically published without overwriting. The original SQLite source stays untouched; future opens use the graph. Invalid local metadata is preserved and reported.
 
 An old root-level `dit-config.json` is validated, backed up, and moved into `.dit-folder/config.json` without overwriting an existing local config. Its saved relative or custom proxy location is preserved. The old config is removed only after the migrated replacement has been checked. Read-only scans can read legacy settings without migrating them.
 
@@ -299,51 +328,11 @@ Playback, media view, and proxy settings use `.dit-folder/config.json`. For exam
 
 The scanner skips `.dit-folder`, legacy `dit-config.json`, `.folder-dit-proxies` directories, temporary `.folder-dit-export-*.tmp.mp4`, `.folder-encoder-*`, and `.folder-preset-*.tmp` files, and the configured cache location, so generated metadata, proxy chunks, and temporary media files do not appear as source media. Proxy data is disposable; the database, config, and backups are not. A config is created when project settings are saved or migrated, rather than during compilation.
 
-**导出 SQLite** (Export SQLite) exports the current tag data and display-name mappings. **导入 SQLite** (Import SQLite) replaces the current project's tag data and mappings with the imported data; it does not merge records, import media files, or rename source files.
+**Export project database** writes a checked `.lbug` snapshot without overwriting. **Import project database** accepts LadybugDB and legacy SQLite, replacing project metadata while leaving source media untouched. Tag presets carry dimension definitions and label rules without media metadata.
 
 ### Database relationships
 
-The canonical schema is [src/tagging_schema.sql](src/tagging_schema.sql), with SQLite `user_version = 2`. It follows third normal form: the source path and optional fingerprint belong to `media`; tag-tree ownership is stored only for roots, with descendants derived through parent links; each tag assignment stores only the selected endpoint, reconstructing its ancestor path when loaded. A selected endpoint can itself have children. The byte count hashed is derived as `min(file size, 1 MiB)` rather than stored redundantly.
-
-Media identity, optional metadata, and history:
-
-```mermaid
-erDiagram
-    media ||--o| media_labels : media_id
-    media ||--o| media_origins : media_id
-    media ||--o| manual_dates : media_id
-    media |o--o{ directory_operations : media_id
-```
-
-Tag hierarchy and root ownership; descendant membership is derived:
-
-```mermaid
-erDiagram
-    tag_trees ||--o{ tag_tree_roots : tree_code
-    tag_rules ||--o| tag_tree_roots : tag_id
-    tag_rules |o--o{ tag_rules : parent_id
-```
-
-Assignments store a selected endpoint, which may itself have children:
-
-```mermaid
-erDiagram
-    media ||--o{ media_tag_assignments : media_id
-    tag_rules ||--o{ media_tag_assignments : tag_id
-```
-
-| Table | Stored facts and relationships |
-| --- | --- |
-| `media` | Stable `id`, unique project-relative source path, optional source size and first-chunk SHA-256 |
-| `tag_trees` / `tag_tree_roots` | Category (`C`) and shot (`S`) trees; roots reference a rule and its tree |
-| `tag_rules` | Tag attributes and optional parent rule; descendant tree membership is derived |
-| `media_tag_assignments` | Media/rule foreign-key pair for each selected endpoint; no duplicated tree, position, or ancestor list |
-| `media_labels` / `media_origins` / `manual_dates` | Optional display name, legacy original stem, and manual date, each keyed by media ID |
-| `directory_operations` | Optional media reference plus historical old/new paths, status, error, and timestamp |
-
-Foreign keys are enabled for writes, and schema migration and saves use checked transactions. Application validation also rejects cycles, invalid roots, and multiple selected endpoints in the same tree for one media record. Historical `old_path` and `new_path` are deliberately snapshots, not foreign keys: they survive a media record being removed, when the optional `media_id` becomes null. Read-only imports accept supported older databases without modifying them; unsupported future versions are rejected.
-
-For recognizing a file moved within the project, the app hashes up to the first **1 MiB of the original source** with SHA-256 and stores its full file size. A unique match between one missing path and one newly discovered path can retain the same media identity and metadata. This is a lightweight fingerprint, not a full-file content hash. Ambiguous copies are not automatically associated; hash-read failures preserve the previous identity rather than clearing metadata.
+`src/tagging_graph.rs` owns the versioned project graph. `Media → Assigned → Tag → InDimension → Dimension` stores classification; `Tag → Parent → Tag` preserves label hierarchies. Media nodes retain stable IDs, relative paths, fingerprints, display names, original stems, and manual dates. History nodes preserve operation snapshots and media references. Writes are transactional, and stale saves are rejected. Tree grouping is a view projection, independent of the stored relationships. `src/tagging_schema.sql` remains the canonical legacy SQLite schema for migration.
 
 ### Media executables
 
@@ -377,7 +366,7 @@ flowchart LR
     React[Optional owner browser: React + TypeScript + Ant Design] <-->|Authenticated loopback HTTP| Host
     Guests[Guest browsers] <-->|Opt-in restricted private-network HTTP| Host
     Host <-->|JSON Lines over stdin/stdout| Rust[Rust controller + model]
-    Rust --> Services[SQLite + media services + FFmpeg]
+    Rust --> Services[LadybugDB + media services + FFmpeg]
 ```
 
 The Rust host serves static assets on loopback and manages native file dialogs and the backend child process. The GPUI adapter sends the same validated commands on a bounded worker queue and uploads decoded images into view-owned GPU resources. The browser adapter exposes a typed `window.folder` API and authenticates same-origin requests with a per-launch token from the URL fragment. The browser has no direct Node.js, filesystem, or shell access. Optional collaboration adds a restricted listener on a chosen private IPv4 interface. Both owner views and guests share the controller, project/selection guards, and stale-edit checks. No cloud service is required.
@@ -396,19 +385,21 @@ The source responsibilities are:
 | Original view | `src/view/` | egui panels, dialogs, textures, timeline rendering, and input adaptation |
 | Media services | `src/services/` | GUI-independent RGBA decoding and playback subprocesses |
 
-All views invoke controller actions when the user changes application state or saved data. The browser bridge passes commands to the Rust controller; it does not reimplement SQLite, proxy encoding, playback, or export rules in JavaScript. The controller owns cancellation and shutdown cleanup, and its `navigation.rs` handles selection, navigation, and shortcut actions. The original view renders panels in `toolbar.rs`, `sidebar.rs`, and `preview.rs`; `textures.rs` transfers decoded images into GPU textures. `src/presentation.rs` supplies a GUI-independent repaint callback; `src/main.rs` wires startup, while `src/cli.rs` handles CLI dispatch. Existing domain and storage modules retain their public library APIs.
+All views invoke controller actions when the user changes application state or saved data. The browser bridge passes commands to the Rust controller; it does not reimplement persistence, proxy encoding, playback, or export rules in JavaScript. The controller owns cancellation and shutdown cleanup, and its `navigation.rs` handles selection, navigation, and shortcut actions. The original view renders panels in `toolbar.rs`, `sidebar.rs`, and `preview.rs`; `textures.rs` transfers decoded images into GPU textures. `src/presentation.rs` supplies a GUI-independent repaint callback; `src/main.rs` wires startup, while `src/cli.rs` handles CLI dispatch. Existing domain and storage modules retain their public library APIs.
 
 Useful checks:
 
 ```sh
 npm run typecheck
 npm test
-cargo test --locked
+python3 scripts/ci/run_tests.py
 cargo fmt --all -- --check
 ```
 
+CI downloads and caches the official LadybugDB 0.22.3 static library, verifies its pinned SHA-256 before use, and fails if verification fails; it does not compile the C++ engine on each runner. Local builds retain bundled source compilation. Compilation and test execution appear as separate CI steps. Rust CI runs only essential storage/migration, identity, file-preservation, host/IPC, software-media and Video Map regressions, using `--no-default-features --lib --bin folder` to avoid compiling GUI frameworks for tests. Clippy checks the production library and binary with default features. Only the LadybugDB dependency uses an optimized, debug-symbol-free dev/test build so its native library stays below Windows linker limits; application test assertions remain enabled. The full GUI/hardware suite remains available with `cargo test --locked --all-features`; legacy egui application tests require `native-gui`. On Windows, use `python` for the CI runner. CI omits development/test debug symbols and retains failure diagnostics, watchdogs, media-tool preflight, and the fast frontend and packaging/signing safeguards.
+
 After `npm run build`, run `python3 scripts/browser_smoke.py` to exercise the compiled browser host with a temporary recent-project registry and no media project. Use `--binary target/release/folder` to check a release executable; on Windows use `python` and the `.exe` path. This checks HTTP/IPC integration and embedded assets without opening native dialogs. `python3 scripts/filters_smoke.py` requires working FFmpeg tools and generates temporary media to test combined filters, mixed boolean expressions, source-tape mapping, invalid/stale filter rejection, and unchanged sources; it does not enable LAN sharing. Run `python3 scripts/collaboration_smoke.py` to check owner/guest permissions, concurrent-edit guards, invitation revocation, and persistence using temporary media and settings. It needs a private IPv4 interface and briefly opens sharing on it, then cleans up. Both HTTP clients run on this computer; this does not establish second-device firewall or browser compatibility. Run `python3 scripts/collaboration_smoke.py --native` in a graphical macOS/Windows session to run these contracts with the GPUI host and check its window-owned lifetime.
 
-Application regression tests live under `src/tests/`; library tests use inline modules and dedicated files such as `src/tagging_schema_tests.rs`. Media tests generate temporary videos with FFmpeg to exercise proxy generation, playback, and range export. Tests that return early when FFmpeg cannot start do not verify those media features in that environment. Use the running interface affected by a change to check selection, duration badges, seeking, playback controls, range export, display names, and saved settings. Frontend type checks and IPC tests do not replace visible browser verification or checks of the actual packaged application. Keep the English and Simplified Chinese README and repository guide synchronized when behavior changes.
+Legacy egui application regression tests live under `src/tests/`; library tests use inline modules and dedicated files such as `src/tagging_schema_tests.rs`. Media tests generate temporary videos with FFmpeg to exercise proxy generation, playback, and range export. Tests that return early when FFmpeg cannot start do not verify those media features in that environment. Use the running interface affected by a change to check selection, duration badges, seeking, playback controls, range export, display names, and saved settings. Frontend type checks and IPC tests do not replace visible browser verification or checks of the actual packaged application. Keep the English and Simplified Chinese README and repository guide synchronized when behavior changes.
 
 Current incomplete feature: short-media warning settings are stored but not currently used to display warnings.
