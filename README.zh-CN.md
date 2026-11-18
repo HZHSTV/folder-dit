@@ -85,7 +85,7 @@ SQLite 通过 `libsqlite3-sys` 的 `bundled` 功能链接，无需单独安装 S
 
 ### 依赖维护
 
-[Dependabot](.github/dependabot.yml) 每周一按 America/New_York 时区的 09:00 检查 npm、Cargo（含传递依赖）及 GitHub Actions，并自动向默认分支提出依赖更新 PR。同一生态的次版本及补丁更新合并成组；主版本更新分别提出 PR。配置进入默认分支后生效。更新需要审核并通过 CI；未配置自动合并。
+[Dependabot](.github/dependabot.yml) 每周一按 America/New_York 时区的 09:00 检查 `develop` 上的 npm、Cargo（含传递依赖）及 GitHub Actions，并向该分支提出版本更新 PR。同一生态的次版本及补丁更新合并成组，主版本更新分别提出 PR。GitHub 从默认分支（`main`）读取此配置，Dependabot 的安全更新 PR 也以该分支为目标。更新经审核并通过 CI 后手动合并。
 
 [Dependency audit](.github/workflows/dependency-audit.yml) 在每个 PR、推送到 `main`、手动运行及每周五 UTC 00:00 定时时执行 `npm audit`。RustSec 任务只在该每周定时触发时运行，安装固定版本的预编译 `cargo-audit` 0.22.2 二进制文件，审计完整的 Cargo 锁文件。两项审计都包含开发依赖；Cargo 锁文件还包含可选 Rust 依赖。已知漏洞会使对应任务失败；RustSec 提示性警告仍显示在结果中。工作流仅拥有仓库读取权限，只检查依赖元数据，不运行应用代码。Cargo 依赖更新 PR 在 macOS 和 Windows 上运行原生测试及 Clippy。仅修改 npm 依赖的 PR 在两个平台上构建浏览器资源，并在 macOS 上运行前端测试。
 
