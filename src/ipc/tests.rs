@@ -1048,6 +1048,97 @@ fn ipc_appearance_is_global_and_survives_project_settings_and_restart() {
 }
 
 #[test]
+fn ipc_preview_audio_is_independent_of_selection_project_and_restart() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("appearance.json");
+    // A host upgrading from a version-1 file first opens with silent previews.
+    std::fs::write(
+        &path,
+        r#"{"version":1,"mode":"dark","language":"en","fullscreen":true}"#,
+    )
+    .unwrap();
+    let mut session = Session::default();
+    session.controller.load_appearance(Ok(path.clone()));
+    assert_eq!(
+        session.snapshot()["previewAudio"],
+        json!({"muted":true,"volume":50})
+    );
+    assert!(session.controller.model.selected.is_none());
+    session
+        .execute_scoped(
+            Command::PreviewVolume {
+                volume: 25.try_into().unwrap(),
+            },
+            Some(999),
+            &Repaint::default(),
+        )
+        .unwrap();
+    assert_eq!(session.controller.model.preview_audio.effective_volume(), 0);
+    execute(&mut session, json!({"type":"toggle_preview_mute"})).unwrap();
+    assert_eq!(
+        session.controller.model.preview_audio.effective_volume(),
+        25
+    );
+    execute(&mut session, json!({"type":"preview_volume","volume":0})).unwrap();
+    assert_eq!(
+        session.snapshot()["previewAudio"],
+        json!({"muted":false,"volume":0})
+    );
+    execute(&mut session, json!({"type":"preview_volume","volume":100})).unwrap();
+    execute(&mut session, json!({"type":"toggle_preview_mute"})).unwrap();
+    for project in ["first", "second"] {
+        let root = fixture.0.join(project);
+        std::fs::create_dir_all(&root).unwrap();
+        session.controller.model.project_root = Some(root);
+        session.controller.load_project_config();
+        assert_eq!(
+            session.snapshot()["previewAudio"],
+            json!({"muted":true,"volume":100})
+        );
+    }
+    execute(&mut session, json!({"type":"language","language":"auto"})).unwrap();
+    let mut reopened = Session::default();
+    reopened.controller.load_appearance(Ok(path));
+    assert_eq!(
+        reopened.snapshot()["previewAudio"],
+        json!({"muted":true,"volume":100})
+    );
+    assert_eq!(
+        reopened.snapshot()["appearance"],
+        json!({"mode":"dark","language":"auto","fullscreen":true,"error":null})
+    );
+    execute(&mut reopened, json!({"type":"toggle_preview_mute"})).unwrap();
+    assert_eq!(
+        reopened.controller.model.preview_audio.effective_volume(),
+        100
+    );
+}
+
+#[test]
+fn ipc_preview_audio_validates_levels_and_can_mute_if_the_settings_file_fails() {
+    for level in [json!(-1), json!(101), json!(3.5), json!("25"), Value::Null] {
+        let request = json!({"id":1,"command":{"type":"preview_volume","volume":level}});
+        assert!(parse_request(&serde_json::to_vec(&request).unwrap()).is_err());
+    }
+    let fixture = Fixture::new();
+    let path = fixture.0.join("appearance.json");
+    let mut session = Session::default();
+    session.controller.load_appearance(Ok(path.clone()));
+    execute(&mut session, json!({"type":"toggle_preview_mute"})).unwrap();
+    let invalid = r#"{"version":1,"mode":"auto","preview_audio":{"muted":false,"volume":250}}"#;
+    std::fs::write(&path, invalid).unwrap();
+    assert!(execute(&mut session, json!({"type":"toggle_preview_mute"})).is_err());
+    assert_eq!(session.controller.model.preview_audio.effective_volume(), 0);
+    assert!(session.controller.model.appearance_error.is_some());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+    session.controller.load_appearance(Ok(path));
+    assert_eq!(
+        session.snapshot()["previewAudio"],
+        json!({"muted":true,"volume":50})
+    );
+}
+
+#[test]
 fn ipc_appearance_preserves_invalid_settings_and_keeps_mode_on_save_failure() {
     use folder::appearance::{self, AppearanceMode};
     let fixture = Fixture::new();

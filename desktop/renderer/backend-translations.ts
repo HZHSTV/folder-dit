@@ -17,6 +17,7 @@ const copyErrors: Record<string, string> = {
 };
 
 export const backendEnglish: Record<string, string> = {
+  "预览音量必须是 0 到 100 的整数": "Preview volume must be a whole number from 0 to 100",
   "维度名称不能为空或超过 128 字节": "Dimension names must contain 1–128 bytes and no control characters",
   "最多支持 64 个维度": "A project supports up to 64 dimensions",
   "维度不存在": "The dimension no longer exists",

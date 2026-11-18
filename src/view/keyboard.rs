@@ -8,6 +8,7 @@ impl FolderApp {
             .is_some_and(|id| context.memory(|memory| memory.has_focus(id)));
         if self.controller.organization_running()
             || self.view.text_input_focused
+            || self.view.preview_audio_focused
             || self.view.tools_open
             || (self.controller.model.media_tools_error.is_some() && !self.view.tools_dismissed)
             || egui::Popup::is_any_open(context)

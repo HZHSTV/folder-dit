@@ -323,6 +323,7 @@ impl Controller {
         self.model.preview_proxy_size = Some(proxy_size);
         self.model.preview_error = None;
         let control = Arc::new(PlaybackControl::default());
+        control.set_audio_volume(self.model.preview_audio.effective_volume());
         let thread_control = Arc::clone(&control);
         let (sender, receiver) = mpsc::sync_channel(2);
         let offset_seconds = self.model.preview_seconds;

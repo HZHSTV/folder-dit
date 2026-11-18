@@ -152,6 +152,7 @@ impl NativeHost {
                                     "filters"
                                         | "save_rule"
                                         | "manual_date"
+                                        | "preview_volume"
                                         | "merge_duplicate_rules"
                                 )
                             )

@@ -296,7 +296,7 @@ impl PlaybackRun {
         }
         assert!(self.control.process.lock().unwrap().is_none());
         assert!(self.control.encoder.lock().unwrap().is_none());
-        assert!(self.control.audio.lock().unwrap().is_none());
+        assert!(!self.control.has_audio_player());
     }
 }
 

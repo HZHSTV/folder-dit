@@ -551,6 +551,8 @@ fn command_changes_shared_state(kind: Option<&str>) -> bool {
                 | "thumbnails"
                 | "preview_width"
                 | "dialog"
+                | "toggle_preview_mute"
+                | "preview_volume"
                 | "open_proxy_dialog"
                 | "close_proxy_dialog"
         )
@@ -748,9 +750,15 @@ mod tests {
     }
 
     #[test]
-    fn proxy_dialog_commands_do_not_advance_revision_but_location_changes_do() {
+    fn host_audio_and_proxy_dialog_commands_do_not_invalidate_collaborator_edits() {
         let revision = AtomicU64::new(7);
-        for kind in ["dialog", "open_proxy_dialog", "close_proxy_dialog"] {
+        for kind in [
+            "dialog",
+            "open_proxy_dialog",
+            "close_proxy_dialog",
+            "toggle_preview_mute",
+            "preview_volume",
+        ] {
             complete_command(
                 &revision,
                 command_changes_shared_state(Some(kind)),

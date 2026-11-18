@@ -91,6 +91,7 @@ export interface OrganizeMove {
 }
 export interface AppState {
   mediaTools: { checking: boolean; error: string | null; platform: string };
+  previewAudio: { muted: boolean; volume: number };
   appearance: { mode: AppearanceMode; language: Language; fullscreen: boolean; error: string | null };
   rulesRevision: string;
   /** Controller media/metadata revision; stable during playback. */
@@ -133,6 +134,8 @@ export type Command =
   | { type: 'appearance'; mode: AppearanceMode }
   | { type: 'language'; language: Language }
   | { type: 'fullscreen_default'; enabled: boolean }
+  | { type: 'toggle_preview_mute' }
+  | { type: 'preview_volume'; volume: number }
   | { type: 'merge_duplicate_rules'; expectedRevision: string }
   | { type: 'refresh' }
   | { type: 'prepare_organization' }

@@ -96,6 +96,77 @@ impl Desktop {
         140. * self.ui_scale
     }
 
+    fn preview_audio_controls(&self, cx: &Context<Self>) -> impl IntoElement {
+        let audio = &self.state()["previewAudio"];
+        let muted = audio["muted"] == true;
+        let volume = self.volume_slider.read(cx).value().end() as u8;
+        let mute = self.t("Mute preview audio", "预览静音");
+        let gain = self.t("Preview volume", "预览音量");
+        div()
+            .h_flex()
+            .gap_1()
+            .child(
+                Button::new("preview-mute")
+                    .ghost()
+                    .small()
+                    .toggled(muted)
+                    .icon(Icon::default().path(if muted {
+                        "icons/volume-x.svg"
+                    } else {
+                        "icons/volume-2.svg"
+                    }))
+                    .accessibility_label(mute)
+                    .tooltip(if muted {
+                        self.t("Unmute preview audio", "取消预览静音")
+                    } else {
+                        mute
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.send(json!({"type":"toggle_preview_mute"}));
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id("preview-volume")
+                    .w(rems(74. / 16.))
+                    .mx_1()
+                    .track_focus(&self.volume_focus)
+                    .focus_visible(|style| style.border_1().border_color(cx.theme().ring))
+                    .capture_any_mouse_down(cx.listener(
+                        |this, event: &MouseDownEvent, window, cx| {
+                            if event.button == MouseButton::Left {
+                                this.volume_focus.focus(window, cx);
+                            }
+                        },
+                    ))
+                    .child(Slider::new(&self.volume_slider).accessibility_label(gain)),
+            )
+            .child(
+                div()
+                    .w(rems(31. / 16.))
+                    .text_right()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{volume}%")),
+            )
+    }
+
+    pub(super) fn commit_preview_volume(&mut self, cx: &Context<Self>) {
+        if self.volume_save_due.take().is_none() {
+            return;
+        }
+        let volume = self.volume_slider.read(cx).value().end() as u8;
+        let last = self.pending_volume.or_else(|| {
+            self.state()["previewAudio"]["volume"]
+                .as_u64()
+                .map(|v| v as u8)
+        });
+        if last != Some(volume) && self.send(json!({"type":"preview_volume","volume":volume})) {
+            self.pending_volume = Some(volume);
+        }
+    }
+
     pub(super) fn preview_panel(&self, cx: &Context<Self>) -> impl IntoElement {
         let playing = self.state()["preview"]["playing"] == true;
         let video = self
@@ -176,6 +247,7 @@ impl Desktop {
                     .p_0()
                     .icon(Icon::new(icon).size(px(17. * self.ui_scale)))
                     .tooltip(tip)
+                    .accessibility_label(tip)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.send(command.clone());
                         cx.notify();
@@ -194,7 +266,8 @@ impl Desktop {
                 .child(transport("faster", icons::TransportIcon::Faster,
                     self.t("Faster playback", "加快播放速度"), json!({"type":"playback_speed","speed":speeds[(speed_index+1).min(7)]})).disabled(speed_index == 7 || self.state()["exporting"] == true))
                 .child(transport("next-frame", icons::TransportIcon::NextFrame,
-                    self.t("Next preview frame (→)", "下一预览帧（→）"), json!({"type":"step","forward":true})).disabled(playing || !video)))
+                    self.t("Next preview frame (→)", "下一预览帧（→）"), json!({"type":"step","forward":true})).disabled(playing || !video))
+                .when(self.state()["previewAudio"].is_object(), |row| row.child(self.preview_audio_controls(cx))))
             .child(self.command_button("speed", format!("{speed}×"), json!({"type":"playback_speed","speed":1.}), cx)
                 .ghost().tooltip(self.t("Reset speed to 1×", "恢复正常速度（1×）")));
         let heading = self
