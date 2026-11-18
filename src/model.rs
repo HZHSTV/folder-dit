@@ -5,7 +5,7 @@ mod source_tape;
 use crate::services::media::DecodedImage;
 pub(crate) use filter_expression::FilterExpression;
 pub(crate) use filters::{AdvancedFilters, FilterCriteria};
-use folder::appearance::{AppearanceMode, Language};
+use folder::appearance::{AppearanceMode, Language, PreviewAudio};
 use folder::preferences::ProjectConfig;
 use folder::proxy::ProxySize;
 use folder::tagging::{TagRule, TagStore, TagTree};
@@ -19,6 +19,7 @@ pub(crate) struct AppModel {
     pub(crate) appearance_mode: AppearanceMode,
     pub(crate) language: Language,
     pub(crate) fullscreen: bool,
+    pub(crate) preview_audio: PreviewAudio,
     pub(crate) appearance_path: Option<PathBuf>,
     pub(crate) appearance_error: Option<String>,
     pub(crate) project_input: String,
@@ -77,6 +78,7 @@ impl Default for AppModel {
             appearance_mode: AppearanceMode::default(),
             language: Language::default(),
             fullscreen: false,
+            preview_audio: PreviewAudio::default(),
             appearance_path: None,
             appearance_error: None,
             project_input: String::new(),

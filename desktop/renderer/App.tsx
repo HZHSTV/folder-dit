@@ -415,7 +415,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 disabled={!configReady} busy={preferenceSaving} seconds={state?.preferences.idleSeconds ?? 15}
                 run={run} save={savePreference} />
             </label>
-            <p className="muted">{t("当前视频持续缓冲；其他视频在电脑闲置 {seconds} 秒后逐个准备。播放与代理设置保存在当前项目，外观应用于本机所有项目。", { seconds: state?.preferences.idleSeconds ?? 15 })}</p>
+            <p className="muted">{t("当前视频持续缓冲；其他视频在电脑闲置 {seconds} 秒后逐个准备。自动播放与代理设置保存在当前项目，外观和预览声音应用于本机所有项目。", { seconds: state?.preferences.idleSeconds ?? 15 })}</p>
             </>}
           </div>
         </Modal>

@@ -14,6 +14,7 @@ use gpui::{prelude::*, *};
 use gpui_component::{
     button::*,
     input::{Input, InputEvent, InputState},
+    slider::{Slider, SliderEvent, SliderState},
     *,
 };
 use serde_json::{Value, json};
@@ -83,6 +84,10 @@ struct Desktop {
     ui_scale: f32,
     english: bool,
     menu: Option<&'static str>,
+    volume_slider: Entity<SliderState>,
+    volume_focus: FocusHandle,
+    volume_save_due: Option<std::time::Instant>,
+    pending_volume: Option<u8>,
     #[cfg(target_os = "macos")]
     platform_menu_state: Option<(bool, [bool; 5], WorkspacePage)>,
     layout_epoch: u64,
@@ -258,6 +263,16 @@ impl Desktop {
             theme_mode: String::new(),
             english: true,
             menu: None,
+            volume_slider: cx.new(|_| {
+                SliderState::new()
+                    .min(0.)
+                    .max(100.)
+                    .step(1.)
+                    .default_value(50.)
+            }),
+            volume_focus: cx.focus_handle().tab_stop(true),
+            volume_save_due: None,
+            pending_volume: None,
             #[cfg(target_os = "macos")]
             platform_menu_state: None,
             layout_epoch: 0,
@@ -286,6 +301,19 @@ impl Desktop {
             row_fractions: None,
             column_fractions: [None, None],
         };
+        view.subscriptions
+            .push(cx.subscribe(&view.volume_slider, |this, _, event, cx| {
+                match event {
+                    SliderEvent::Change(_) => {
+                        // The thumb and percentage track every move. Avoid restarting
+                        // the audio process for each intermediate pointer position.
+                        this.volume_save_due =
+                            Some(std::time::Instant::now() + Duration::from_millis(150));
+                    }
+                    SliderEvent::Release(_) => this.commit_preview_volume(cx),
+                }
+                cx.notify();
+            }));
         for key in ["search", "time", "date", "idle"] {
             view.subscriptions.push(cx.subscribe_in(
                 &view.inputs[key],
@@ -604,6 +632,12 @@ impl Desktop {
             quit(cx);
             return;
         }
+        if self
+            .volume_save_due
+            .is_some_and(|due| std::time::Instant::now() >= due)
+        {
+            self.commit_preview_volume(cx);
+        }
         if !self.native_dialog_pending
             && let Some(dialog) = self.host.next_dialog()
         {
@@ -637,6 +671,13 @@ impl Desktop {
         let update = self.host.take_update();
         let mut changed = update.error.is_some() || !update.images.is_empty();
         for command in &update.completed {
+            if command["type"] == "preview_volume"
+                && self
+                    .pending_volume
+                    .is_some_and(|volume| command["volume"] == volume)
+            {
+                self.pending_volume = None;
+            }
             if command["type"] == "manual_date"
                 && date_save_matches(&self.pending_date, &self.value("date", cx), command)
             {
@@ -653,6 +694,7 @@ impl Desktop {
             }
         }
         if let Some(error) = update.error {
+            self.pending_volume = None;
             self.rule_saving = None;
             self.pending_idle = None;
             self.error = Some(error);
@@ -678,6 +720,18 @@ impl Desktop {
                 self.scrub_seconds = None;
             }
             self.snapshot = snapshot;
+            if let Some(volume) = self.state()["previewAudio"]["volume"].as_u64() {
+                if self.pending_volume == Some(volume as u8) {
+                    self.pending_volume = None;
+                }
+                if self.volume_save_due.is_none()
+                    && self.pending_volume.is_none()
+                    && self.volume_slider.read(cx).value().end() != volume as f32
+                {
+                    self.volume_slider
+                        .update(cx, |slider, cx| slider.set_value(volume as f32, window, cx));
+                }
+            }
             if !self.state()["dimensions"]
                 .as_array()
                 .into_iter()
@@ -935,6 +989,24 @@ impl Desktop {
             && !key.modifiers.alt
             && !key.modifiers.platform
             && !key.modifiers.shift;
+        if self.volume_focus.is_focused(window) {
+            if plain {
+                let delta = match key.key.as_str() {
+                    "left" | "down" => -1.,
+                    "right" | "up" => 1.,
+                    "pageup" => 10.,
+                    "pagedown" => -10.,
+                    "home" => -100.,
+                    "end" => 100.,
+                    _ => return,
+                };
+                self.volume_slider
+                    .update(cx, |slider, cx| slider.step_thumb(false, delta, window, cx));
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
         let command = match key.key.as_str() {
             "space"
                 if plain

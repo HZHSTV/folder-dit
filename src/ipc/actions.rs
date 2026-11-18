@@ -77,6 +77,8 @@ impl Session {
             Command::Appearance { .. }
                 | Command::Language { .. }
                 | Command::FullscreenDefault { .. }
+                | Command::TogglePreviewMute
+                | Command::PreviewVolume { .. }
         ) && expected_generation
             .is_some_and(|expected| expected > MAX_SAFE_ID || expected != self.generation)
         {
@@ -94,6 +96,8 @@ impl Session {
                     | Command::Appearance { .. }
                     | Command::Language { .. }
                     | Command::FullscreenDefault { .. }
+                    | Command::TogglePreviewMute
+                    | Command::PreviewVolume { .. }
                     | Command::Dialog { .. }
                     | Command::CloseOrganization
                     | Command::Thumbnails { .. }
@@ -121,6 +125,8 @@ impl Session {
             Command::Appearance { mode } => self.controller.set_appearance(mode)?,
             Command::Language { language } => self.controller.set_language(language)?,
             Command::FullscreenDefault { enabled } => self.controller.set_fullscreen(enabled)?,
+            Command::TogglePreviewMute => self.controller.toggle_preview_mute()?,
+            Command::PreviewVolume { volume } => self.controller.set_preview_volume(volume)?,
             Command::MergeDuplicateRules { expected_revision } => {
                 self.require_tags()?;
                 self.controller.merge_duplicate_rules(&expected_revision)?;

@@ -180,6 +180,12 @@ Playback advances to the next tape segment when the current video finishes and s
 
 The legacy `gui` view keeps single-clip playback and frame stepping because it has only a source-local timeline. It preserves the saved browser timeline mode, including when another preference is changed.
 
+### Preview audio
+
+Previews start muted. Use the speaker button beside the preview playback controls to turn sound on or off. Drag the adjacent volume slider from 0% to 100%, or focus it and use the arrow keys for 1% adjustments. It starts at 50% and remains adjustable while muted.
+
+Folder DIT remembers both settings across clips, Source Tape segments, projects, and app restarts. Changing them during playback keeps the video at its current position. These controls affect only the host preview. Exports retain their source audio, and LAN guests cannot change the host volume.
+
 ### Playback speed
 
 The centered playback row has separate **Slower playback** and **Faster playback** icon buttons. They step through **0.25×, 0.5×, 0.75×, 1×, 1.25×, 1.5×, 2×, or 4×**. Click the displayed speed below the row to reset to 1×. The host saves this choice per project; missing settings default to 1×. Changing speed preserves the source position, pause state, and I/O marks, and adjusts host audio tempo with playback. Seeking, displayed timestamps, frame stepping, and exported ranges continue to use source time. Speed changes do not alter originals, exported playback speed, or the proxy cache's encoding parameters. Finish or cancel an export before changing speed.
@@ -288,7 +294,7 @@ Each media project keeps its active database, settings, default proxies, and mig
 
 LadybugDB may also create write-ahead-log sidecars; keep these with an active graph. The recent-project index is stored at `~/.folder/projects.tsv` (`HOME`, falling back to `USERPROFILE`); it records project names and paths, not active tag metadata. Project IDs in that index are derived from the project path.
 
-Global appearance and host-language preferences are stored separately at `~/.folder/appearance.json`, for example `{"version":1,"mode":"auto","language":"auto","fullscreen":false}`. The supported appearance modes are `"auto"`, `"light"`, and `"dark"`; `language` accepts `"auto"`, `"zh-CN"`, and `"en"`. Older version-1 files without `language` follow the browser. Missing settings default to Auto for both fields; invalid existing data is preserved and reported as an error. Changing appearance preserves language, and changing language preserves appearance. Appearance does not change project configuration or the database schema; active media metadata remains inside each project.
+Global appearance, host language, and preview audio preferences are stored together at `~/.folder/appearance.json`, for example `{"version":1,"mode":"auto","language":"auto","fullscreen":false}`. The supported appearance modes are `"auto"`, `"light"`, and `"dark"`; `language` accepts `"auto"`, `"zh-CN"`, and `"en"`. Older version-1 files without `language` follow the browser. Missing settings default to Auto for both fields; invalid existing data is preserved and reported as an error. Changing appearance preserves language, and changing language preserves appearance. Appearance does not change project configuration or the database schema; active media metadata remains inside each project.
 
 For isolated development or smoke-test sessions, set `FOLDER_PROJECT_REGISTRY` and `FOLDER_APPEARANCE_CONFIG` to separate absolute temporary file paths. The first changes only the recent-project index, and the second changes only the appearance preference file. Leave both unset for normal use.
 

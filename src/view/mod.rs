@@ -43,6 +43,8 @@ pub(crate) struct ViewState {
     pub(crate) tools_open: bool,
     pub(crate) tools_dismissed: bool,
     pub(crate) text_input_focused: bool,
+    preview_audio_focused: bool,
+    pending_volume: Option<(u8, std::time::Instant)>,
     pub(crate) timeline_slider_id: Option<egui::Id>,
     pub(crate) preview_texture: Option<egui::TextureHandle>,
     pub(crate) playback_texture: Option<egui::TextureHandle>,
@@ -80,6 +82,8 @@ impl FolderApp {
     fn new(creation_context: &eframe::CreationContext<'_>) -> Self {
         configure_chinese_font(&creation_context.egui_ctx);
         let mut app = Self::default();
+        app.controller
+            .load_appearance(folder::appearance::default_path());
         let _ = app
             .controller
             .check_media_tools(None, false, &repaint(&creation_context.egui_ctx));
@@ -107,6 +111,13 @@ pub(crate) fn run_gui() -> Result<(), String> {
 
 impl eframe::App for FolderApp {
     fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+        if self
+            .view
+            .pending_volume
+            .is_some_and(|(_, due)| std::time::Instant::now() >= due)
+        {
+            self.commit_preview_volume();
+        }
         self.controller.poll_workers(&repaint(context));
         self.handle_keyboard(context);
         self.controller.poll_playback(&repaint(context));

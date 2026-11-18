@@ -74,6 +74,7 @@ impl Session {
                 })
         };
         json!({
+            "previewAudio": model.preview_audio,
             "appearance": { "mode": model.appearance_mode, "language": model.language, "fullscreen": model.fullscreen, "error": model.appearance_error },
             "rulesRevision": model.tags.rules_revision(),
             "mapRevision": model.map_revision.to_string(),

@@ -1,6 +1,6 @@
 //! Validated JSONL wire messages. Keep synchronized with desktop/shared/protocol.ts.
 use crate::model::{AdvancedFilters, FilterExpression};
-use folder::appearance::{AppearanceMode, Language};
+use folder::appearance::{AppearanceMode, Language, VolumePercent};
 use folder::preferences::{AccelerationMode, FileView, PlaybackMode};
 use folder::tagging::{TagRule, TagTree};
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,10 @@ pub(super) enum Command {
     },
     FullscreenDefault {
         enabled: bool,
+    },
+    TogglePreviewMute,
+    PreviewVolume {
+        volume: VolumePercent,
     },
     MergeDuplicateRules {
         expected_revision: String,
