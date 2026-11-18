@@ -4,20 +4,73 @@ use std::fs;
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TagTree {
     Category,
     Shot,
+    Dimension(u64),
 }
 
 impl TagTree {
-    fn code(self) -> &'static str {
+    fn code(self) -> String {
         match self {
-            Self::Category => "C",
-            Self::Shot => "S",
+            Self::Category => "C".into(),
+            Self::Shot => "S".into(),
+            Self::Dimension(id) => format!("D{id}"),
         }
     }
+
+    pub fn key(self) -> String {
+        match self {
+            Self::Category => "category".into(),
+            Self::Shot => "shot".into(),
+            Self::Dimension(id) => format!("dimension:{id}"),
+        }
+    }
+}
+
+impl serde::Serialize for TagTree {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.key())
+    }
+}
+impl<'de> serde::Deserialize<'de> for TagTree {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        match value.as_str() {
+            "category" => Ok(Self::Category),
+            "shot" => Ok(Self::Shot),
+            _ => value
+                .strip_prefix("dimension:")
+                .and_then(|id| id.parse::<u64>().ok())
+                .filter(|id| *id > 0 && *id <= 9_007_199_254_740_991)
+                .map(Self::Dimension)
+                .ok_or_else(|| serde::de::Error::custom("Invalid dimension ID")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TagDimension {
+    pub id: TagTree,
+    pub name: String,
+    pub order: u32,
+}
+
+fn default_dimensions() -> Vec<TagDimension> {
+    vec![
+        TagDimension {
+            id: TagTree::Category,
+            name: "Category".into(),
+            order: 0,
+        },
+        TagDimension {
+            id: TagTree::Shot,
+            name: "Shot".into(),
+            order: 1,
+        },
+    ]
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -32,13 +85,44 @@ pub struct TagRule {
     pub ignore_short_media: Option<bool>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TagMark {
     pub category: Vec<u64>,
     pub shot: Vec<u64>,
+    #[serde(default)]
+    pub dimensions: HashMap<u64, Vec<u64>>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+impl TagMark {
+    pub fn path(&self, dimension: TagTree) -> &[u64] {
+        match dimension {
+            TagTree::Category => &self.category,
+            TagTree::Shot => &self.shot,
+            TagTree::Dimension(id) => self.dimensions.get(&id).map(Vec::as_slice).unwrap_or(&[]),
+        }
+    }
+    pub fn path_mut(&mut self, dimension: TagTree) -> &mut Vec<u64> {
+        match dimension {
+            TagTree::Category => &mut self.category,
+            TagTree::Shot => &mut self.shot,
+            TagTree::Dimension(id) => self.dimensions.entry(id).or_default(),
+        }
+    }
+    pub fn paths(&self) -> Vec<(TagTree, &[u64])> {
+        let mut paths = vec![
+            (TagTree::Category, self.category.as_slice()),
+            (TagTree::Shot, self.shot.as_slice()),
+        ];
+        paths.extend(
+            self.dimensions
+                .iter()
+                .map(|(id, path)| (TagTree::Dimension(*id), path.as_slice())),
+        );
+        paths
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MediaRecord {
     pub id: Option<i64>,
     pub size_bytes: Option<u64>,
@@ -46,8 +130,9 @@ pub struct MediaRecord {
     pub hashed_bytes: Option<u64>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct TagStore {
+    pub dimensions: Vec<TagDimension>,
     pub rules: Vec<TagRule>,
     pub marks: HashMap<PathBuf, TagMark>,
     pub original_names: HashMap<PathBuf, String>,
@@ -57,6 +142,180 @@ pub struct TagStore {
     database_origin: Option<PathBuf>,
     forgotten_media: HashMap<PathBuf, Option<i64>>,
     next_id: u64,
+    graph: Option<std::sync::Arc<graph::GraphDatabase>>,
+    graph_revision: Option<i64>,
+    history: Vec<Vec<Option<String>>>,
+}
+
+impl Default for TagStore {
+    fn default() -> Self {
+        Self {
+            dimensions: default_dimensions(),
+            rules: Vec::new(),
+            marks: HashMap::new(),
+            original_names: HashMap::new(),
+            manual_dates: HashMap::new(),
+            display_labels: HashMap::new(),
+            media_records: HashMap::new(),
+            database_origin: None,
+            forgotten_media: HashMap::new(),
+            next_id: 0,
+            graph: None,
+            graph_revision: None,
+            history: Vec::new(),
+        }
+    }
+}
+
+#[path = "tagging_graph.rs"]
+mod graph;
+
+impl TagStore {
+    pub fn load_project(path: &Path) -> Result<Self, String> {
+        graph::load(path, false)
+    }
+    pub fn load_project_readonly(path: &Path) -> Result<Self, String> {
+        use std::io::Read;
+        let mut header = [0u8; 16];
+        let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+        let size = file.read(&mut header).map_err(|e| e.to_string())?;
+        if size == 16 && &header == b"SQLite format 3\0" {
+            Self::load_sqlite_readonly(path)
+        } else {
+            graph::load(path, true)
+        }
+    }
+    pub fn save_project(&self, path: &Path) -> Result<(), String> {
+        graph::save(self, path).map(|_| ())
+    }
+    pub fn save_project_refresh(&mut self, path: &Path) -> Result<(), String> {
+        *self = graph::save(self, path)?;
+        Ok(())
+    }
+
+    pub fn export_project(&self, destination: &Path) -> Result<(), String> {
+        if destination.exists() {
+            return Err("Destination already exists".into());
+        }
+        let mut source = self.clone();
+        if self.graph.is_some() {
+            let current = graph::load(
+                self.database_origin
+                    .as_deref()
+                    .ok_or("Missing graph origin")?,
+                true,
+            )?;
+            if current.graph_revision != self.graph_revision {
+                return Err("Project metadata changed; reload before exporting".into());
+            }
+            // Operation completion updates history independently of tag edits.
+            source.history = current.history;
+        }
+        let directory = destination.parent().ok_or("Invalid destination")?;
+        let staging = tempfile::Builder::new()
+            .prefix(".graph-export-")
+            .tempdir_in(directory)
+            .map_err(|e| e.to_string())?;
+        let staged = staging.path().join("project.lbug");
+        source.save_project(&staged)?;
+        {
+            let verified = Self::load_project_readonly(&staged)?;
+            source.verify_migration(&verified)?;
+        }
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&staged)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| e.to_string())?;
+        crate::file_ops::publish_file_without_overwrite(&staged, destination)
+            .map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn verify_migration(&self, other: &Self) -> Result<(), String> {
+        let mut left_rules = self.rules.clone();
+        left_rules.sort_by_key(|r| r.id);
+        let mut right_rules = other.rules.clone();
+        right_rules.sort_by_key(|r| r.id);
+        let marks_equal = self.marks.iter().all(|(path, mark)| {
+            other.marks.get(path).is_some_and(|other| {
+                self.dimensions
+                    .iter()
+                    .all(|d| mark.path(d.id) == other.path(d.id))
+            })
+        });
+        if self.dimensions != other.dimensions
+            || left_rules != right_rules
+            || !marks_equal
+            || self.original_names != other.original_names
+            || self.manual_dates != other.manual_dates
+            || self.display_labels != other.display_labels
+            || self.history != other.history
+        {
+            return Err("Migrated graph does not match the source metadata".into());
+        }
+        for (path, record) in &self.media_records {
+            let mut migrated = other
+                .media_records
+                .get(path)
+                .ok_or("Migrated media is missing")?
+                .clone();
+            if record.id.is_none() {
+                migrated.id = None;
+            }
+            if *record != migrated {
+                return Err("Migrated media identity does not match".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn upsert_dimension(&mut self, mut dimension: TagDimension) -> Result<TagTree, String> {
+        dimension.name = dimension.name.trim().into();
+        if dimension.name.is_empty()
+            || dimension.name.len() > 128
+            || dimension.name.chars().any(char::is_control)
+        {
+            return Err("维度名称不能为空或超过 128 字节".into());
+        }
+        let mut next = self.clone();
+        if dimension.id == TagTree::Dimension(0) {
+            if next.dimensions.len() >= 64 {
+                return Err("最多支持 64 个维度".into());
+            }
+            let id = next
+                .dimensions
+                .iter()
+                .filter_map(|d| match d.id {
+                    TagTree::Dimension(id) => Some(id),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0)
+                .checked_add(1)
+                .filter(|id| *id <= 9_007_199_254_740_991)
+                .ok_or("Dimension IDs exhausted")?;
+            dimension.id = TagTree::Dimension(id);
+            next.dimensions.push(dimension.clone());
+        } else {
+            *next
+                .dimensions
+                .iter_mut()
+                .find(|d| d.id == dimension.id)
+                .ok_or("维度不存在")? = dimension.clone();
+        }
+        next.dimensions.sort_by_key(|d| (d.order, d.id));
+        next.validate()?;
+        *self = next;
+        Ok(dimension.id)
+    }
+
+    pub fn shortcut_target_in(&self, dimension: TagTree, shortcut: &str) -> Option<u64> {
+        self.rules
+            .iter()
+            .find(|rule| rule.tree == dimension && rule.shortcut.as_deref() == Some(shortcut))
+            .map(|rule| rule.id)
+    }
 }
 
 impl TagStore {
@@ -93,6 +352,14 @@ impl TagStore {
 
     fn save_sqlite_result(&self, path: &Path) -> Result<Self, String> {
         self.validate()?;
+        if self.dimensions != default_dimensions()
+            || self
+                .rules
+                .iter()
+                .any(|r| matches!(r.tree, TagTree::Dimension(_)))
+        {
+            return Err("自定义维度需要 LadybugDB 格式，请导出 .lbug 数据库".into());
+        }
         if let Some(parent) = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -167,7 +434,14 @@ impl TagStore {
                         let path = PathBuf::from(decode(parts[1])?);
                         let category = parse_ids(parts[2])?;
                         let shot = parse_ids(parts[3])?;
-                        store.marks.insert(path, TagMark { category, shot });
+                        store.marks.insert(
+                            path,
+                            TagMark {
+                                category,
+                                shot,
+                                ..TagMark::default()
+                            },
+                        );
                     }
                     Some("F") if parts.len() == 5 => {
                         let number = |value: &str| -> Result<Option<u64>, String> {
@@ -202,13 +476,20 @@ impl TagStore {
             };
             parse().map_err(|e| format!("标签配置第 {} 行：{e}", line_number + 1))?;
         }
-        store.clear_reserved_shortcuts();
         store.validate()?;
         Ok(store)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
         self.validate()?;
+        if self.dimensions != default_dimensions()
+            || self
+                .rules
+                .iter()
+                .any(|r| matches!(r.tree, TagTree::Dimension(_)))
+        {
+            return Err("自定义维度需要 LadybugDB 格式，请导出 .lbug 数据库".into());
+        }
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -330,6 +611,9 @@ impl TagStore {
         for mark in self.marks.values_mut() {
             mark.category.retain(|id| !removed.contains(id));
             mark.shot.retain(|id| !removed.contains(id));
+            for path in mark.dimensions.values_mut() {
+                path.retain(|id| !removed.contains(id));
+            }
         }
         Ok(())
     }
@@ -342,26 +626,14 @@ impl TagStore {
             .ok_or("标签不存在")?;
         let ancestors = self.ancestors(id)?;
         let mark = self.marks.entry(media.to_path_buf()).or_default();
-        let path = match rule.tree {
-            TagTree::Category => &mut mark.category,
-            TagTree::Shot => &mut mark.shot,
-        };
-        if !path.starts_with(&ancestors) {
-            return Err(format!(
-                "请先选择上级标签：{}",
-                self.path_names(&ancestors).join(" / ")
-            ));
-        }
+        let path = mark.path_mut(rule.tree);
         *path = ancestors.into_iter().chain([id]).collect();
         Ok(())
     }
 
     pub fn clear(&mut self, media: &Path, tree: TagTree) {
         let mark = self.marks.entry(media.to_path_buf()).or_default();
-        match tree {
-            TagTree::Category => mark.category.clear(),
-            TagTree::Shot => mark.shot.clear(),
-        }
+        mark.path_mut(tree).clear();
     }
 
     pub fn forget_media(&mut self, media: &Path) {
@@ -422,6 +694,9 @@ impl TagStore {
         status: &str,
         error: Option<&str>,
     ) -> Result<i64, String> {
+        if database.extension().is_some_and(|ext| ext == "lbug") {
+            return graph::log_operation(database, old_path, new_path, status, error);
+        }
         with_database(database, |db| {
             sqlite_schema::log_operation(db, old_path, new_path, status, error)
         })
@@ -433,6 +708,9 @@ impl TagStore {
         status: &str,
         error: Option<&str>,
     ) -> Result<(), String> {
+        if database.extension().is_some_and(|ext| ext == "lbug") {
+            return graph::update_operation(database, id, status, error);
+        }
         with_database(database, |db| {
             sqlite_schema::update_operation(db, id, status, error)
         })
@@ -461,20 +739,21 @@ impl TagStore {
     }
 
     pub fn path_label(&self, media: &Path, tree: TagTree) -> String {
-        let ids = self.marks.get(media).map(|mark| match tree {
-            TagTree::Category => &mark.category,
-            TagTree::Shot => &mark.shot,
-        });
+        let ids = self.marks.get(media).map(|mark| mark.path(tree));
         ids.map(|ids| self.path_names(ids).join(" / "))
             .filter(|text| !text.is_empty())
             .unwrap_or_else(|| "未标记".into())
     }
 
     pub fn shortcut_target(&self, shortcut: &str) -> Option<u64> {
-        self.rules
+        let mut matches = self
+            .rules
             .iter()
-            .find(|rule| rule.shortcut.as_deref() == Some(shortcut))
-            .map(|rule| rule.id)
+            .filter(|rule| rule.shortcut.as_deref() == Some(shortcut));
+        let id = matches.next()?.id;
+        // Older clients omit the active dimension. Never guess when a letter
+        // has deliberately been reused in several dimensions.
+        matches.next().is_none().then_some(id)
     }
 
     fn ancestors(&self, id: u64) -> Result<Vec<u64>, String> {
@@ -504,10 +783,30 @@ impl TagStore {
 
     fn validate(&self) -> Result<(), String> {
         sqlite_schema::validate_media(self)?;
+        if self.dimensions.len() > 64 {
+            return Err("最多支持 64 个维度".into());
+        }
+        let mut dimension_ids = HashSet::new();
+        let mut dimension_names = HashSet::new();
+        for dimension in &self.dimensions {
+            if matches!(dimension.id, TagTree::Dimension(id) if id == 0 || id > 9_007_199_254_740_991)
+                || !dimension_ids.insert(dimension.id)
+                || dimension.name.trim().is_empty()
+                || dimension.name.len() > 128
+                || dimension.name.chars().any(char::is_control)
+                || !dimension_names.insert(tag_name_key(&dimension.name))
+            {
+                return Err("维度名称或 ID 无效、重复".into());
+            }
+        }
         let mut ids = HashSet::new();
         let mut shortcuts = HashSet::new();
         for rule in &self.rules {
-            if !ids.insert(rule.id) {
+            if rule.id == 0
+                || rule.id > 9_007_199_254_740_991
+                || !dimension_ids.contains(&rule.tree)
+                || !ids.insert(rule.id)
+            {
                 return Err("标签 ID 重复".into());
             }
             if rule.name.trim().is_empty() {
@@ -515,7 +814,7 @@ impl TagStore {
             }
             if let Some(shortcut) = &rule.shortcut {
                 validate_shortcut(shortcut)?;
-                if !shortcuts.insert(shortcut.clone()) {
+                if !shortcuts.insert((rule.tree, shortcut.clone())) {
                     return Err(format!("快捷键 {shortcut} 已被其他标签使用"));
                 }
             }
@@ -531,10 +830,7 @@ impl TagStore {
             self.ancestors(rule.id)?;
         }
         for mark in self.marks.values() {
-            for (tree, path) in [
-                (TagTree::Category, &mark.category),
-                (TagTree::Shot, &mark.shot),
-            ] {
+            for (tree, path) in mark.paths() {
                 for (position, id) in path.iter().enumerate() {
                     let rule = self
                         .rules
@@ -569,10 +865,9 @@ impl TagStore {
         for media in paths {
             if let Some(mark) = self.marks.get(&media).cloned() {
                 let mut valid = mark;
-                for (tree, ids) in [
-                    (TagTree::Category, &mut valid.category),
-                    (TagTree::Shot, &mut valid.shot),
-                ] {
+                for dimension in &self.dimensions {
+                    let tree = dimension.id;
+                    let ids = valid.path_mut(tree);
                     let mut prefix = Vec::new();
                     for id in ids.iter() {
                         let Some(rule) = self.rules.iter().find(|rule| rule.id == *id) else {
@@ -604,10 +899,12 @@ impl TagStore {
         use sha2::{Digest, Sha256};
         let mut rules: Vec<_> = self.rules.iter().collect();
         rules.sort_by_key(|rule| rule.id);
-        Sha256::digest(serde_json::to_vec(&rules).expect("tag rules serialize"))
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        Sha256::digest(
+            serde_json::to_vec(&(&self.dimensions, &rules)).expect("tag rules serialize"),
+        )
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
     }
 
     /// Keep the oldest sibling's ID/settings, reparent children, and remap all
@@ -639,7 +936,12 @@ impl TagStore {
                 }
             }
             for mark in next.marks.values_mut() {
-                for id in mark.category.iter_mut().chain(&mut mark.shot) {
+                for id in mark
+                    .category
+                    .iter_mut()
+                    .chain(&mut mark.shot)
+                    .chain(mark.dimensions.values_mut().flatten())
+                {
                     if *id == remove {
                         *id = keep;
                     }
@@ -654,12 +956,57 @@ impl TagStore {
 
     /// Match portable trees by sibling names, never foreign IDs. Restore rule
     /// settings while preserving local IDs, extra tags and all media metadata.
+    pub fn import_dimensions(
+        &mut self,
+        dimensions: &[TagDimension],
+        rules: &[TagRule],
+    ) -> Result<usize, String> {
+        let source = Self {
+            dimensions: dimensions.to_vec(),
+            rules: rules.to_vec(),
+            ..Self::default()
+        };
+        source.validate()?;
+        let mut next = self.clone();
+        let mut mapping = HashMap::new();
+        for dimension in dimensions {
+            let id = if let Some(local) = next
+                .dimensions
+                .iter_mut()
+                .find(|d| tag_name_key(&d.name) == tag_name_key(&dimension.name))
+            {
+                local.order = dimension.order;
+                local.id
+            } else {
+                next.upsert_dimension(TagDimension {
+                    id: TagTree::Dimension(0),
+                    name: dimension.name.clone(),
+                    order: dimension.order,
+                })?
+            };
+            mapping.insert(dimension.id, id);
+        }
+        next.dimensions
+            .sort_by_key(|dimension| (dimension.order, dimension.id));
+        let mapped: Vec<_> = rules
+            .iter()
+            .map(|rule| {
+                let mut rule = rule.clone();
+                rule.tree = mapping[&rule.tree];
+                rule
+            })
+            .collect();
+        let count = next.import_rules(&mapped)?;
+        *self = next;
+        Ok(count)
+    }
+
     pub fn import_rules(&mut self, rules: &[TagRule]) -> Result<usize, String> {
         if rules
             .iter()
-            .any(|rule| matches!(rule.shortcut.as_deref(), Some("I" | "O")))
+            .any(|r| r.shortcut.as_deref().is_some_and(is_reserved_shortcut))
         {
-            return Err("I / O 已用于视频范围标记".into());
+            return Err("Ctrl/Command+R/D/I/O are application commands".into());
         }
         if rules.len() > 4096
             || rules.iter().any(|rule| {
@@ -685,6 +1032,7 @@ impl TagStore {
         }
         let mut imported = Self {
             rules: rules.to_vec(),
+            dimensions: self.dimensions.clone(),
             ..Self::default()
         };
         imported.validate()?;
@@ -750,7 +1098,7 @@ impl TagStore {
         if next
             .rules
             .iter()
-            .filter_map(|rule| rule.shortcut.as_ref())
+            .filter_map(|rule| rule.shortcut.as_ref().map(|key| (rule.tree, key)))
             .any(|key| !shortcuts.insert(key))
         {
             return Err("预设快捷键与项目已有标签冲突，请先修改快捷键".into());
@@ -936,14 +1284,14 @@ pub fn validate_shortcut(value: &str) -> Result<(), String> {
     {
         return Err("快捷键格式应为 A、1、Ctrl+A、Shift+1 等".into());
     }
-    if is_reserved_shortcut(value) {
-        return Err("R 和 D 是生成显示名称、移入回收站的保留快捷键".into());
-    }
     Ok(())
 }
 
-fn is_reserved_shortcut(value: &str) -> bool {
-    matches!(value, "R" | "D")
+pub fn is_reserved_shortcut(value: &str) -> bool {
+    matches!(
+        value,
+        "Ctrl+R" | "Cmd+R" | "Ctrl+D" | "Cmd+D" | "Ctrl+I" | "Cmd+I" | "Ctrl+O" | "Cmd+O"
+    )
 }
 
 fn join_ids(ids: &[u64]) -> String {
@@ -1031,12 +1379,13 @@ mod tests {
         let child = store
             .upsert(rule("B", TagTree::Category, Some(parent), "B"))
             .unwrap();
+        assert!(store.upsert(rule("广角", TagTree::Shot, None, "B")).is_ok());
         assert!(
             store
-                .upsert(rule("广角", TagTree::Shot, None, "B"))
+                .upsert(rule("Duplicate", TagTree::Category, None, "B"))
                 .is_err()
         );
-        assert!(store.apply(Path::new("镜头.mov"), child).is_err());
+        store.apply(Path::new("镜头.mov"), child).unwrap();
         store.apply(Path::new("镜头.mov"), parent).unwrap();
         store.apply(Path::new("镜头.mov"), child).unwrap();
         assert_eq!(

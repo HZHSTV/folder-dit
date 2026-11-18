@@ -13,7 +13,7 @@ pub(crate) struct DecodedImage {
     pub(crate) rgba: Vec<u8>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native-gui"))]
 pub(crate) fn load_thumbnail(
     path: &std::path::Path,
     media_type: folder::MediaType,

@@ -1,0 +1,45 @@
+name: Desktop Rust toolchain and dependency cache
+description: Use the same toolchain, build profiles and cache keys for native checks and cache warming.
+inputs:
+  platform:
+    description: Desktop platform name (windows or macos)
+    required: true
+  arch:
+    description: Desktop target architecture
+    required: true
+  cache-on-failure:
+    description: Save dependencies even if a subsequent check fails
+    required: false
+    default: 'false'
+outputs:
+  cache-hit:
+    description: Whether the exact dependency key was restored
+    value: ${{ steps.cache.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Install Rust with Clippy
+      shell: bash
+      env:
+        RUSTUP_TOOLCHAIN: 1.91.0
+      run: |
+        rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+        rustc --version --verbose
+        cargo --version
+        {
+          echo "RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN"
+          echo "CARGO_TERM_COLOR=always"
+          echo "CARGO_PROFILE_DEV_DEBUG=0"
+          echo "CARGO_PROFILE_TEST_DEBUG=0"
+        } >> "$GITHUB_ENV"
+
+    - name: Restore Rust dependencies and build outputs
+      id: cache
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        prefix-key: folder-desktop-v2
+        # Match the existing desktop job's key across workflows and job IDs.
+        shared-key: ${{ inputs.platform }}-${{ inputs.arch }}-desktop
+        cache-bin: 'false'
+        cache-directories: .cache/lbug-native
+        cache-on-failure: ${{ inputs.cache-on-failure }}

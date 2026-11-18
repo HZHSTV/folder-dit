@@ -1,6 +1,6 @@
 //! Validated JSONL wire messages. Keep synchronized with desktop/shared/protocol.ts.
 use crate::model::{AdvancedFilters, FilterExpression};
-use folder::appearance::{AppearanceMode, Language};
+use folder::appearance::{AppearanceMode, Language, VolumePercent};
 use folder::preferences::{AccelerationMode, FileView, PlaybackMode};
 use folder::tagging::{TagRule, TagTree};
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,10 @@ pub(super) enum Command {
     },
     FullscreenDefault {
         enabled: bool,
+    },
+    TogglePreviewMute,
+    PreviewVolume {
+        volume: VolumePercent,
     },
     MergeDuplicateRules {
         expected_revision: String,
@@ -136,14 +140,23 @@ pub(super) enum Command {
     ManualDate {
         value: String,
     },
+    SaveDimension {
+        id: Option<WireTree>,
+        name: String,
+        order: u32,
+        expected_revision: String,
+    },
     SaveRule {
         rule: WireRule,
+        expected_revision: String,
     },
     DeleteRule {
         id: u64,
+        expected_revision: String,
     },
     Shortcut {
         key: String,
+        tree: Option<WireTree>,
     },
     Thumbnails {
         indices: Vec<usize>,
@@ -173,25 +186,16 @@ pub(super) enum Command {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum WireTree {
-    Category,
-    Shot,
-}
+#[serde(transparent)]
+pub(super) struct WireTree(pub TagTree);
 impl From<WireTree> for TagTree {
     fn from(value: WireTree) -> Self {
-        match value {
-            WireTree::Category => Self::Category,
-            WireTree::Shot => Self::Shot,
-        }
+        value.0
     }
 }
 impl From<TagTree> for WireTree {
     fn from(value: TagTree) -> Self {
-        match value {
-            TagTree::Category => Self::Category,
-            TagTree::Shot => Self::Shot,
-        }
+        Self(value)
     }
 }
 

@@ -19,6 +19,14 @@ pub(crate) struct PlaybackState {
 }
 
 #[derive(Default)]
+struct AudioOutput {
+    volume: u8,
+    child: Option<std::process::Child>,
+    // The worker reaps the old player before starting another at its next frame.
+    retiring: bool,
+}
+
+#[derive(Default)]
 pub(crate) struct PlaybackControl {
     pub(crate) stop: AtomicBool,
     /// Published only after normal decoder EOF, never on errors or cancellation.
@@ -28,7 +36,7 @@ pub(crate) struct PlaybackControl {
     decode_clock: Mutex<DecodeClock>,
     pub(crate) process: Mutex<Option<std::process::Child>>,
     pub(crate) encoder: Mutex<Option<std::process::Child>>,
-    pub(crate) audio: Mutex<Option<std::process::Child>>,
+    audio: Mutex<AudioOutput>,
 }
 
 impl PlaybackControl {
@@ -92,13 +100,32 @@ impl PlaybackControl {
         !self.stop.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn set_audio_volume(&self, volume: u8) {
+        let mut audio = self.audio.lock().unwrap_or_else(|e| e.into_inner());
+        if audio.volume == volume {
+            return;
+        }
+        audio.volume = volume;
+        if let Some(child) = &mut audio.child {
+            // ffplay accepts a startup volume. Stop only audio, without waiting
+            // on the UI thread or interrupting the decoder and its frame clock.
+            let _ = child.kill();
+            audio.retiring = true;
+        }
+    }
+
     pub(crate) fn stop_audio(&self) {
-        if let Ok(mut audio) = self.audio.lock()
-            && let Some(mut child) = audio.take()
-        {
+        let mut audio = self.audio.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut child) = audio.child.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
+        audio.retiring = false;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_audio_player(&self) -> bool {
+        self.audio.lock().unwrap().child.is_some()
     }
 }
 
@@ -249,7 +276,7 @@ impl PlaybackControl {
             .elapsed()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "native-gui"))]
     pub(crate) fn wait_for_frame(&self, deadline: &mut Instant) -> bool {
         self.wait_for_frame_with_poll(
             deadline,
@@ -337,12 +364,24 @@ impl PlaybackControl {
             return Ok(());
         }
         let mut audio = self.audio.lock().map_err(|_| "音频进程锁不可用")?;
-        if audio.is_some() {
+        if audio.retiring {
+            if let Some(child) = &mut audio.child
+                && child
+                    .try_wait()
+                    .map_err(|error| format!("音频无法播放：{error}"))?
+                    .is_none()
+            {
+                return Ok(());
+            }
+            audio.child = None;
+            audio.retiring = false;
+        }
+        if audio.volume == 0 || audio.child.is_some() {
             return Ok(());
         }
         let executable = folder::media_tools::executable("ffplay");
-        *audio = Some(
-            std::process::Command::new(executable)
+        audio.child = Some(
+            folder::media_tools::command(executable)
                 .args([
                     "-hide_banner",
                     "-loglevel",
@@ -355,6 +394,8 @@ impl PlaybackControl {
                 .arg(format!("{seconds:.9}"))
                 .arg("-af")
                 .arg(audio_tempo_filter(speed))
+                .arg("-volume")
+                .arg(audio.volume.to_string())
                 .arg(path)
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -530,6 +571,31 @@ pub(crate) fn run_proxy_decoder(
 #[cfg(test)]
 mod supervision_tests {
     use super::*;
+
+    #[test]
+    fn preview_audio_never_starts_a_player_at_zero_volume_or_while_paused_or_stopped() {
+        let control = PlaybackControl::default();
+        let path = std::path::Path::new("unused-preview.mp4");
+        let frame = || {
+            control
+                .start_audio(path, 3.0, PlaybackSpeed::default())
+                .unwrap()
+        };
+        frame();
+        assert!(!control.has_audio_player());
+        control.pause();
+        control.set_audio_volume(75);
+        frame();
+        assert!(!control.has_audio_player());
+        control.set_audio_volume(0);
+        control.resume();
+        frame();
+        assert!(!control.has_audio_player());
+        control.stop();
+        control.set_audio_volume(25);
+        frame();
+        assert!(!control.has_audio_player());
+    }
 
     #[test]
     fn playback_speed_scales_frame_deadlines_without_a_wall_clock_limit() {

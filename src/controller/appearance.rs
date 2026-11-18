@@ -1,14 +1,14 @@
 use super::Controller;
-use folder::appearance::{self, AppearanceMode, Language};
+use folder::appearance::{self, AppearanceMode, Language, PreviewAudio, VolumePercent};
 use std::path::PathBuf;
 
 impl Controller {
-    /// Only the browser IPC startup calls this with the real global path.
-    /// Controller::default stays free of settings I/O for native views and tests.
+    /// Load host preferences at startup. Controller::default stays free of settings I/O.
     pub(crate) fn load_appearance(&mut self, path: Result<PathBuf, String>) {
         self.model.appearance_mode = AppearanceMode::Auto;
         self.model.language = Language::default();
         self.model.fullscreen = false;
+        self.model.preview_audio = PreviewAudio::default();
         self.model.appearance_path = None;
         let result = path.and_then(|path| {
             self.model.appearance_path = Some(path.clone());
@@ -19,6 +19,7 @@ impl Controller {
                 self.model.appearance_mode = config.mode;
                 self.model.language = config.language;
                 self.model.fullscreen = config.fullscreen;
+                self.model.preview_audio = config.preview_audio;
                 self.model.appearance_error = None;
             }
             Err(error) => self.model.appearance_error = Some(error),
@@ -48,6 +49,41 @@ impl Controller {
                 Err(error)
             }
         }
+    }
+
+    pub(crate) fn toggle_preview_mute(&mut self) -> Result<(), String> {
+        self.set_preview_audio(PreviewAudio {
+            muted: !self.model.preview_audio.muted,
+            ..self.model.preview_audio
+        })
+    }
+
+    pub(crate) fn set_preview_volume(&mut self, volume: VolumePercent) -> Result<(), String> {
+        self.set_preview_audio(PreviewAudio {
+            volume,
+            ..self.model.preview_audio
+        })
+    }
+
+    fn set_preview_audio(&mut self, audio: PreviewAudio) -> Result<(), String> {
+        // Silence the current preview immediately, even if settings cannot be saved.
+        self.model.preview_audio = audio;
+        if let Some(playback) = &self.playback {
+            playback.control.set_audio_volume(audio.effective_volume());
+        }
+        let result = self
+            .model
+            .appearance_path
+            .as_deref()
+            .ok_or_else(|| {
+                self.model
+                    .appearance_error
+                    .clone()
+                    .unwrap_or_else(|| "外观配置尚未初始化".into())
+            })
+            .and_then(|path| appearance::save_preview_audio(path, audio));
+        self.model.appearance_error = result.as_ref().err().cloned();
+        result
     }
 
     pub(crate) fn set_fullscreen(&mut self, enabled: bool) -> Result<(), String> {

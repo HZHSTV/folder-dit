@@ -77,6 +77,8 @@ impl Session {
             Command::Appearance { .. }
                 | Command::Language { .. }
                 | Command::FullscreenDefault { .. }
+                | Command::TogglePreviewMute
+                | Command::PreviewVolume { .. }
         ) && expected_generation
             .is_some_and(|expected| expected > MAX_SAFE_ID || expected != self.generation)
         {
@@ -94,6 +96,8 @@ impl Session {
                     | Command::Appearance { .. }
                     | Command::Language { .. }
                     | Command::FullscreenDefault { .. }
+                    | Command::TogglePreviewMute
+                    | Command::PreviewVolume { .. }
                     | Command::Dialog { .. }
                     | Command::CloseOrganization
                     | Command::Thumbnails { .. }
@@ -121,6 +125,8 @@ impl Session {
             Command::Appearance { mode } => self.controller.set_appearance(mode)?,
             Command::Language { language } => self.controller.set_language(language)?,
             Command::FullscreenDefault { enabled } => self.controller.set_fullscreen(enabled)?,
+            Command::TogglePreviewMute => self.controller.toggle_preview_mute()?,
+            Command::PreviewVolume { volume } => self.controller.set_preview_volume(volume)?,
             Command::MergeDuplicateRules { expected_revision } => {
                 self.require_tags()?;
                 self.controller.merge_duplicate_rules(&expected_revision)?;
@@ -335,8 +341,32 @@ impl Session {
                 self.controller.model.manual_date_input = value;
                 self.controller.save_manual_date(&path);
             }
-            Command::SaveRule { rule } => {
+            Command::SaveDimension {
+                id,
+                name,
+                order,
+                expected_revision,
+            } => {
                 self.require_tags()?;
+                self.controller.save_dimension(
+                    folder::tagging::TagDimension {
+                        id: id
+                            .map(Into::into)
+                            .unwrap_or(folder::tagging::TagTree::Dimension(0)),
+                        name,
+                        order,
+                    },
+                    &expected_revision,
+                )?;
+            }
+            Command::SaveRule {
+                rule,
+                expected_revision,
+            } => {
+                self.require_tags()?;
+                if expected_revision != self.controller.model.tags.rules_revision() {
+                    return Err("标签规则已更新，请重新加载".into());
+                }
                 if rule.id > MAX_SAFE_ID
                     || rule.parent.is_some_and(|parent| parent > MAX_SAFE_ID)
                     || rule.name.len() > 512
@@ -350,7 +380,10 @@ impl Session {
                     .shortcut
                     .map(|key| key.trim().to_string())
                     .filter(|key| !key.is_empty());
-                if matches!(rule.shortcut.as_deref(), Some("I" | "O"))
+                if rule
+                    .shortcut
+                    .as_deref()
+                    .is_some_and(folder::tagging::is_reserved_shortcut)
                     && !self
                         .controller
                         .model
@@ -359,7 +392,7 @@ impl Session {
                         .iter()
                         .any(|old| old.id == rule.id && old.shortcut == rule.shortcut)
                 {
-                    return Err("I / O 已用于视频范围标记".into());
+                    return Err("Ctrl/Command+R/D/I/O 已用于应用操作".into());
                 }
                 let mut checked = self.controller.model.tags.clone();
                 let id = checked.upsert(rule)?;
@@ -376,8 +409,14 @@ impl Session {
                     .unwrap()
                     .clone();
             }
-            Command::DeleteRule { id } => {
+            Command::DeleteRule {
+                id,
+                expected_revision,
+            } => {
                 self.require_tags()?;
+                if expected_revision != self.controller.model.tags.rules_revision() {
+                    return Err("标签规则已更新，请重新加载".into());
+                }
                 self.controller.model.draft_rule = self
                     .controller
                     .model
@@ -389,17 +428,24 @@ impl Session {
                     .ok_or("标签不存在")?;
                 self.controller.delete_draft_rule();
             }
-            Command::Shortcut { key } => {
+            Command::Shortcut { key, tree } => {
                 let key = key.trim();
-                // Keep established modifier spelling (Ctrl/Alt/Shift/Cmd).
-                // R/D are application actions, intentionally reserved by the
-                // tag-rule validator but still valid keyboard commands.
-                if !matches!(key, "R" | "D") {
-                    folder::tagging::validate_shortcut(key)?;
-                }
+                folder::tagging::validate_shortcut(key)?;
                 self.require_tags()?;
                 self.selected_path()?;
-                self.controller.apply_shortcut(key);
+                if let Some(tree) = tree {
+                    if let Some(id) = self
+                        .controller
+                        .model
+                        .tags
+                        .shortcut_target_in(tree.into(), key)
+                    {
+                        let path = self.selected_path()?;
+                        self.controller.apply_tag(&path, id);
+                    }
+                } else {
+                    self.controller.apply_shortcut(key);
+                }
             }
             Command::Thumbnails { indices } => {
                 if indices.len() > 128

@@ -2,7 +2,48 @@
 use super::*;
 
 impl FolderApp {
+    fn render_preview_audio(&mut self, ui: &mut egui::Ui) {
+        let audio = self.controller.model.preview_audio;
+        let mut muted = audio.muted;
+        let mute = ui.checkbox(&mut muted, "预览静音");
+        self.view.preview_audio_focused = mute.has_focus();
+        if mute.changed()
+            && let Err(error) = self.controller.toggle_preview_mute()
+        {
+            self.controller.model.message = error;
+        }
+        let mut volume = self
+            .view
+            .pending_volume
+            .map_or(audio.volume.get(), |(value, _)| value);
+        let slider = ui.add(
+            egui::Slider::new(&mut volume, 0..=100)
+                .suffix("%")
+                .text("预览音量"),
+        );
+        self.view.preview_audio_focused |= slider.has_focus();
+        if slider.changed() {
+            let delay = std::time::Duration::from_millis(150);
+            self.view.pending_volume = Some((volume, std::time::Instant::now() + delay));
+            ui.ctx().request_repaint_after(delay);
+        }
+        if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
+            self.commit_preview_volume();
+        }
+    }
+
+    pub(super) fn commit_preview_volume(&mut self) {
+        if let Some((volume, _)) = self.view.pending_volume.take()
+            && volume != self.controller.model.preview_audio.volume.get()
+            && let Err(error) = folder::appearance::VolumePercent::try_from(volume)
+                .and_then(|value| self.controller.set_preview_volume(value))
+        {
+            self.controller.model.message = error;
+        }
+    }
+
     pub(crate) fn render_preview(&mut self, context: &egui::Context) {
+        self.view.preview_audio_focused = false;
         egui::CentralPanel::default().show(context, |ui| {
             if self.controller.organization_running() {
                 ui.disable();
@@ -154,7 +195,7 @@ impl FolderApp {
                                 }
                             }
                             if item.media_type == folder::MediaType::Video {
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     let label = if self.controller.model.is_playing {
                                         "暂停 (空格)"
                                     } else {
@@ -163,6 +204,7 @@ impl FolderApp {
                                     if ui.button(label).clicked() {
                                         self.controller.toggle_playback(&item, &repaint(context));
                                     }
+                                    self.render_preview_audio(ui);
                                     ui.label(format!(
                                         "分段代理 {}p · 24 fps",
                                         ProxySize::for_preview_width(
@@ -174,13 +216,19 @@ impl FolderApp {
                                 ui.horizontal_wrapped(|ui| {
                                     let ready = self.controller.selected_video_duration().is_some();
                                     if ui
-                                        .add_enabled(ready, egui::Button::new("标记入点 (I)"))
+                                        .add_enabled(
+                                            ready,
+                                            egui::Button::new("标记入点 (Ctrl/⌘ I)"),
+                                        )
                                         .clicked()
                                     {
                                         self.controller.mark_video_range(true);
                                     }
                                     if ui
-                                        .add_enabled(ready, egui::Button::new("标记出点 (O)"))
+                                        .add_enabled(
+                                            ready,
+                                            egui::Button::new("标记出点 (Ctrl/⌘ O)"),
+                                        )
                                         .clicked()
                                     {
                                         self.controller.mark_video_range(false);
@@ -337,7 +385,7 @@ impl FolderApp {
                                 .is_some()
                                 && ui
                                     .button("清除显示名称")
-                                    .on_hover_text("删除 SQLite 中的名称映射，显示原文件名")
+                                    .on_hover_text("删除项目数据库中的名称映射，显示原文件名")
                                     .clicked()
                             {
                                 self.controller.clear_display_label(&item.relative_path);
@@ -379,9 +427,25 @@ impl FolderApp {
                             }
                             ui.add_space(12.0);
                             ui.heading("分类与镜头标记");
-                            for (tree, title) in
-                                [(TagTree::Category, "分类"), (TagTree::Shot, "镜头类别")]
-                            {
+                            let dimensions = self.controller.model.tags.dimensions.clone();
+                            let mut active = self.active_dimension();
+                            egui::ScrollArea::horizontal()
+                                .id_salt("dimensions")
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        for dimension in &dimensions {
+                                            ui.selectable_value(
+                                                &mut active,
+                                                dimension.id,
+                                                &dimension.name,
+                                            );
+                                        }
+                                    });
+                                });
+                            self.view.active_dimension = Some(active);
+                            for dimension in dimensions.into_iter().filter(|d| d.id == active) {
+                                let tree = dimension.id;
+                                let title = dimension.name;
                                 ui.horizontal(|ui| {
                                     ui.label(format!(
                                         "{title}：{}",

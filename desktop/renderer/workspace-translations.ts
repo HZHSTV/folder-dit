@@ -1,4 +1,6 @@
 export const workspaceEnglish: Record<string, string> = {
+  "视频地图": "Video Map",
+  "工作区页面": "Workspace pages",
   "预览": "Preview",
   "预览与素材管理": "preview and media browser",
   "分类与素材信息": "classification and media information",

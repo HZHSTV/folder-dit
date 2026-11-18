@@ -8,6 +8,7 @@ impl FolderApp {
             .is_some_and(|id| context.memory(|memory| memory.has_focus(id)));
         if self.controller.organization_running()
             || self.view.text_input_focused
+            || self.view.preview_audio_focused
             || self.view.tools_open
             || (self.controller.model.media_tools_error.is_some() && !self.view.tools_dismissed)
             || egui::Popup::is_any_open(context)
@@ -89,10 +90,28 @@ impl FolderApp {
                 })
                 .collect()
         });
+        let active_dimension = self.active_dimension();
         for shortcut in shortcuts {
-            if timeline_focused {
-                self.controller.apply_range_shortcut(&shortcut);
+            if timeline_focused && self.controller.apply_range_shortcut(&shortcut) {
                 return;
+            }
+            if !folder::tagging::is_reserved_shortcut(&shortcut) {
+                if let Some(id) = self
+                    .controller
+                    .model
+                    .tags
+                    .shortcut_target_in(active_dimension, &shortcut)
+                    && let Some(path) = self
+                        .controller
+                        .model
+                        .selected
+                        .and_then(|i| self.controller.model.items.get(i))
+                        .map(|v| v.relative_path.clone())
+                {
+                    self.controller.apply_tag(&path, id);
+                    return;
+                }
+                continue;
             }
             if self.controller.apply_shortcut(&shortcut) {
                 return;

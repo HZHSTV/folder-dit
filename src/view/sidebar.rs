@@ -30,9 +30,9 @@ impl FolderApp {
                         .add_enabled(
                             self.controller.model.project_root.is_some()
                                 && self.controller.model.selected.is_some(),
-                            egui::Button::new("生成名称 (R)"),
+                            egui::Button::new("生成名称 (Ctrl/⌘ R)"),
                         )
-                        .on_hover_text("生成显示名称并保存到 SQLite，原文件名不变")
+                        .on_hover_text("生成显示名称并保存到项目数据库，原文件名不变")
                         .clicked()
                     {
                         self.controller.rename_selected();
@@ -61,7 +61,7 @@ impl FolderApp {
                             egui::Button::new("批量生成名称"),
                         )
                         .on_hover_text(
-                            "按当前标记生成所有已分类素材的显示名称，仅保存到 SQLite，原文件名不变",
+                            "按当前标记生成所有已分类素材的显示名称，仅保存到项目数据库，原文件名不变",
                         )
                         .clicked()
                     {
@@ -85,7 +85,7 @@ impl FolderApp {
                         .add_enabled(
                             self.controller.model.project_root.is_some()
                                 && self.controller.model.selected.is_some(),
-                            egui::Button::new("移入回收站 (D)"),
+                            egui::Button::new("移入回收站 (Ctrl/⌘ D)"),
                         )
                         .clicked()
                     {
