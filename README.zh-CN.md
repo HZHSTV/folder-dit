@@ -77,7 +77,7 @@ SQLite 通过 `libsqlite3-sys` 的 `bundled` 功能链接，无需单独安装 S
 
 推送到 `develop` 的修改涉及 `src/desktop.rs` 和 `src/desktop/**` 以外的 Rust 源码、Cargo 或工具链文件、随仓库提供的 crate、桌面共享数据或 Rust 工作流输入时，会触发 [Develop Rust checks](.github/workflows/develop-rust.yml)。一个 Ubuntu 24.04 任务使用独立 Rust 缓存和经过验证的 FFmpeg 工具，执行相同的必要无界面回归测试及默认特性生产目标的 Clippy。不安装 Node.js，不构建浏览器资源、release 可执行文件或安装包，也不上传二进制。当 Node.js 配置、前端、包文件、浏览器宿主或 IPC/模型桥接文件变化时，[Develop frontend checks](.github/workflows/develop-node.yml) 还会在单个 Ubuntu runner 上使用 npm 缓存执行 `npm ci`、`npm run build:ui` 和 `npm test`，不构建 Rust 可执行文件或可下载产物。来源为本仓库 `develop` 分支的拉取请求跳过 Desktop 构建任务，避免重复执行跨平台检查。
 
-当 Cargo 配置、随仓库提供的依赖或缓存准备步骤变化时，[Windows Rust 缓存工作流](.github/workflows/develop-windows-cache.yml) 在 `develop` 上准备桌面依赖缓存。以 `develop` 为目标的 PR 可以复用该缓存。运行 `gh workflow run develop-rust.yml --ref develop -f benchmark_ubuntu_image=true` 可比较 Ubuntu 依赖准备时间。工作流将仅含依赖的镜像发布到 GHCR，在三个全新 runner 上分别测量按摘要拉取镜像和原生包安装的耗时，并逐一验证构建工具和 FFmpeg 编解码器。
+当 Cargo 配置、随仓库提供的依赖或缓存准备步骤变化时，[Windows Rust 缓存工作流](.github/workflows/develop-windows-cache.yml) 在 `develop` 上准备桌面依赖缓存。以 `develop` 为目标的 PR 可以复用该缓存。运行 `gh workflow run develop-rust.yml --ref develop -f benchmark_ubuntu_image=true` 可比较 Ubuntu 依赖准备时间。工作流将仅含依赖的镜像发布到 GHCR，在三个全新 runner 上分别测量按摘要拉取镜像和原生包安装的耗时，并逐一验证构建工具和 FFmpeg 编解码器。只有 `develop` 可以发布镜像。在功能分支上测试时，通过 `-f ubuntu_image_digest=sha256:…` 传入已发布的摘要。采样任务对镜像仓库只有读取权限。
 
 推送到 `main` 触发的 **Desktop builds** 运行成功后，可从产物中下载已签名并公证的 macOS 包 `folder-dit-macos-arm64-signed-notarized`，或 Windows 包 `folder-dit-windows-x86_64`。从 `main` 手动运行并设置 `sign_macos=true` 时提供同样的已签名 macOS 产物；否则提供未签名的 `folder-dit-macos-arm64` 产物。ZIP 包包含 macOS `.app` 或 Windows `.exe` 及运行说明，产物还附有独立的 SHA-256 校验文件。FFmpeg 仍需单独安装。从 `main` 手动运行并保持默认 `sign_macos=false` 时生成未签名测试包；这些 macOS 应用未经公证。拉取请求运行不生成安装包。
 

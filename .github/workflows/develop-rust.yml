@@ -27,6 +27,10 @@ on:
         description: Measure a prebuilt dependency image against the usual Ubuntu package install
         type: boolean
         default: false
+      ubuntu_image_digest:
+        description: Reuse an existing sha256 image digest (required for benchmarks outside develop)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -82,9 +86,45 @@ jobs:
       - name: Check and lint the production app
         run: cargo clippy --locked --lib --bin folder -- -D warnings
 
-  benchmark:
-    if: github.event_name == 'workflow_dispatch' && inputs.benchmark_ubuntu_image
+  publish-benchmark-image:
+    name: Publish the Ubuntu dependency image
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop' && inputs.benchmark_ubuntu_image && inputs.ubuntu_image_digest == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
+    steps:
+      - name: Check out the dependency recipe
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to the container registry
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build and publish the dependency image
+        id: publish
+        run: |
+          slug=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          repository="ghcr.io/${slug}-ci-ubuntu"
+          metadata="$RUNNER_TEMP/image-metadata.json"
+          docker buildx build --platform linux/amd64 --push \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$repository:ubuntu-24.04" --metadata-file "$metadata" scripts/ci/ubuntu-deps
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$metadata")
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  benchmark:
+    needs: publish-benchmark-image
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.benchmark_ubuntu_image &&
+      (needs.publish-benchmark-image.result == 'success' || needs.publish-benchmark-image.result == 'skipped')
+    permissions:
+      contents: read
+      packages: read
     uses: ./.github/workflows/ubuntu-deps-benchmark.yml
+    with:
+      digest: ${{ inputs.ubuntu_image_digest || needs.publish-benchmark-image.outputs.digest }}
