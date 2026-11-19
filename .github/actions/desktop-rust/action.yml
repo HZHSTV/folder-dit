@@ -43,3 +43,5 @@ runs:
         cache-bin: 'false'
         cache-directories: .cache/lbug-native
         cache-on-failure: ${{ inputs.cache-on-failure }}
+        # A Dependabot PR's cache can only be consumed by reruns of that PR.
+        save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]' }}

@@ -148,13 +148,37 @@ jobs:
         if: steps.scope.outputs.browser_only != 'true'
         run: ${{ matrix.python }} scripts/ci/prepare_graph.py --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
 
-      - name: Compile essential Rust regressions
+      - name: Identify regression build inputs for this platform
+        id: regression_key
         if: steps.scope.outputs.browser_only != 'true'
-        run: ${{ matrix.python }} scripts/ci/run_tests.py --phase compile
+        run: ${{ matrix.python }} scripts/ci/regression_cache.py >> "$GITHUB_OUTPUT"
+
+      - name: Look up regression executables
+        id: regressions
+        if: steps.scope.outputs.browser_only != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/folder-regressions
+          key: ${{ steps.regression_key.outputs.key }}
+          # Packaging builds always compile and test freshly built executables.
+          lookup-only: ${{ github.event_name != 'pull_request' }}
+
+      - name: Compile essential Rust regressions
+        if: steps.scope.outputs.browser_only != 'true' && (github.event_name != 'pull_request' || steps.regressions.outputs.cache-hit != 'true')
+        run: ${{ matrix.python }} scripts/ci/run_tests.py --phase compile --binary-dir "$RUNNER_TEMP/folder-regressions"
 
       - name: Run essential Rust regressions
         if: steps.scope.outputs.browser_only != 'true'
-        run: ${{ matrix.python }} scripts/ci/run_tests.py --phase test
+        run: ${{ matrix.python }} scripts/ci/run_tests.py --phase test --binary-dir "$RUNNER_TEMP/folder-regressions"
+
+      - name: Save passing regression executables
+        if: >-
+          steps.scope.outputs.browser_only != 'true' && steps.regressions.outputs.cache-hit != 'true' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/folder-regressions
+          key: ${{ steps.regression_key.outputs.key }}
 
       - name: Check and lint the production native app
         if: steps.scope.outputs.browser_only != 'true'

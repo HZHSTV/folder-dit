@@ -2,11 +2,15 @@
 """Run essential headless Rust regressions with bounded compilation/execution."""
 
 import argparse
+import json
 import os
+from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -77,7 +81,7 @@ def diagnose_macos(parent):
         for pid, ppid, command in processes:
             print(f"pid={pid} parent={ppid} {command}", flush=True)
         targets = [pid for pid, _, command in processes
-                   if re.search(r"(?:^|/)folder-[0-9a-f]+(?:\s|$)", command)]
+                   if re.search(r"(?:^|/)folder-(?:[0-9a-f]+|(?:lib|bin)-tests)(?:\s|$)", command)]
         for pid in targets[:4]:
             print(f"Sampling Rust test process {pid}", flush=True)
             sample = subprocess.run(
@@ -119,8 +123,8 @@ def terminate_tree(process):
         process.wait(timeout=5)
 
 
-def run_bounded(arguments, timeout, diagnostic_after=None):
-    process = subprocess.Popen(arguments, start_new_session=os.name != "nt")
+def run_bounded(arguments, timeout, diagnostic_after=None, stdout=None):
+    process = subprocess.Popen(arguments, start_new_session=os.name != "nt", stdout=stdout)
     started = time.monotonic()
     diagnosed = False
     try:
@@ -141,7 +145,58 @@ def run_bounded(arguments, timeout, diagnostic_after=None):
         raise
 
 
-def main(phase="all"):
+def test_executable(directory, kind):
+    suffix = ".exe" if os.name == "nt" else ""
+    return directory / f"folder-{kind}-tests{suffix}"
+
+
+def compile_executables(command, timeout, directory):
+    # Let Cargo identify exactly the two binaries from this invocation. Older
+    # hashed executables may also exist in a restored target directory.
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as messages:
+        status = None
+        try:
+            status = run_bounded([*command, "--message-format=json-render-diagnostics"],
+                                 timeout, stdout=messages)
+        finally:
+            messages.seek(0)
+            if status != 0:
+                # Also retain build-script output when the watchdog interrupts Cargo.
+                shutil.copyfileobj(messages, sys.stderr)
+        if status:
+            return status
+        artifacts = {}
+        for line in messages:
+            if not line.startswith("{"):
+                continue
+            message = json.loads(line)
+            if message["reason"] != "compiler-artifact" or not message["profile"]["test"]:
+                continue
+            target = message["target"]
+            if target["name"] == "folder" and target["kind"] in (["lib"], ["bin"]) and message["executable"]:
+                artifacts[target["kind"][0]] = Path(message["executable"])
+        if set(artifacts) != {"lib", "bin"}:
+            raise RuntimeError("Cargo did not report both folder test executables")
+        directory.mkdir(parents=True, exist_ok=True)
+        for kind, executable in artifacts.items():
+            shutil.copy2(executable, test_executable(directory, kind))
+    return 0
+
+
+def run_executables(directory):
+    # Cargo runs the library and binary in sequence. Keep their shared deadline.
+    deadline = time.monotonic() + 600
+    for kind in ("lib", "bin"):
+        executable = test_executable(directory, kind).resolve(strict=True)
+        print(f"Running {executable.name}", flush=True)
+        status = run_bounded([str(executable), "--nocapture", *ESSENTIAL_TESTS],
+                             deadline - time.monotonic(), diagnostic_after=60)
+        if status:
+            return status
+    return 0
+
+
+def main(phase="all", binary_dir=None):
     # Compilation has its own deadline; test diagnostics measure execution time.
     # Keep both GUI frameworks out of test linking; Clippy checks the production
     # native app separately with default features.
@@ -153,9 +208,13 @@ def main(phase="all"):
     compile_options = ["--no-run", "-vv"] if windows else ["--no-run"]
     if phase != "test":
         timeout = 1200 if os.environ.get("LBUG_LIBRARY_DIR") else (3600 if windows else 1800)
-        compiled = run_bounded([*command, *compile_options], timeout)
+        compile_command = [*command, *compile_options]
+        compiled = (compile_executables(compile_command, timeout, binary_dir)
+                    if binary_dir is not None else run_bounded(compile_command, timeout))
         if compiled or phase == "compile":
             return compiled
+    if binary_dir is not None:
+        return run_executables(binary_dir)
     return run_bounded(
         [*command, "--", "--nocapture", *ESSENTIAL_TESTS],
         600, diagnostic_after=60,
@@ -169,10 +228,12 @@ def interrupt_program(_signal, _frame):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--phase", choices=("all", "compile", "test"), default="all")
+    parser.add_argument("--binary-dir", type=Path,
+                        help="Stage or run the two standalone CI regression executables here")
     arguments = parser.parse_args()
     signal.signal(signal.SIGTERM, interrupt_program)
     try:
-        sys.exit(main(arguments.phase))
+        sys.exit(main(arguments.phase, arguments.binary_dir))
     except TimeoutError as error:
         print(str(error), file=sys.stderr, flush=True)
         sys.exit(124)
