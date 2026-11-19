@@ -1,5 +1,7 @@
 """Check the CI watchdog without launching Cargo or real signing/media jobs."""
 
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,6 +12,23 @@ import run_tests
 
 
 class RunnerTests(unittest.TestCase):
+    def test_failed_or_interrupted_compile_replays_captured_output(self):
+        for result in (101, TimeoutError("compile exceeded deadline")):
+            def failed_compile(command, timeout, stdout):
+                stdout.write("native build diagnostic\n")
+                if isinstance(result, TimeoutError):
+                    raise result
+                return result
+
+            with self.subTest(result=result), redirect_stderr(StringIO()) as errors, \
+                    patch.object(run_tests, "run_bounded", side_effect=failed_compile):
+                if isinstance(result, TimeoutError):
+                    with self.assertRaises(TimeoutError):
+                        run_tests.compile_executables(["cargo"], 20, Path("."))
+                else:
+                    self.assertEqual(run_tests.compile_executables(["cargo"], 20, Path(".")), 101)
+                self.assertIn("native build diagnostic", errors.getvalue())
+
     def test_standalone_executables_share_the_watchdog_and_report_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             binaries = Path(directory)

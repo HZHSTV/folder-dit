@@ -154,11 +154,17 @@ def compile_executables(command, timeout, directory):
     # Let Cargo identify exactly the two binaries from this invocation. Older
     # hashed executables may also exist in a restored target directory.
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as messages:
-        status = run_bounded([*command, "--message-format=json-render-diagnostics"],
-                             timeout, stdout=messages)
+        status = None
+        try:
+            status = run_bounded([*command, "--message-format=json-render-diagnostics"],
+                                 timeout, stdout=messages)
+        finally:
+            messages.seek(0)
+            if status != 0:
+                # Also retain build-script output when the watchdog interrupts Cargo.
+                shutil.copyfileobj(messages, sys.stderr)
         if status:
             return status
-        messages.seek(0)
         artifacts = {}
         for line in messages:
             if not line.startswith("{"):
