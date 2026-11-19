@@ -3,8 +3,15 @@ use std::{env, fs, path::Path};
 // Bundle the UI into the executable: a distribution needs neither Node nor a
 // sibling source checkout. Cargo-only builds still support CLI and IPC commands.
 fn main() {
-    println!("cargo:rerun-if-changed=desktop/dist");
     let root = Path::new("desktop/dist");
+    // Cargo treats a watched missing path as dirty on every invocation.
+    // Watching the parent until the UI is built also detects its first build.
+    let watch = if root.is_dir() {
+        root
+    } else {
+        Path::new("desktop")
+    };
+    println!("cargo:rerun-if-changed={}", watch.display());
     let mut assets = Vec::new();
     if root.join("index.html").is_file() {
         collect(root, root, &mut assets);
