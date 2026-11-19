@@ -1,6 +1,8 @@
 """Check the CI watchdog without launching Cargo or real signing/media jobs."""
 
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -8,6 +10,19 @@ import run_tests
 
 
 class RunnerTests(unittest.TestCase):
+    def test_standalone_executables_share_the_watchdog_and_report_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binaries = Path(directory)
+            for kind in ("lib", "bin"):
+                run_tests.test_executable(binaries, kind).touch()
+            with patch.object(run_tests.time, "monotonic", side_effect=[0, 1, 5]), \
+                    patch.object(run_tests, "run_bounded", side_effect=[0, 7]) as run:
+                self.assertEqual(run_tests.main("test", binaries), 7)
+                self.assertEqual([call.args[1] for call in run.call_args_list], [599, 595])
+                for call in run.call_args_list:
+                    self.assertEqual(call.args[0][1:], ["--nocapture", *run_tests.ESSENTIAL_TESTS])
+                    self.assertEqual(call.kwargs["diagnostic_after"], 60)
+
     def test_process_selection_excludes_unrelated_jobs(self):
         snapshot = "10 1 cargo test\n11 10 target/debug/deps/folder-abc\n12 11 ffmpeg -i source.mp4\n13 1 unrelated\n14 12 worker\n"
         self.assertEqual([row[0] for row in run_tests.descendants(snapshot, 10)], [10, 11, 12, 14])
