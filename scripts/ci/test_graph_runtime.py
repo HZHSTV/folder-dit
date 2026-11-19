@@ -68,7 +68,9 @@ class GraphRuntimeTests(unittest.TestCase):
                 packaged = contents / "Frameworks" / library.name
                 self.assertEqual(packaged.read_bytes(), library.read_bytes())
                 self.assertTrue(all(link.startswith(("@loader_path/", "/usr/lib/")) for link in links[packaged]))
-            self.assertEqual((contents / "Frameworks/OpenSSL-LICENSE.txt").read_text(), "OpenSSL test license")
+            self.assertEqual({p.name for p in (contents / "Frameworks").iterdir()},
+                             {library.name for library in libraries})
+            self.assertEqual((contents / "Resources/OpenSSL-LICENSE.txt").read_text(), "OpenSSL test license")
             self.assertEqual(len([c for c in commands if c[0] == "codesign"]), 3)
 
     def test_macos_rejects_incomplete_or_unresolved_runtime(self):
