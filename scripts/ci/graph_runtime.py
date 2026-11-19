@@ -37,7 +37,10 @@ def bundle_macos(binary, contents):
     license_file = libraries[0].parent.parent / "LICENSE.txt"
     if not license_file.is_file():
         raise RuntimeError("OpenSSL license was not found")
-    shutil.copy2(license_file, frameworks / "OpenSSL-LICENSE.txt")
+    # macOS treats every file in Frameworks as nested code during signing.
+    resources = contents / "Resources"
+    resources.mkdir(exist_ok=True)
+    shutil.copy2(license_file, resources / "OpenSSL-LICENSE.txt")
     for target in [binary, *frameworks.glob("*.dylib")]:
         if any(link.startswith(("/opt/", "/usr/local/")) for link in linked_libraries(target)):
             raise RuntimeError("Packaged executable still depends on a build-machine library")
