@@ -1572,6 +1572,48 @@ fn ipc_modifier_shortcuts_save_and_apply_without_changing_capitalization() {
 }
 
 #[test]
+fn shared_shortcut_marks_category_and_shot_in_one_save() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for (tree, name) in [("category", "Wedding"), ("shot", "Wide")] {
+        execute(&mut session, json!({"type":"save_rule","rule":{
+            "id":0,"tree":tree,"parent":null,"name":name,"shortcut":"A+B","order":0,"ignoreShortMedia":null
+        }})).unwrap();
+    }
+    let ids: Vec<_> = session
+        .controller
+        .model
+        .tags
+        .rules
+        .iter()
+        .map(|rule| rule.id)
+        .collect();
+    execute(&mut session, json!({"type":"apply_tags","ids":ids})).unwrap();
+    let mark = &session.controller.model.tags.marks[std::path::Path::new("source.mp4")];
+    assert_eq!(mark.category, vec![ids[0]]);
+    assert_eq!(mark.shot, vec![ids[1]]);
+    let persisted = folder::tagging::TagStore::load_project_readonly(
+        session.controller.model.tag_path.as_ref().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(persisted.marks[std::path::Path::new("source.mp4")], *mark);
+    assert!(
+        execute(
+            &mut session,
+            json!({"type":"apply_tags","ids":[ids[0],ids[0]]})
+        )
+        .is_err()
+    );
+    assert!(
+        execute(
+            &mut session,
+            json!({"type":"apply_tags","ids":[ids[0],999]})
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn ipc_playback_speed_validates_persists_and_reports_project_preference() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

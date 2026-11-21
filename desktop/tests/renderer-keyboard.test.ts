@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { guestCommand, keyboardAction, type KeyboardContext } from "../renderer/keyboard";
+import { guestCommand, keyboardAction, shortcutFromKey, shortcutFromKeys, shortcutIsChordPrefix, type KeyboardContext } from "../renderer/keyboard";
 
 const context: KeyboardContext = {
   blocked: false,
@@ -26,6 +26,18 @@ const key = (value: string, changes: Partial<KeyboardEvent> = {}) => ({
   isComposing: false,
   defaultPrevented: false,
   ...changes,
+});
+
+test("captured modifier shortcuts match dispatched key spelling", () => {
+  assert.equal(shortcutFromKey(key("a", { metaKey: true })), "Cmd+A");
+  assert.equal(shortcutFromKey(key("!", { code: "Digit1", shiftKey: true })), "Shift+1");
+  assert.equal(shortcutFromKey(key("å", { code: "KeyA", altKey: true })), "Alt+A");
+  assert.equal(shortcutFromKey(key("Shift")), null);
+  assert.equal(shortcutFromKeys(key("b", { ctrlKey: true }), new Set(["B", "A"])), "Ctrl+A+B");
+  assert.equal(shortcutFromKeys(key("a"), new Set("ABCDEFGHIJKLMNOPQ")), null);
+  assert.equal(shortcutIsChordPrefix("B", "A+B"), true);
+  assert.equal(shortcutIsChordPrefix("Ctrl+B", "Ctrl+A+B"), true);
+  assert.equal(shortcutIsChordPrefix("Alt+B", "Ctrl+A+B"), false);
 });
 
 test("Space toggles once including timeline focus; buttons retain native activation", () => {
@@ -188,4 +200,11 @@ test("guest tag dispatch uses canonical modifier shortcuts instead of raw browse
     assert.ok(action?.command);
     assert.deepEqual(guestCommand(action.command, guest), { type: "apply_tag", id: index + 1 });
   });
+});
+
+test("guest shared shortcut sends all matching labels together", () => {
+  assert.deepEqual(guestCommand({ type: "shortcut", key: "Cmd+A" }, {
+    video: false, duration: null,
+    rules: [{ id: 4, shortcut: "Cmd+A" }, { id: 9, shortcut: "Cmd+A" }],
+  }), { type: "apply_tags", ids: [4, 9] });
 });

@@ -5,6 +5,7 @@ import { PlusOutlined } from "@ant-design/icons";
 import type { AppState, TagRule, TagTree } from "../../shared/protocol";
 import { sortedRules, tagPath } from "../format";
 import { duplicateGroups, duplicateRule } from "../tagDuplicates";
+import { shortcutCharacter, shortcutFromKeys } from "../keyboard";
 
 const blank = (
   tree: TagTree = "category",
@@ -47,7 +48,10 @@ export function RulesDialog({
   const draft = edit.rule;
   function setDraft(rule: TagRule) { setEdit({ rule, revision: state.rulesRevision }); }
   const [saving, setSaving] = useState(false);
+  const [captureFocused, setCaptureFocused] = useState(false);
   const busy = useRef(false);
+  const pressedShortcutKeys = useRef(new Set<string>());
+  const captureModifiers = useRef({ ctrlKey: false, altKey: false, shiftKey: false, metaKey: false });
   const [error, setError] = useState<string | null>(null);
   const [deleteDraft, setDeleteDraft] = useState<{ rule: TagRule; revision: string } | null>(null);
   const [mergeRevision, setMergeRevision] = useState<string | null>(null);
@@ -57,6 +61,14 @@ export function RulesDialog({
   }, [mergeRevision, deleteDraft, onModalChange]);
   const duplicates = duplicateGroups(state.rules);
   const duplicate = duplicateRule(draft, state.rules);
+  const matchingRules = draft.shortcut
+    ? state.rules.filter((rule) => rule.id !== draft.id && rule.shortcut === draft.shortcut)
+    : [];
+  const conflictingRules = matchingRules.filter((rule) => rule.tree === draft.tree);
+  const shortcutCounts = new Map<string, number>();
+  for (const rule of state.rules) {
+    if (rule.shortcut) shortcutCounts.set(rule.shortcut, (shortcutCounts.get(rule.shortcut) ?? 0) + 1);
+  }
   async function perform(action: () => Promise<void>) {
     if (busy.current) return;
     busy.current = true;
@@ -69,7 +81,19 @@ export function RulesDialog({
   const reserved = /^(Ctrl|Cmd)\+[RDIO]$/.test(draft.shortcut?.trim() || "");
   const shortcutValid =
     !draft.shortcut?.trim() ||
-    /^(Ctrl\+)?(Alt\+)?(Shift\+)?(Cmd\+)?[A-Z0-9]$/.test(draft.shortcut.trim());
+    (draft.shortcut.length <= 32 && /^(Ctrl\+)?(Alt\+)?(Shift\+)?(Cmd\+)?[A-Z0-9](\+[A-Z0-9])*$/.test(draft.shortcut.trim()));
+  const canSave = !saving && !duplicate && Boolean(draft.name.trim()) && !reserved
+    && shortcutValid && conflictingRules.length === 0 && !state.tagError;
+  async function saveRule(ruleDraft: TagRule = draft) {
+    const rule = { ...ruleDraft, name: ruleDraft.name.trim(), shortcut: ruleDraft.shortcut?.trim() || null };
+    await window.folder.command({ type: "save_rule", rule, expectedRevision: edit.revision ?? state.rulesRevision });
+    const latest = await window.folder.getState();
+    if (latest?.projectGeneration === state.projectGeneration) {
+      const saved = latest.rules.find((entry) => entry.id === rule.id) ?? duplicateRule(rule, latest.rules);
+      if (saved) setEdit((current) => JSON.stringify(current.rule) === JSON.stringify(ruleDraft)
+        ? { rule: { ...saved }, revision: latest.rulesRevision } : current);
+    }
+  }
   function update(change: Partial<TagRule>) {
     setEdit((previous) => ({ rule: { ...previous.rule, ...change }, revision: previous.revision ?? state.rulesRevision }));
   }
@@ -86,7 +110,7 @@ export function RulesDialog({
         </div>
         {sortedRules(state.rules, tree).map((rule) => (
           <div
-            className={`rule-list-row ${draft.id === rule.id ? "active" : ""}`}
+            className={`rule-list-row ${draft.id === rule.id ? "active" : ""} ${rule.shortcut && ((shortcutCounts.get(rule.shortcut) ?? 0) > 1 || (rule.id !== draft.id && rule.shortcut === draft.shortcut)) ? "shortcut-conflict" : ""}`}
             key={rule.id}
           >
             <button
@@ -121,7 +145,7 @@ export function RulesDialog({
   return (
     <div className="tag-settings-page">
       <h1>{locale === "en" ? "Tag Settings" : "标签设置"}</h1>
-      <p className="dialog-help">{locale === "en" ? "Create dimensions in any order. Plain letter shortcuts belong to the active dimension; the same letter can be reused in another dimension. App commands use Ctrl/Command." : "按需创建维度。普通字母快捷键只作用于当前维度，可在不同维度重复使用。应用操作使用 Ctrl/Command。"}</p>
+      <p className="dialog-help">{locale === "en" ? "Create dimensions in any order. A shortcut must be bound in the active dimension to fire; matching keys in other dimensions apply together. App commands use Ctrl/Command." : "按需创建维度。快捷键须绑定在当前维度才会触发；其他维度中的相同按键会一起应用。应用操作使用 Ctrl/Command。"}</p>
       <div className="dimension-editor">
         <Select disabled={saving} aria-label={locale === "en" ? "Edit dimension" : "编辑维度"} value={dimensionEdit?.id ?? "new"} options={[{ value: "new", label: locale === "en" ? "New dimension" : "新建维度" }, ...state.dimensions.map((d) => ({ value: d.id, label: d.name }))]} onChange={(value) => { const d = state.dimensions.find((d) => d.id === value); setDimensionEdit(d ? { id: d.id, order: d.order, revision: state.rulesRevision } : null); setDimensionName(d?.name ?? ""); }} />
         <Input disabled={saving} aria-label={locale === "en" ? "Dimension name" : "维度名称"} placeholder={locale === "en" ? "Day, Sport, Athlete…" : "日期、运动、运动员…"} value={dimensionName} onChange={(e) => setDimensionName(e.target.value)} maxLength={128} />
@@ -173,17 +197,69 @@ export function RulesDialog({
               onChange={(parent: number) => update({ parent: parent || null })}
             />
           </label>
-          <label htmlFor={`${fields}-shortcut`}>{t("快捷键")}<Input id={`${fields}-shortcut`}
-              placeholder={t("例如 A、Ctrl+1、Shift+Cmd+A")}
-              aria-invalid={reserved || !shortcutValid}
-              aria-describedby={`${fields}-shortcut-help${reserved || !shortcutValid ? ` ${fields}-shortcut-error` : ""}`}
-              value={draft.shortcut || ""}
-              onChange={(event) =>
-                update({ shortcut: event.target.value || null })
-              }
-            />
+          <label htmlFor={`${fields}-shortcut`}>{t("快捷键")}<div className={`shortcut-capture${captureFocused ? " recording" : ""}`}>
+              <Input id={`${fields}-shortcut`}
+                readOnly
+                prefix={captureFocused ? <span className="shortcut-recording-indicator">● {t("正在录入")}</span> : undefined}
+                status={matchingRules.length ? "error" : undefined}
+                placeholder={t("点击后按下快捷键")}
+                aria-invalid={reserved || !shortcutValid || conflictingRules.length > 0}
+                aria-describedby={`${reserved || !shortcutValid ? `${fields}-shortcut-error` : ""}${matchingRules.length ? ` ${fields}-shortcut-conflict` : ""}`.trim() || undefined}
+                value={draft.shortcut || ""}
+                onFocus={() => { setCaptureFocused(true); pressedShortcutKeys.current.clear(); captureModifiers.current = { ctrlKey: false, altKey: false, shiftKey: false, metaKey: false }; }}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.key === "Tab") return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (["Escape", "Backspace", "Delete"].includes(event.key)) {
+                    pressedShortcutKeys.current.clear();
+                    captureModifiers.current = { ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
+                    update({ shortcut: null });
+                  } else if (!event.repeat) {
+                    for (const modifier of ["ctrlKey", "altKey", "shiftKey", "metaKey"] as const) {
+                      captureModifiers.current[modifier] ||= event.nativeEvent[modifier];
+                    }
+                    const character = shortcutCharacter(event.nativeEvent);
+                    if (character) pressedShortcutKeys.current.add(character);
+                    const shortcut = shortcutFromKeys({
+                      key: event.key, code: event.code, repeat: event.repeat,
+                      isComposing: event.nativeEvent.isComposing, defaultPrevented: event.defaultPrevented,
+                      ...captureModifiers.current,
+                    }, pressedShortcutKeys.current);
+                    if (shortcut) update({ shortcut });
+                    else if (character) pressedShortcutKeys.current.delete(character);
+                  }
+                }}
+                onBlur={(event) => {
+                  setCaptureFocused(false);
+                  pressedShortcutKeys.current.clear();
+                  captureModifiers.current = { ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
+                  if ((event.relatedTarget as HTMLElement | null)?.id === `${fields}-clear-shortcut`) return;
+                  const saved = state.rules.find((rule) => rule.id === draft.id);
+                  if (canSave && (!saved || JSON.stringify(saved) !== JSON.stringify(draft))) {
+                    void perform(saveRule);
+                  }
+                }}
+              />
+              <Button id={`${fields}-clear-shortcut`}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  const cleared = { ...draft, shortcut: null };
+                  update({ shortcut: null });
+                  if (draft.shortcut && draft.name.trim() && !duplicate && !state.tagError) {
+                    void perform(() => saveRule(cleared));
+                  }
+                }}>{t("清除快捷键")}</Button>
+            </div>
           </label>
-          <p id={`${fields}-shortcut-help`} className="muted">{t("支持 A–Z、0–9 及 Ctrl / Alt / Shift / Cmd 组合，按此顺序填写。Ctrl/Command+R、D、I、O 为应用保留快捷键。")}</p>
+          {matchingRules.length > 0 && <Alert id={`${fields}-shortcut-conflict`} type="warning" showIcon
+            title={t("快捷键 {key} 已用于：{names}", {
+              key: draft.shortcut!, names: matchingRules.map((rule) => tagPath(rule.id, state.rules)).join("、"),
+            })}
+            description={conflictingRules.length
+              ? t("同一维度只能有一个标签使用此快捷键，请更换按键。")
+              : t("不同维度共用快捷键时，按一次会同时应用这些标签。")}
+          />}
           {(reserved || !shortcutValid) && (
             <Alert id={`${fields}-shortcut-error`}
               type="error"
@@ -204,30 +280,9 @@ export function RulesDialog({
           <div className="rule-actions">
             <Button
               type="primary"
-              disabled={
-                saving || Boolean(duplicate) ||
-                !draft.name.trim() ||
-                reserved ||
-                !shortcutValid ||
-                Boolean(state.tagError)
-              }
+              disabled={!canSave}
               loading={saving}
-              onClick={() => { void perform(async () => {
-                const rule = {
-                  ...draft, name: draft.name.trim(), shortcut: draft.shortcut?.trim() || null,
-                };
-                await window.folder.command({
-                  type: "save_rule",
-                  rule,
-                  expectedRevision: edit.revision ?? state.rulesRevision,
-                });
-                const latest = await window.folder.getState();
-                if (latest?.projectGeneration === state.projectGeneration) {
-                  const saved = latest.rules.find((entry) => entry.id === rule.id) ??
-                    duplicateRule(rule, latest.rules);
-                  if (saved) setEdit((current) => current.rule === draft ? { rule: { ...saved }, revision: latest.rulesRevision } : current);
-                }
-              }); }}
+              onClick={() => { void perform(saveRule); }}
             >{t("保存标签")}</Button>
             {draft.id !== 0 && (
               <Button

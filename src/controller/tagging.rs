@@ -142,6 +142,33 @@ impl Controller {
             Err(error) => self.model.message = error,
         }
     }
+    pub(crate) fn apply_tags(
+        &mut self,
+        media: &std::path::Path,
+        ids: &[u64],
+    ) -> Result<(), String> {
+        if ids.is_empty() || ids.len() > 64 {
+            return Err("标签数量无效".into());
+        }
+        let mut trees = std::collections::HashSet::new();
+        let mut next = self.model.tags.clone();
+        for id in ids {
+            let rule = next
+                .rules
+                .iter()
+                .find(|rule| rule.id == *id)
+                .ok_or("标签不存在")?;
+            if !trees.insert(rule.tree) {
+                return Err("同一维度只能选择一个标签".into());
+            }
+            next.apply(media, *id)?;
+        }
+        if self.commit_tags(next) {
+            Ok(())
+        } else {
+            Err(self.model.message.clone())
+        }
+    }
     pub(crate) fn generated_display_label(
         &self,
         item: &folder::MediaItem,

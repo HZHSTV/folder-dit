@@ -578,19 +578,35 @@ impl Desktop {
                 .filter(|rule| rule["tree"] == tree)
             {
                 let selected = rule["id"] == self.rule["id"];
+                let shortcut = rule["shortcut"].as_str();
+                let draft_shortcut = self.value("shortcut", cx);
+                let shared = shortcut.is_some_and(|key| {
+                    self.state()["rules"].as_array().is_some_and(|rules| {
+                        rules
+                            .iter()
+                            .any(|other| other["id"] != rule["id"] && other["shortcut"] == key)
+                    }) || (rule["id"] != self.rule["id"] && key == draft_shortcut)
+                });
                 let rule = rule.clone();
                 let id = rule["id"].as_u64().unwrap_or(0);
-                list = list.child(
-                    dialog_action(("rule", id))
-                        .small()
-                        .w_full()
-                        .justify_start()
-                        .label(self.tag_path(id))
-                        .choice(selected)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.edit_rule(rule.clone(), window, cx)
-                        })),
-                );
+                let row = dialog_action(("rule", id))
+                    .small()
+                    .w_full()
+                    .justify_start()
+                    .label(self.tag_path(id))
+                    .choice(selected)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_rule(rule.clone(), window, cx)
+                    }));
+                list = list.child(if shared {
+                    div()
+                        .border_1()
+                        .border_color(rgb(0xe5484d))
+                        .child(row)
+                        .into_any_element()
+                } else {
+                    row.into_any_element()
+                });
             }
         }
         let mut editor = div().v_flex().flex_1().min_w_0().p_3().gap_3();
@@ -671,19 +687,61 @@ impl Desktop {
                 }
                 editor = editor.child(parents);
             }
+            let shortcut = if self.shortcut_capturing {
+                self.shortcut_capture_value.clone()
+            } else {
+                self.value("shortcut", cx)
+            };
+            let conflict = !shortcut.is_empty()
+                && self.state()["rules"].as_array().is_some_and(|rules| {
+                    rules.iter().any(|rule| {
+                        rule["id"] != self.rule["id"]
+                            && rule["tree"] == self.rule["tree"]
+                            && rule["shortcut"] == shortcut
+                    })
+                });
+            let shared = !shortcut.is_empty()
+                && self.state()["rules"].as_array().is_some_and(|rules| {
+                    rules
+                        .iter()
+                        .any(|rule| rule["id"] != self.rule["id"] && rule["shortcut"] == shortcut)
+                });
+            let capture_label: SharedString = if self.shortcut_capturing && shortcut.is_empty() {
+                self.t("● Recording… press keys", "● 正在录入…请按键")
+                    .into()
+            } else if self.shortcut_capturing {
+                format!("{} · {shortcut}", self.t("● Recording", "● 正在录入")).into()
+            } else if shortcut.is_empty() {
+                self.t("Click to record shortcut", "点击录入快捷键").into()
+            } else {
+                shortcut.clone().into()
+            };
             editor=editor.child(dialog_field(self.t("Name", "名称"), Input::new(&self.inputs["name"]).aria_label(self.t("Name", "名称")).min_h(rems(36. / 16.))))
-                .child(dialog_field(self.t("Shortcut", "快捷键"), Input::new(&self.inputs["shortcut"]).aria_label(self.t("Shortcut", "快捷键")).min_h(rems(36. / 16.))))
+                .child(dialog_field(self.t("Shortcut", "快捷键"),
+                    div().v_flex().gap_2()
+                        .child(div().border_1().when(self.shortcut_capturing, |field| field.border_2()).border_color(if shared { rgb(0xe5484d).into() } else if self.shortcut_capturing { cx.theme().ring } else { rgb(0x888888).into() })
+                            .track_focus(&self.shortcut_focus)
+                            .child(dialog_action("capture-shortcut").w_full().justify_start().label(capture_label)
+                                .on_click(cx.listener(|this,_,window,cx|{
+                                    if !this.shortcut_capturing {
+                                        this.shortcut_pressed.clear();
+                                        this.shortcut_capture_modifiers = [false; 4];
+                                        this.shortcut_capture_value = this.value("shortcut", cx);
+                                    }
+                                    this.shortcut_capturing = true;
+                                    this.shortcut_focus.focus(window, cx);
+                                    cx.notify();
+                                }))))
+                        .when(shared, |element| element.child(if conflict {
+                            self.t("This key is already used in the same dimension.", "同一维度已使用此快捷键，请更换按键。")
+                        } else {
+                            self.t("One press applies labels in every matching dimension.", "按一次会应用所有共用快捷键的维度标签。")
+                        }))))
                 .child(dialog_field(self.t("Sort order", "排序顺序"), Input::new(&self.inputs["order"]).aria_label(self.t("Sort order", "排序顺序")).min_h(rems(36. / 16.))))
                 .child(dialog_row()
-                    .child(dialog_action("save-rule").disabled(self.rule_saving.is_some()).primary().label(self.t("Save tag", "保存标签")).on_click(cx.listener(|this,_,_,cx|{
-                        let mut rule=this.rule.clone();
-                        rule["name"]=json!(this.value("name",cx));
-                        let shortcut=this.value("shortcut",cx);
-                        rule["shortcut"]=if shortcut.trim().is_empty(){Value::Null}else{json!(shortcut)};
-                        let Ok(order)=this.value("order",cx).parse::<i32>() else {this.error=Some(this.t("Enter a whole-number sort order.","排序顺序须为整数。").into());cx.notify();return;};
-                        rule["order"]=json!(order);
-                        if let Err(error)=this.host.command(json!({"type":"save_rule","rule":rule,"expectedRevision":this.rule_context["state"]["rulesRevision"]}),&this.rule_context){this.error=Some(error);}else{this.rule_saving=Some(rule);}
-                        cx.notify();
+                    .child(dialog_action("save-rule").disabled(self.rule_saving.is_some() || conflict).primary().label(self.t("Save tag", "保存标签")).on_click(cx.listener(|this,_,window,cx| {
+                        if this.shortcut_capturing { this.finish_shortcut_capture(window, cx); }
+                        else { this.save_rule_draft(cx); }
                     })))
                     .child(dialog_action("child-rule").label(self.t("Add child", "添加子标签")).disabled(self.rule["id"]==0).on_click(cx.listener(|this,_,window,cx|{
                         this.edit_rule(json!({"id":0,"tree":this.rule["tree"],"parent":this.rule["id"],"name":"","shortcut":null,"order":0,"ignoreShortMedia":null}),window,cx);
@@ -693,7 +751,7 @@ impl Desktop {
                 })));
         }
         dialog_body()
-            .child(self.t("Choose a dimension, then its label. Plain letters can be reused across dimensions; app commands use Ctrl/Command.", "先选择维度，再选择标签。普通字母可在不同维度重复使用；应用操作使用 Ctrl/Command。"))
+            .child(self.t("Choose a dimension, then its label. Shared shortcuts apply matching labels in every dimension; app commands use Ctrl/Command.", "先选择维度，再选择标签。共用快捷键会应用各维度中的对应标签；应用操作使用 Ctrl/Command。"))
             .child(dialog_row().gap_2()
                 .child(Input::new(&self.inputs["dimension"]).aria_label(self.t("Dimension name", "维度名称")).min_h(rems(36. / 16.)).flex_1())
                 .child(dialog_action("save-dimension").label(if self.editing_dimension.is_some() { self.t("Save dimension", "保存维度") } else { self.t("Add dimension", "添加维度") }).on_click(cx.listener(|this, _, window, cx| {
@@ -719,7 +777,81 @@ impl Desktop {
             .child(self.t("Presets contain dimensions, labels and their shortcuts.","预设包含维度、标签与对应快捷键。"))
     }
 
+    pub(super) fn finish_shortcut_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shortcut_capturing {
+            return;
+        }
+        self.shortcut_capturing = false;
+        self.shortcut_pressed.clear();
+        self.shortcut_capture_modifiers = [false; 4];
+        self.set_value("shortcut", self.shortcut_capture_value.clone(), window, cx);
+        let shortcut = self.value("shortcut", cx);
+        let changed = self.rule["id"] == 0
+            || self.rule["shortcut"].as_str().unwrap_or("") != shortcut
+            || self.rule["name"].as_str().unwrap_or("") != self.value("name", cx).trim()
+            || self.rule["order"].to_string() != self.value("order", cx);
+        if self.rule.is_object() && changed {
+            self.save_rule_draft(cx);
+        }
+        cx.notify();
+    }
+
+    fn save_rule_draft(&mut self, cx: &mut Context<Self>) {
+        if self.rule_saving.is_some() || !self.rule.is_object() {
+            return;
+        }
+        let mut rule = self.rule.clone();
+        let name = self.value("name", cx);
+        if name.trim().is_empty() {
+            return;
+        }
+        rule["name"] = json!(name.trim());
+        let shortcut = self.value("shortcut", cx);
+        if !shortcut.is_empty() {
+            if let Err(error) = folder::tagging::validate_shortcut(&shortcut) {
+                self.error = Some(error);
+                cx.notify();
+                return;
+            }
+            if folder::tagging::is_reserved_shortcut(&shortcut)
+                || self.state()["rules"].as_array().is_some_and(|rules| {
+                    rules.iter().any(|other| {
+                        other["id"] != rule["id"]
+                            && other["tree"] == rule["tree"]
+                            && other["shortcut"] == shortcut
+                    })
+                })
+            {
+                return;
+            }
+        }
+        rule["shortcut"] = if shortcut.is_empty() {
+            Value::Null
+        } else {
+            json!(shortcut)
+        };
+        let Ok(order) = self.value("order", cx).parse::<i32>() else {
+            self.error = Some(
+                self.t("Enter a whole-number sort order.", "排序顺序须为整数。")
+                    .into(),
+            );
+            cx.notify();
+            return;
+        };
+        rule["order"] = json!(order);
+        if let Err(error) = self.host.command(json!({"type":"save_rule","rule":rule,"expectedRevision":self.rule_context["state"]["rulesRevision"]}), &self.rule_context) {
+            self.error = Some(error);
+        } else {
+            self.rule_saving = Some(rule);
+        }
+        cx.notify();
+    }
+
     pub(super) fn edit_rule(&mut self, rule: Value, window: &mut Window, cx: &mut Context<Self>) {
+        self.shortcut_capturing = false;
+        self.shortcut_pressed.clear();
+        self.shortcut_capture_modifiers = [false; 4];
+        self.shortcut_capture_value.clear();
         for (key, value) in [
             ("name", rule["name"].as_str().unwrap_or("").to_owned()),
             (

@@ -907,6 +907,9 @@ kbd,
   background: var(--rule-selected);
   box-shadow: inset 3px 0 var(--focus);
 }
+.rule-list-row.shortcut-conflict {
+  outline: 1px solid var(--ant-color-error, #ff4d4f);
+}
 .rule-list-row:not(.active):hover {
   background: var(--rule-hover);
 }
@@ -943,6 +946,30 @@ kbd,
 }
 .rule-editor .ant-select {
   width: 100%;
+}
+.shortcut-capture {
+  display: flex;
+  gap: 8px;
+}
+.shortcut-capture .ant-input {
+  min-width: 0;
+}
+.shortcut-capture.recording .ant-input-affix-wrapper {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 2px var(--focus);
+  background: var(--rule-selected);
+}
+.shortcut-capture.recording .ant-input-affix-wrapper-status-error {
+  border-color: var(--ant-color-error);
+  box-shadow: 0 0 0 2px var(--ant-color-error);
+}
+.shortcut-recording-indicator {
+  color: var(--focus);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.shortcut-capture .ant-btn {
+  flex-shrink: 0;
 }
 .rule-editor > .muted {
   line-height: 1.6;

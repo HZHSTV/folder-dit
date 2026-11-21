@@ -621,6 +621,7 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "clear_label"
             | "trash"
             | "apply_tag"
+            | "apply_tags"
             | "clear_tag"
             | "manual_date"
             | "save_rule"
@@ -661,6 +662,7 @@ fn guest_command_allowed(kind: &str) -> bool {
             | "generate_label"
             | "clear_label"
             | "apply_tag"
+            | "apply_tags"
             | "clear_tag"
             | "manual_date"
             | "thumbnails"
@@ -683,6 +685,7 @@ fn selection_command(kind: &str) -> bool {
             | "generate_label"
             | "clear_label"
             | "apply_tag"
+            | "apply_tags"
             | "clear_tag"
             | "manual_date"
             | "trash"
@@ -832,6 +835,7 @@ mod tests {
             "seek",
             "mark",
             "apply_tag",
+            "apply_tags",
             "manual_date",
             "generate_label",
             "clear_label",

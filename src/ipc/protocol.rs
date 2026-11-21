@@ -134,6 +134,9 @@ pub(super) enum Command {
     ApplyTag {
         id: u64,
     },
+    ApplyTags {
+        ids: Vec<u64>,
+    },
     ClearTag {
         tree: WireTree,
     },

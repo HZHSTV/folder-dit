@@ -756,6 +756,14 @@ impl TagStore {
         matches.next().is_none().then_some(id)
     }
 
+    pub fn shortcut_targets(&self, shortcut: &str) -> Vec<u64> {
+        self.rules
+            .iter()
+            .filter(|rule| rule.shortcut.as_deref() == Some(shortcut))
+            .map(|rule| rule.id)
+            .collect()
+    }
+
     fn ancestors(&self, id: u64) -> Result<Vec<u64>, String> {
         let mut ids = Vec::new();
         let mut current = self
@@ -1267,24 +1275,50 @@ fn optional_cell(row: &[Option<String>], index: usize) -> Option<&str> {
 }
 
 pub fn validate_shortcut(value: &str) -> Result<(), String> {
-    let key = value.rsplit('+').next().unwrap_or("");
-    let modifiers = value.split('+').collect::<Vec<_>>();
-    if key.len() != 1
-        || !key
-            .chars()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-        || modifiers[..modifiers.len() - 1]
-            .iter()
-            .any(|part| !matches!(*part, "Ctrl" | "Alt" | "Shift" | "Cmd"))
-        || modifiers[..modifiers.len() - 1]
-            .iter()
-            .collect::<HashSet<_>>()
-            .len()
-            != modifiers.len() - 1
+    let parts = value.split('+').collect::<Vec<_>>();
+    let modifiers = ["Ctrl", "Alt", "Shift", "Cmd"];
+    let mut first_key = 0;
+    while first_key < parts.len() && modifiers.contains(&parts[first_key]) {
+        first_key += 1;
+    }
+    let keys = &parts[first_key..];
+    if value.len() > 32
+        || parts[..first_key].iter().collect::<HashSet<_>>().len() != first_key
+        || keys.is_empty()
+        || keys.iter().any(|key| {
+            key.len() != 1
+                || !key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+        })
+        || keys.windows(2).any(|pair| pair[0] >= pair[1])
     {
-        return Err("快捷键格式应为 A、1、Ctrl+A、Shift+1 等".into());
+        return Err("快捷键格式应为 A、A+B、Ctrl+A 或 Ctrl+Shift+A+B 等".into());
     }
     Ok(())
+}
+
+pub fn shortcut_is_chord_prefix(candidate: &str, configured: &str) -> bool {
+    fn parts(value: &str) -> (String, Vec<&str>) {
+        let tokens = value.split('+').collect::<Vec<_>>();
+        let first = tokens
+            .iter()
+            .position(|token| {
+                token.len() == 1
+                    && token
+                        .bytes()
+                        .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+            })
+            .unwrap_or(tokens.len());
+        (tokens[..first].join("+"), tokens[first..].to_vec())
+    }
+    let (candidate_modifiers, candidate_keys) = parts(candidate);
+    let (configured_modifiers, configured_keys) = parts(configured);
+    candidate_modifiers == configured_modifiers
+        && candidate_keys.len() < configured_keys.len()
+        && candidate_keys
+            .iter()
+            .all(|key| configured_keys.contains(key))
 }
 
 pub fn is_reserved_shortcut(value: &str) -> bool {
@@ -1372,6 +1406,20 @@ mod tests {
 
     #[test]
     fn shortcuts_and_paths_are_validated() {
+        for valid in ["A+B", "1+A", "Ctrl+Shift+A+B", "A+B+C+D"] {
+            assert!(validate_shortcut(valid).is_ok(), "{valid}");
+        }
+        for invalid in [
+            "B+A",
+            "A+A",
+            "A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q",
+            "Ctrl+Ctrl+A+B",
+        ] {
+            assert!(validate_shortcut(invalid).is_err(), "{invalid}");
+        }
+        assert!(shortcut_is_chord_prefix("B", "A+B"));
+        assert!(shortcut_is_chord_prefix("Ctrl+B", "Ctrl+A+B"));
+        assert!(!shortcut_is_chord_prefix("Alt+B", "Ctrl+A+B"));
         let mut store = TagStore::default();
         let parent = store
             .upsert(rule("A", TagTree::Category, None, "A"))

@@ -96,11 +96,12 @@ impl FolderApp {
                 return;
             }
             if !folder::tagging::is_reserved_shortcut(&shortcut) {
-                if let Some(id) = self
+                if self
                     .controller
                     .model
                     .tags
                     .shortcut_target_in(active_dimension, &shortcut)
+                    .is_some()
                     && let Some(path) = self
                         .controller
                         .model
@@ -108,7 +109,10 @@ impl FolderApp {
                         .and_then(|i| self.controller.model.items.get(i))
                         .map(|v| v.relative_path.clone())
                 {
-                    self.controller.apply_tag(&path, id);
+                    let ids = self.controller.model.tags.shortcut_targets(&shortcut);
+                    if let Err(error) = self.controller.apply_tags(&path, &ids) {
+                        self.controller.model.message = error;
+                    }
                     return;
                 }
                 continue;

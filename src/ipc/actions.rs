@@ -327,6 +327,11 @@ impl Session {
                 let path = self.selected_path()?;
                 self.controller.apply_tag(&path, id);
             }
+            Command::ApplyTags { ids } => {
+                self.require_tags()?;
+                let path = self.selected_path()?;
+                self.controller.apply_tags(&path, &ids)?;
+            }
             Command::ClearTag { tree } => {
                 self.require_tags()?;
                 let path = self.selected_path()?;

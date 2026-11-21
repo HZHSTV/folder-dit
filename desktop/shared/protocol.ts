@@ -168,6 +168,7 @@ export type Command =
   | { type: 'clear_label' }
   | { type: 'trash' }
   | { type: 'apply_tag'; id: number }
+  | { type: 'apply_tags'; ids: number[] }
   | { type: 'clear_tag'; tree: TagTree }
   | { type: 'manual_date'; value: string }
   | { type: 'save_dimension'; id: TagTree | null; name: string; order: number; expectedRevision: string }

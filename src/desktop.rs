@@ -106,6 +106,13 @@ struct Desktop {
     video_context: Value,
     rule_saving: Option<Value>,
     rule_parent_open: bool,
+    shortcut_capturing: bool,
+    shortcut_focus: FocusHandle,
+    shortcut_pressed: HashSet<String>,
+    shortcut_capture_modifiers: [bool; 4],
+    shortcut_capture_value: String,
+    shortcut_pending: Option<String>,
+    shortcut_triggered: bool,
     precise_open: bool,
     last_appearance: Option<WindowAppearance>,
     preview_identity: Option<(u64, usize)>,
@@ -143,15 +150,22 @@ fn shortcut_command(state: &Value, dimension: &str, key: &Keystroke) -> Option<V
         }
     }
     shortcut.push_str(&key.key.to_ascii_uppercase());
+    shortcut_command_value(state, dimension, &shortcut)
+}
+
+fn shortcut_command_value(state: &Value, dimension: &str, shortcut: &str) -> Option<Value> {
     let app_command = folder::tagging::is_reserved_shortcut(&shortcut);
-    let bound = app_command
-        || state["rules"].as_array().is_some_and(|rules| {
-            rules.iter().any(|rule| {
-                rule["tree"] == dimension && rule["shortcut"].as_str() == Some(shortcut.as_str())
-            })
-        });
+    let matches: Vec<_> = state["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|rule| rule["shortcut"].as_str() == Some(shortcut))
+        .collect();
+    let bound = app_command || matches.iter().any(|rule| rule["tree"] == dimension);
     bound.then(|| {
-        if app_command {
+        if !app_command && matches.len() > 1 {
+            json!({"type":"apply_tags","ids":matches.iter().map(|rule| rule["id"].clone()).collect::<Vec<_>>()})
+        } else if app_command {
             json!({"type":"shortcut","key":shortcut})
         } else {
             json!({"type":"shortcut","key":shortcut,"tree":dimension})
@@ -291,6 +305,13 @@ impl Desktop {
             video_context: Value::Null,
             rule_saving: None,
             rule_parent_open: false,
+            shortcut_capturing: false,
+            shortcut_focus: cx.focus_handle().tab_stop(true),
+            shortcut_pressed: HashSet::new(),
+            shortcut_capture_modifiers: [false; 4],
+            shortcut_capture_value: String::new(),
+            shortcut_pending: None,
+            shortcut_triggered: false,
             precise_open: false,
             last_appearance: None,
             preview_identity: None,
@@ -314,6 +335,11 @@ impl Desktop {
                 }
                 cx.notify();
             }));
+        view.subscriptions.push(
+            cx.on_blur(&view.shortcut_focus, window, |this, window, cx| {
+                this.finish_shortcut_capture(window, cx);
+            }),
+        );
         for key in ["search", "time", "date", "idle"] {
             view.subscriptions.push(cx.subscribe_in(
                 &view.inputs[key],
@@ -404,6 +430,9 @@ impl Desktop {
                     return;
                 }
             }
+        }
+        if page != WorkspacePage::Tags {
+            self.finish_shortcut_capture(window, cx);
         }
         self.page = page;
         self.menu = None;
@@ -953,6 +982,55 @@ impl Desktop {
     }
     fn keyboard(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.page == WorkspacePage::Tags && self.shortcut_capturing {
+            window.prevent_default();
+            if key.key == "escape" {
+                self.shortcut_capture_value.clear();
+                self.shortcut_pressed.clear();
+                self.shortcut_capture_modifiers = [false; 4];
+            } else if key.key == "backspace" || key.key == "delete" {
+                self.shortcut_capture_value.clear();
+                self.shortcut_pressed.clear();
+                self.shortcut_capture_modifiers = [false; 4];
+            } else {
+                for (stored, pressed) in self.shortcut_capture_modifiers.iter_mut().zip([
+                    key.modifiers.control,
+                    key.modifiers.alt,
+                    key.modifiers.shift,
+                    key.modifiers.platform,
+                ]) {
+                    *stored |= pressed;
+                }
+                if !event.is_held
+                    && key.key.len() == 1
+                    && key.key.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                {
+                    let mut shortcut = String::new();
+                    for (pressed, prefix) in [
+                        (self.shortcut_capture_modifiers[0], "Ctrl+"),
+                        (self.shortcut_capture_modifiers[1], "Alt+"),
+                        (self.shortcut_capture_modifiers[2], "Shift+"),
+                        (self.shortcut_capture_modifiers[3], "Cmd+"),
+                    ] {
+                        if pressed {
+                            shortcut.push_str(prefix);
+                        }
+                    }
+                    self.shortcut_pressed.insert(key.key.to_ascii_uppercase());
+                    let mut ordinary = self.shortcut_pressed.iter().cloned().collect::<Vec<_>>();
+                    ordinary.sort();
+                    shortcut.push_str(&ordinary.join("+"));
+                    if shortcut.len() > 32 {
+                        self.shortcut_pressed.remove(&key.key.to_ascii_uppercase());
+                    } else {
+                        self.shortcut_capture_value = shortcut;
+                    }
+                }
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if key.key == "escape" {
             window.prevent_default();
             cx.stop_propagation();
@@ -983,6 +1061,8 @@ impl Desktop {
                 .values()
                 .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
         {
+            self.shortcut_pressed.clear();
+            self.shortcut_pending = None;
             return;
         }
         let plain = !key.modifiers.control
@@ -1006,6 +1086,57 @@ impl Desktop {
                 cx.stop_propagation();
             }
             return;
+        }
+        if !event.is_held
+            && key.key.len() == 1
+            && key.key.bytes().all(|c| c.is_ascii_alphanumeric())
+        {
+            self.shortcut_pressed.insert(key.key.to_ascii_uppercase());
+            if self.shortcut_pressed.len() <= 16 {
+                let mut keys = self.shortcut_pressed.iter().cloned().collect::<Vec<_>>();
+                keys.sort();
+                let mut candidate = String::new();
+                for (pressed, prefix) in [
+                    (key.modifiers.control, "Ctrl+"),
+                    (key.modifiers.alt, "Alt+"),
+                    (key.modifiers.shift, "Shift+"),
+                    (key.modifiers.platform, "Cmd+"),
+                ] {
+                    if pressed {
+                        candidate.push_str(prefix);
+                    }
+                }
+                candidate.push_str(&keys.join("+"));
+                let active = self.state()["rules"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|rule| rule["tree"] == self.active_dimension)
+                    .filter_map(|rule| rule["shortcut"].as_str())
+                    .collect::<Vec<_>>();
+                let longer = active.iter().any(|shortcut| {
+                    folder::tagging::shortcut_is_chord_prefix(&candidate, shortcut)
+                });
+                let exact = active.contains(&candidate.as_str());
+                if !folder::tagging::is_reserved_shortcut(&candidate)
+                    && (longer || (keys.len() > 1 && exact))
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    if !self.shortcut_triggered {
+                        if longer {
+                            self.shortcut_pending = exact.then_some(candidate);
+                        } else if let Some(command) =
+                            shortcut_command_value(self.state(), &self.active_dimension, &candidate)
+                        {
+                            self.shortcut_pending = None;
+                            self.shortcut_triggered = true;
+                            self.send(command);
+                        }
+                    }
+                    return;
+                }
+            }
         }
         let command = match key.key.as_str() {
             "space"
@@ -1037,6 +1168,30 @@ impl Desktop {
         };
         self.send(command);
         cx.stop_propagation();
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+        let key = &event.keystroke.key;
+        if key.len() != 1 || !key.bytes().all(|c| c.is_ascii_alphanumeric()) {
+            return;
+        }
+        if self.shortcut_capturing {
+            return;
+        }
+        let key = key.to_ascii_uppercase();
+        if !self.shortcut_pressed.remove(&key) {
+            return;
+        }
+        if !self.shortcut_triggered
+            && let Some(pending) = self.shortcut_pending.take()
+            && let Some(command) =
+                shortcut_command_value(self.state(), &self.active_dimension, &pending)
+        {
+            self.send(command);
+        }
+        if self.shortcut_pressed.is_empty() {
+            self.shortcut_triggered = false;
+        }
     }
 }
 
@@ -1080,6 +1235,7 @@ impl Render for Desktop {
             .text_size(rems(13. / 16.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::keyboard))
+            .on_key_up(cx.listener(Self::key_up))
             .when(self.panel.is_none(), |root| {
                 root.on_action(cx.listener(Self::on_menu_command))
             })
@@ -1233,22 +1389,22 @@ impl Render for Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::shortcut_command;
+    use super::{shortcut_command, shortcut_command_value};
     use gpui::Keystroke;
     use serde_json::{Value, json};
 
     #[test]
     fn label_letters_are_scoped_and_app_letters_require_primary_modifier() {
         let state = json!({"rules":[
-            {"tree":"dimension:1","shortcut":"A"},
-            {"tree":"dimension:2","shortcut":"A"},
+            {"id":1,"tree":"dimension:1","shortcut":"A"},
+            {"id":2,"tree":"dimension:2","shortcut":"A"},
             {"tree":"dimension:1","shortcut":"R"},
             {"tree":"dimension:1","shortcut":"I"}
         ]});
         for dimension in ["dimension:1", "dimension:2"] {
             assert_eq!(
                 shortcut_command(&state, dimension, &Keystroke::parse("a").unwrap()),
-                Some(json!({"type":"shortcut","key":"A","tree":dimension}))
+                Some(json!({"type":"apply_tags","ids":[1,2]}))
             );
         }
         for letter in ["r", "d", "i", "o"] {
@@ -1299,5 +1455,23 @@ mod tests {
         assert!(
             shortcut_command(&Value::Null, "category", &Keystroke::parse("q").unwrap()).is_none()
         );
+    }
+
+    #[test]
+    fn simultaneous_keys_resolve_shared_labels_only_from_the_active_dimension() {
+        let state = json!({"rules":[
+            {"id":11,"tree":"category","shortcut":"A+B"},
+            {"id":12,"tree":"shot","shortcut":"A+B"},
+            {"id":13,"tree":"category","shortcut":"Ctrl+A+B"}
+        ]});
+        assert_eq!(
+            shortcut_command_value(&state, "category", "A+B"),
+            Some(json!({"type":"apply_tags","ids":[11,12]}))
+        );
+        assert_eq!(
+            shortcut_command_value(&state, "category", "Ctrl+A+B"),
+            Some(json!({"type":"shortcut","key":"Ctrl+A+B","tree":"category"}))
+        );
+        assert!(shortcut_command_value(&state, "dimension:3", "A+B").is_none());
     }
 }
