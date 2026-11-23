@@ -144,7 +144,9 @@ impl Desktop {
             )
             .child(
                 div()
-                    .w(rems(31. / 16.))
+                    .flex_none()
+                    .w(rems(2.5))
+                    .whitespace_nowrap()
                     .text_right()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
