@@ -16,6 +16,10 @@ fn dialog_field(label: &'static str, input: impl IntoElement) -> Div {
     div().v_flex().gap_2().child(label).child(input)
 }
 
+fn rule_order_matches(saved: &Value, draft: &str) -> bool {
+    draft.parse::<u32>().is_ok_and(|order| saved == order)
+}
+
 impl Desktop {
     fn dialog_command_button(
         &self,
@@ -789,7 +793,7 @@ impl Desktop {
         let changed = self.rule["id"] == 0
             || self.rule["shortcut"].as_str().unwrap_or("") != shortcut
             || self.rule["name"].as_str().unwrap_or("") != self.value("name", cx).trim()
-            || self.rule["order"].to_string() != self.value("order", cx);
+            || !rule_order_matches(&self.rule["order"], &self.value("order", cx));
         if self.rule.is_object() && changed {
             self.save_rule_draft(cx);
         }
@@ -830,7 +834,7 @@ impl Desktop {
         } else {
             json!(shortcut)
         };
-        let Ok(order) = self.value("order", cx).parse::<i32>() else {
+        let Ok(order) = self.value("order", cx).parse::<u32>() else {
             self.error = Some(
                 self.t("Enter a whole-number sort order.", "排序顺序须为整数。")
                     .into(),
@@ -902,5 +906,23 @@ impl Desktop {
                             })),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rule_order_matches;
+    use serde_json::json;
+
+    #[test]
+    fn shortcut_capture_compares_sort_order_as_a_rule_number() {
+        let saved = json!(7);
+        assert!(rule_order_matches(&saved, "7"));
+        assert!(rule_order_matches(&saved, "007"));
+        assert!(!rule_order_matches(&saved, "8"));
+        assert!(rule_order_matches(&json!(u32::MAX), "4294967295"));
+        for invalid in ["", "-1", "7.5", "4294967296"] {
+            assert!(!rule_order_matches(&json!(0), invalid), "{invalid}");
+        }
     }
 }

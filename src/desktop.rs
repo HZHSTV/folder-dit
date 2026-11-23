@@ -154,7 +154,7 @@ fn shortcut_command(state: &Value, dimension: &str, key: &Keystroke) -> Option<V
 }
 
 fn shortcut_command_value(state: &Value, dimension: &str, shortcut: &str) -> Option<Value> {
-    let app_command = folder::tagging::is_reserved_shortcut(&shortcut);
+    let app_command = folder::tagging::is_reserved_shortcut(shortcut);
     let matches: Vec<_> = state["rules"]
         .as_array()
         .into_iter()
@@ -984,11 +984,7 @@ impl Desktop {
         let key = &event.keystroke;
         if self.page == WorkspacePage::Tags && self.shortcut_capturing {
             window.prevent_default();
-            if key.key == "escape" {
-                self.shortcut_capture_value.clear();
-                self.shortcut_pressed.clear();
-                self.shortcut_capture_modifiers = [false; 4];
-            } else if key.key == "backspace" || key.key == "delete" {
+            if matches!(key.key.as_str(), "escape" | "backspace" | "delete") {
                 self.shortcut_capture_value.clear();
                 self.shortcut_pressed.clear();
                 self.shortcut_capture_modifiers = [false; 4];
