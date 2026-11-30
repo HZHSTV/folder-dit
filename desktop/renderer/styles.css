@@ -754,14 +754,21 @@ kbd,
   padding-block: 6px;
   font-size: 11px;
 }
-.tag-choice-name {
-  text-align: left;
-  white-space: normal;
+.tag-choice-name,
+.rule-select > span {
+  min-width: 0;
+  overflow: hidden;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.tag-choices kbd {
-  margin-left: auto;
+.tag-choices kbd,
+.rule-select kbd {
   flex-shrink: 0;
-  font-size: 8px;
+  max-width: 65%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 0.9em;
 }
 .trash-action {
   border-top: 1px solid var(--border);
@@ -925,13 +932,6 @@ kbd,
   text-align: left;
   flex: 1;
   min-width: 0;
-}
-.rule-select > span {
-  overflow-wrap: anywhere;
-}
-.rule-select kbd {
-  font-size: 8px;
-  flex-shrink: 0;
 }
 .rule-editor > h2 {
   margin-bottom: 14px;

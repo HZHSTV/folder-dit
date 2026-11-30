@@ -385,9 +385,11 @@ impl Session {
                 if expected_revision != self.controller.model.tags.rules_revision() {
                     return Err("标签规则已更新，请重新加载".into());
                 }
+                if rule.name.len() > folder::tagging::MAX_TAG_NAME_BYTES {
+                    return Err("标签名称不能超过 512 个 UTF-8 字节".into());
+                }
                 if rule.id > MAX_SAFE_ID
                     || rule.parent.is_some_and(|parent| parent > MAX_SAFE_ID)
-                    || rule.name.len() > 512
                     || rule.shortcut.as_ref().is_some_and(|key| key.len() > 32)
                 {
                     return Err("标签规则无效".into());

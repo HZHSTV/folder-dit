@@ -1275,6 +1275,9 @@ impl Desktop {
                             Button::new(SharedString::from(format!("focus-pane-{tree}")))
                                 .small()
                                 .choice(active)
+                                .flex_shrink(1.)
+                                .min_w_0()
+                                .tooltip(title.clone())
                                 .label(title)
                                 .when_some(
                                     self.classification.pane_focus.get(tree),
@@ -1300,6 +1303,9 @@ impl Desktop {
                 )
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
+                        .text_ellipsis()
                         .text_size(rems(11. / 16.))
                         .text_color(cx.theme().muted_foreground)
                         .child(
@@ -1308,7 +1314,7 @@ impl Desktop {
                                 .unwrap_or_else(|| self.t("Unmarked", "未标记").into()),
                         ),
                 );
-            let mut choices = div().h_flex().items_start().flex_wrap().gap_1();
+            let mut choices = div().v_flex().min_w_0().gap_1();
             let mut any = false;
             for rule in self.state()["rules"]
                 .as_array()
@@ -1319,26 +1325,27 @@ impl Desktop {
                 any = true;
                 let id = rule["id"].as_u64().unwrap_or(0);
                 let name = rule["name"].as_str().unwrap_or("");
-                let shortcut = rule["shortcut"].as_str().unwrap_or("");
+                let shortcut = rule["shortcut"].as_str();
                 let label_tree = tree.to_owned();
                 choices = choices.child(
-                    Button::new(("tag", id))
-                        .small()
-                        .label(format!("{name}  {shortcut}"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.classify(
-                                json!({"type":"apply_tag","id":id,"toggle":true}),
-                                label_tree.clone(),
-                                id,
-                                None,
-                            );
-                            cx.notify();
-                        }))
-                        .w(rems(130. / 16.))
-                        .justify_start()
-                        .choice(assigned == Some(id))
-                        .disabled(self.selected().is_none() || !self.state()["tagError"].is_null())
-                        .tooltip(self.tag_path(id)),
+                    classification::tag_button(
+                        Button::new(("tag", id)).small(),
+                        name,
+                        &self.tag_path(id),
+                        shortcut,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.classify(
+                            json!({"type":"apply_tag","id":id,"toggle":true}),
+                            label_tree.clone(),
+                            id,
+                            None,
+                        );
+                        cx.notify();
+                    }))
+                    .justify_start()
+                    .choice(assigned == Some(id))
+                    .disabled(self.selected().is_none() || !self.state()["tagError"].is_null()),
                 );
             }
             if !any {

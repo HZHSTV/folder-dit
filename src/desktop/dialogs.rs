@@ -622,11 +622,15 @@ impl Desktop {
                 });
                 let rule = rule.clone();
                 let id = rule["id"].as_u64().unwrap_or(0);
-                let row = dialog_action(("rule", id))
-                    .small()
-                    .w_full()
+                let path = self.tag_path(id);
+                let row =
+                    classification::tag_button(
+                        dialog_action(("rule", id)).small(),
+                        &path,
+                        &path,
+                        shortcut,
+                    )
                     .justify_start()
-                    .label(self.tag_path(id))
                     .choice(selected)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.edit_rule(rule.clone(), window, cx)
@@ -644,6 +648,8 @@ impl Desktop {
         }
         let mut editor = div().v_flex().flex_1().min_w_0().p_3().gap_3();
         if self.rule.is_object() {
+            let name_too_long =
+                self.value("name", cx).trim().len() > folder::tagging::MAX_TAG_NAME_BYTES;
             let tree = self.rule["tree"].as_str().unwrap_or("category");
             editor = editor
                 .child(self.t("Tree", "所属树"))
@@ -750,6 +756,9 @@ impl Desktop {
                 shortcut.clone().into()
             };
             editor=editor.child(dialog_field(self.t("Name", "名称"), Input::new(&self.inputs["name"]).aria_label(self.t("Name", "名称")).min_h(rems(36. / 16.))))
+                .when(name_too_long, |editor| editor.child(div().text_color(cx.theme().danger).child(
+                    self.t("Tag names can use up to 512 UTF-8 bytes.", "标签名称不能超过 512 个 UTF-8 字节")
+                )))
                 .child(dialog_field(self.t("Shortcut", "快捷键"),
                     div().v_flex().gap_2()
                         .child(div().border_1().when(self.shortcut_capturing, |field| field.border_2()).border_color(if shared { rgb(0xe5484d).into() } else if self.shortcut_capturing { cx.theme().ring } else { rgb(0x888888).into() })
@@ -772,7 +781,7 @@ impl Desktop {
                         }))))
                 .child(dialog_field(self.t("Sort order", "排序顺序"), Input::new(&self.inputs["order"]).aria_label(self.t("Sort order", "排序顺序")).min_h(rems(36. / 16.))))
                 .child(dialog_row()
-                    .child(dialog_action("save-rule").disabled(self.rule_saving.is_some() || conflict).primary().label(self.t("Save tag", "保存标签")).on_click(cx.listener(|this,_,window,cx| {
+                    .child(dialog_action("save-rule").disabled(self.rule_saving.is_some() || conflict || name_too_long).primary().label(self.t("Save tag", "保存标签")).on_click(cx.listener(|this,_,window,cx| {
                         if this.shortcut_capturing { this.finish_shortcut_capture(window, cx); }
                         else { this.save_rule_draft(cx); }
                     })))
@@ -835,7 +844,7 @@ impl Desktop {
         }
         let mut rule = self.rule.clone();
         let name = self.value("name", cx);
-        if name.trim().is_empty() {
+        if name.trim().is_empty() || name.trim().len() > folder::tagging::MAX_TAG_NAME_BYTES {
             return;
         }
         rule["name"] = json!(name.trim());

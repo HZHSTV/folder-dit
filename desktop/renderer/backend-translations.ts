@@ -217,6 +217,7 @@ export const backendEnglish: Record<string, string> = {
   "播放位置超出视频范围": "The playback position is outside the video duration",
   "标签不存在": "The tag does not exist",
   "请输入有效的 YYYYMMDD 日期": "Enter a valid date in YYYYMMDD format",
+  "标签名称不能超过 512 个 UTF-8 字节": "Tag names can use up to 512 UTF-8 bytes.",
   "标签规则无效": "Invalid tag rule",
   "I / O 已用于视频范围标记": "I / O are reserved for video range marks",
   "缩略图索引无效或批次过大": "The thumbnail index is invalid or the batch is too large",

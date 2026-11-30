@@ -364,7 +364,7 @@ impl Desktop {
                 this.finish_shortcut_capture(window, cx);
             }),
         );
-        for key in ["search", "time", "date", "idle"] {
+        for key in ["search", "time", "date", "idle", "name"] {
             view.subscriptions.push(cx.subscribe_in(
                 &view.inputs[key],
                 window,

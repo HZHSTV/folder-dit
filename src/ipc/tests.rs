@@ -76,6 +76,34 @@ fn execute(session: &mut Session, mut value: Value) -> Result<(), String> {
 }
 
 #[test]
+fn tag_names_at_the_utf8_limit_round_trip_and_oversized_edits_preserve_the_saved_rule() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    // 170 CJK characters and two ASCII characters occupy exactly 512 bytes.
+    let name = format!("{}AB", "镜".repeat(170));
+    assert_eq!(name.len(), folder::tagging::MAX_TAG_NAME_BYTES);
+    let mut rule = json!({"id":0, "tree":"category", "parent":null, "name":name,
+                          "shortcut":"Q", "order":0, "ignoreShortMedia":null});
+    execute(&mut session, json!({"type":"save_rule","rule":rule})).unwrap();
+    let saved = session.snapshot();
+    let stored = saved["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == name)
+        .unwrap();
+    assert_eq!(stored["shortcut"], "Q");
+    rule["id"] = stored["id"].clone();
+    rule["name"] = json!(format!("{name}X"));
+    assert_eq!(
+        execute(&mut session, json!({"type":"save_rule","rule":rule})).unwrap_err(),
+        "标签名称不能超过 512 个 UTF-8 字节"
+    );
+    assert_eq!(session.snapshot()["rules"], saved["rules"]);
+    assert_eq!(session.snapshot()["rulesRevision"], saved["rulesRevision"]);
+}
+
+#[test]
 fn ipc_stale_tag_drafts_cannot_overwrite_or_delete_newer_rules() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

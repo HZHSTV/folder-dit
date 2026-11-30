@@ -979,7 +979,7 @@ impl VideoMapView {
                         .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if self.controller.is_project() { self.t("Switch to Preview to play this video", "切换到预览页面播放此视频") } else { self.t("Synthetic metadata · no playback", "模拟元数据 · 无视频播放") })))
                     .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if self.controller.is_project() { self.t("Choose a label in each dimension, or leave it unassigned. Changes are saved to this project.", "每个维度可选择一个标签，也可留空。更改保存在当前项目中。") } else { self.t("Click values to assign or remove them. Every dimension is optional; multiple values are allowed.", "点击值以添加或移除。所有维度均为可选，支持多个值。") }));
             for (dimension_index, dimension) in snapshot.dimensions.iter().enumerate() {
-                let mut values = div().flex().flex_wrap().gap_1();
+                let mut values = div().flex().min_w_0().flex_wrap().gap_1();
                 for (value_index, value) in dimension.values.iter().enumerate() {
                     let assigned = video
                         .assignments
@@ -995,6 +995,9 @@ impl VideoMapView {
                         "assign-{dimension_index}-{value_index}"
                     )))
                     .label(value.label.clone())
+                    .tooltip(value.label.clone())
+                    .min_w_0()
+                    .max_w(relative(1.))
                     .small()
                     .choice(assigned)
                     .disabled(self.command.pending())
@@ -1003,6 +1006,8 @@ impl VideoMapView {
                         .id(SharedString::from(format!(
                             "label-drop-{dimension_index}-{value_index}"
                         )))
+                        .min_w_0()
+                        .max_w(relative(1.))
                         .child(button);
                     values = values.child(
                         if self.controller.is_project()

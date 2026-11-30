@@ -82,7 +82,9 @@ export function RulesDialog({
   const shortcutValid =
     !draft.shortcut?.trim() ||
     (draft.shortcut.length <= 32 && /^(Ctrl\+)?(Alt\+)?(Shift\+)?(Cmd\+)?[A-Z0-9](\+[A-Z0-9])*$/.test(draft.shortcut.trim()));
-  const canSave = !saving && !duplicate && Boolean(draft.name.trim()) && !reserved
+  const trimmedName = draft.name.trim();
+  const nameTooLong = trimmedName.length > 512 || new TextEncoder().encode(trimmedName).length > 512;
+  const canSave = !saving && !duplicate && Boolean(trimmedName) && !nameTooLong && !reserved
     && shortcutValid && conflictingRules.length === 0 && !state.tagError;
   async function saveRule(ruleDraft: TagRule = draft) {
     const rule = { ...ruleDraft, name: ruleDraft.name.trim(), shortcut: ruleDraft.shortcut?.trim() || null };
@@ -115,6 +117,7 @@ export function RulesDialog({
           >
             <button
               className="rule-select"
+              title={tagPath(rule.id, state.rules)}
               aria-pressed={draft.id === rule.id}
               style={{
                 paddingLeft:
@@ -128,7 +131,7 @@ export function RulesDialog({
               onClick={() => setDraft({ ...rule })}
             >
               <span>{rule.name}</span>
-              {rule.shortcut && <kbd>{rule.shortcut}</kbd>}
+              {rule.shortcut && <kbd>({rule.shortcut})</kbd>}
             </button>
             <Button
               size="small"
@@ -173,10 +176,16 @@ export function RulesDialog({
             />
           </label>
           <label htmlFor={`${fields}-name`}>{t("名称")}<Input id={`${fields}-name`} required
+              status={nameTooLong ? "error" : undefined}
+              aria-invalid={nameTooLong || undefined}
+              aria-describedby={nameTooLong ? `${fields}-name-error` : undefined}
               value={draft.name}
               onChange={(event) => update({ name: event.target.value })}
             />
           </label>
+          {nameTooLong && <p id={`${fields}-name-error`} className="inline-error" role="alert">
+            {translateBackend("标签名称不能超过 512 个 UTF-8 字节", locale)}
+          </p>}
           {duplicate && <Alert type="warning" title={t("该位置已存在同名标签")}
             action={<Button size="small" onClick={() => setDraft({ ...duplicate })}>{t("编辑已有标签")}</Button>} />}
           <label htmlFor={`${fields}-parent`}>{t("上级标签")}<Select id={`${fields}-parent`}
@@ -246,7 +255,7 @@ export function RulesDialog({
                 onClick={() => {
                   const cleared = { ...draft, shortcut: null };
                   update({ shortcut: null });
-                  if (draft.shortcut && draft.name.trim() && !duplicate && !state.tagError) {
+                  if (draft.shortcut && trimmedName && !nameTooLong && !duplicate && !state.tagError) {
                     void perform(() => saveRule(cleared));
                   }
                 }}>{t("清除快捷键")}</Button>

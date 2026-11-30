@@ -162,7 +162,19 @@ export function VideoMap({ state, send, active, isHost }: { state: AppState; sen
       <Button onClick={fitView} disabled={!graph || "error" in graph}>{t("Fit", "适应")}</Button>
       <Button onClick={() => { setCollapsed(new Set()); setZoom(.9); pan.resetPan(); }}>{t("Reset view", "重置视图")}</Button>
     </div></div><aside className="video-map-inspector"><h2>{selected?.displayLabel ?? selected?.name ?? t("Select a video", "选择视频")}</h2><p className="muted">{selected?.path}</p><p className="muted">{t("Switch to Preview to play the selected video.", "切换到预览页面播放所选视频。")}</p><Select aria-label={t("Assignment dimension", "标记维度")} value={dimension} options={state?.dimensions.map((d) => ({ value: d.id, label: d.name }))} onChange={(id: TagTree) => { pan.cancelGesture(); setDimension(id); }} />
-      <div className="map-value-list">{sortedRules(state.rules, dimension).map((r) => <Button key={r.id} data-map-drop={`inspector:${r.id}`} className={pan.dropTarget === `inspector:${r.id}` ? "drop-target" : ""} type={selected?.assignments[dimension]?.at(-1) === r.id ? "primary" : "default"} aria-pressed={selected?.assignments[dimension]?.at(-1) === r.id} disabled={busy || !selected || Boolean(state.tagError) || state.scanning || state.organizing} onClick={() => command({ type: "apply_tag", id: r.id })}>{selected?.assignments[dimension]?.at(-1) === r.id && <span aria-hidden="true">✓ </span>}{tagPath(r.id, state.rules)}</Button>)}</div>
+      <div className="map-value-list">
+        {sortedRules(state.rules, dimension).map((rule) => {
+          const path = tagPath(rule.id, state.rules);
+          const assigned = selected?.assignments[dimension]?.at(-1) === rule.id;
+          const dropKey = `inspector:${rule.id}`;
+          return <Button key={rule.id} data-map-drop={dropKey} className={pan.dropTarget === dropKey ? "drop-target" : ""}
+            title={path} type={assigned ? "primary" : "default"} aria-pressed={assigned}
+            disabled={busy || !selected || Boolean(state.tagError) || state.scanning || state.organizing}
+            onClick={() => command({ type: "apply_tag", id: rule.id })}>
+            {assigned && <span aria-hidden="true">✓ </span>}<span className="tag-choice-name">{path}</span>
+          </Button>;
+        })}
+      </div>
       <span data-map-drop="inspector:clear" className={pan.dropTarget === "inspector:clear" ? "drop-target" : ""}><Button disabled={busy || !selected?.assignments[dimension]?.length} onClick={() => command({ type: "clear_tag", tree: dimension })}>{t("Clear dimension", "清除该维度")}</Button></span><p className="muted">{t("Edit dimensions and label shortcuts in the Tag Settings tab.", "在标签设置页面中编辑维度和标签快捷键。")}</p>
     </aside></main>
     <footer id={`${mapId}-help`} className="video-map-footer">{t("Drag a video to a branch or inspector label to classify it. Drag the background to pan.", "将视频拖到分支或右侧标签进行分类，拖动背景可平移地图。")}</footer>

@@ -110,7 +110,7 @@ export function Details({ state, item, send, mode, isHost, classification: panes
                 >
                   {endpoint === rule.id && <span aria-hidden="true">✓ </span>}{rule.name}
                 </span>
-                {rule.shortcut && <kbd>{rule.shortcut}</kbd>}
+                {rule.shortcut && <kbd>({rule.shortcut})</kbd>}
               </Button>
             ))
           ) : (

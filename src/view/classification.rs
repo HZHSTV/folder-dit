@@ -156,8 +156,10 @@ impl FolderApp {
                 ui.horizontal_top(|ui| {
                     for dimension in panes {
                         egui::Frame::group(ui.style()).show(ui, |ui| {
-                            ui.set_width(width);
-                            self.render_dimension_pane(ui, path, &dimension);
+                            ui.vertical(|ui| {
+                                ui.set_width(width);
+                                self.render_dimension_pane(ui, path, &dimension);
+                            });
                         });
                     }
                 });
@@ -171,8 +173,12 @@ impl FolderApp {
         dimension: &folder::tagging::TagDimension,
     ) {
         let tree = dimension.id;
-        let heading =
-            ui.selectable_label(self.view.active_dimension == Some(tree), &dimension.name);
+        let heading = ui
+            .add(
+                egui::Button::selectable(self.view.active_dimension == Some(tree), &dimension.name)
+                    .truncate(),
+            )
+            .on_hover_text(&dimension.name);
         if heading.has_focus() {
             self.view.classification_focus = Some(heading.id);
         }
@@ -181,7 +187,9 @@ impl FolderApp {
             self.view.last_label_shortcut = None;
         }
         let tags = &self.controller.model.tags;
-        ui.label(tags.path_label(path, tree));
+        let assigned = tags.path_label(path, tree);
+        ui.add(egui::Label::new(&assigned).truncate())
+            .on_hover_text(assigned);
         let selected = tags
             .marks
             .get(path)
@@ -194,25 +202,25 @@ impl FolderApp {
             .cloned()
             .collect();
         rules.sort_by_key(|rule| (self.controller.tag_depth(rule.id), rule.order, rule.id));
-        ui.horizontal_wrapped(|ui| {
-            for rule in rules {
-                let mut label = format!(
-                    "{}{}",
-                    "  ".repeat(self.controller.tag_depth(rule.id)),
-                    rule.name
-                );
-                if let Some(shortcut) = rule.shortcut {
-                    label.push_str(&format!(" [{shortcut}]"));
-                }
-                let button = ui.selectable_label(selected == Some(rule.id), label);
-                if button.has_focus() {
-                    self.view.classification_focus = Some(button.id);
-                }
-                if button.clicked() {
-                    self.view.last_label_shortcut = None;
-                    self.toggle_labels(path, &[rule.id], tree);
-                }
+        for rule in rules {
+            let label = format!(
+                "{}{}",
+                "  ".repeat(self.controller.tag_depth(rule.id)),
+                rule.name
+            );
+            let button = super::formatting::tag_choice(
+                ui,
+                selected == Some(rule.id),
+                &label,
+                rule.shortcut.as_deref(),
+            );
+            if button.has_focus() {
+                self.view.classification_focus = Some(button.id);
             }
-        });
+            if button.clicked() {
+                self.view.last_label_shortcut = None;
+                self.toggle_labels(path, &[rule.id], tree);
+            }
+        }
     }
 }

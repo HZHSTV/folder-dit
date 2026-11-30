@@ -1,6 +1,26 @@
 //! Classification pane layout belongs to each window. The controller owns assignments.
 use super::*;
 
+/// The button's built-in label ellipsizes first. Reserve the suffix as a separate
+/// child so long names cannot displace a shortcut.
+pub(super) fn tag_button(button: Button, name: &str, path: &str, shortcut: Option<&str>) -> Button {
+    let suffix = shortcut
+        .filter(|key| !key.is_empty())
+        .map(|key| format!("({key})"));
+    let full = suffix
+        .as_ref()
+        .map_or_else(|| path.to_owned(), |key| format!("{path} {key}"));
+    button
+        .label(name.to_owned())
+        .min_w_0()
+        .w_full()
+        .accessibility_label(full.clone())
+        .tooltip(full)
+        .when_some(suffix, |button, key| {
+            button.child(div().flex_none().text_size(rems(11. / 16.)).child(key))
+        })
+}
+
 pub(super) struct PendingLabel {
     sequence: u64,
     tree: String,
