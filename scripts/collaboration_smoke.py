@@ -58,12 +58,32 @@ def command(origin: str, token: str, state: dict, session: dict, value: dict, se
     return result
 
 
+def verify_map_search(origin: str, token: str, query: str, indices: list[int]):
+    before = snapshot(origin, token)
+    state = before["state"]
+    search = {"projectGeneration": state["projectGeneration"], "mapRevision": state["mapRevision"],
+              "filters": {"expression": {"op": "filter", "filters": {"query": query}}}}
+    status, result = request(origin, token, "/api/map/search", search)
+    require(status == 200 and result == {"indices": indices} and all(type(i) is int for i in result["indices"]),
+            "Video Map search returned unexpected indices or extra data")
+    status, failure = request(origin, token, "/api/map/search",
+                              {**search, "mapRevision": str(int(state["mapRevision"]) - 1)})
+    require(status == 400 and failure.get("error") == "视频地图已更新，请等待界面刷新后重试",
+            "Video Map search did not reject the stale revision with its actionable error")
+    after = snapshot(origin, token)
+    for key in ("filters", "filterRevision", "visibleIndices", "selected"):
+        require(after["state"][key] == state[key], f"Video Map search changed shared {key}")
+    require(after["session"]["commandRevision"] == before["session"]["commandRevision"],
+            "Video Map search advanced the shared command revision")
+
+
 def wait_for_project(host: BrowserHost, item_count: int = 2):
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         value = snapshot(host.origin, host.token)
         state = value["state"]
-        if state and state["projectRoot"] and not state["scanning"] and len(state["items"]) == item_count:
+        if (state and state["projectRoot"] and not state["scanning"] and len(state["items"]) == item_count
+                and all(item["durationState"] != "loading" for item in state["items"])):
             return value
         time.sleep(0.05)
     raise AssertionError("Temporary project failed to load")
@@ -138,6 +158,12 @@ def run(binary: Path, native: bool = False):
             status, filtered = command(host.origin, host.token, current["state"], current["session"],
                                        {**filter_command, "expectedRevision": previous_filter_revision})
             require(status == 200 and filtered["state"]["filters"]["query"] == "one", "Guarded owner filter failed")
+            # Map searches use per-client criteria even while a different shared library
+            # filter is active. The name matches two.png, but images have no map indices.
+            for target_origin, target_token in ((host.origin, host.token), (origin, token)):
+                verify_map_search(target_origin, target_token, "two", [])
+            print("PASS read-only owner and guest map searches, video-only results, and stale map revisions", flush=True)
+
             for target_origin, target_token in ((host.origin, host.token), (origin, token)):
                 for guard in ({}, {"expectedRevision": None}, {"expectedRevision": previous_filter_revision}):
                     current = snapshot(target_origin, target_token)
@@ -175,6 +201,14 @@ def run(binary: Path, native: bool = False):
             status, selected = command(origin, token, guest["state"], guest["session"], {"type": "select", "index": 0})
             require(status == 200 and selected["state"]["selected"] == 0, "Guest selection was not synchronized")
             check_guest_paths(selected)
+            state = selected["state"]
+            drop = {"type": "map_reclassify", "index": 1, "mediaId": state["items"][1]["mediaId"],
+                    "projectGeneration": state["projectGeneration"], "expectedRevision": state["mapRevision"],
+                    "assignments": [["category", None]]}
+            status, rejected = command(origin, token, state, selected["session"], drop)
+            require(status == 400 and rejected.get("error") == "请先选择要拖动的视频", "Guest drop accepted an unselected item")
+            status, rejected = command(origin, token, state, selected["session"], drop, selected=1)
+            require(status == 400 and rejected.get("error") == "所选素材已改变，请等待界面刷新后重试", "Guest drop bypassed the IPC selection check")
             # Opening and canceling the host-only proxy panel must not stale a
             # guest's otherwise-current metadata edit. No native picker opens.
             owner = snapshot(host.origin, host.token)
@@ -234,7 +268,10 @@ def run(binary: Path, native: bool = False):
             # access by fetching the newer generation after refresh.
             for changed_sources in (False, True):
                 if changed_sources:
-                    (project / "three.png").write_bytes(image)
+                    # Four black 16×16 MPEG-1 frames at 25 fps. A ready-made bitstream
+                    # keeps this smoke independent of an FFmpeg fixture-generation step.
+                    (project / "three.mpg").write_bytes(base64.b64decode(
+                        "AAABswEAEBP//+AYAAABuAAIAEAAAAEAAA//+AAAAQET+H0pSIgAAAEAAFf/+IAAAAEBEnAAAAEAAJf/+IAAAAEBEnAAAAEAANf/+IAAAAEBEnA="))
                 owner = snapshot(host.origin, host.token)
                 status, refreshed = command(host.origin, host.token, owner["state"], owner["session"], {"type": "refresh"})
                 require(status == 200 and not refreshed["session"]["sharing"], "Same-folder refresh retained its invitation")
@@ -254,8 +291,14 @@ def run(binary: Path, native: bool = False):
                 require(token != old_token, "Rescanned project reused the previous invitation token")
                 status, _ = request(origin, old_token, "/api/state")
                 require(status == 401, "Old invitation authorized the new sharing listener")
-                require(snapshot(origin, token)["session"]["sharing"], "New invitation cannot read the rescanned project")
-            (project / "three.png").unlink()
+                rescanned = snapshot(origin, token)
+                require(rescanned["session"]["sharing"], "New invitation cannot read the rescanned project")
+                if changed_sources:
+                    index = next(item["index"] for item in rescanned["state"]["items"] if item["path"] == "three.mpg")
+                    require(index > 0, "Map search fixture lost its index within mixed media")
+                    for target_origin, target_token in ((host.origin, host.token), (origin, token)):
+                        verify_map_search(target_origin, target_token, "three", [index])
+            (project / "three.mpg").unlink()
             print("PASS same-folder rescan revocation with unchanged and changed indexed sources", flush=True)
 
             # Guest departure must not trigger the owner's eight-second shutdown.

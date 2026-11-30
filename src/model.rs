@@ -4,7 +4,7 @@ mod filters;
 mod source_tape;
 use crate::services::media::DecodedImage;
 pub(crate) use filter_expression::FilterExpression;
-pub(crate) use filters::{AdvancedFilters, FilterCriteria};
+pub(crate) use filters::{AdvancedFilters, FilterCriteria, STALE_MAP_SEARCH};
 use folder::appearance::{AppearanceMode, Language, PreviewAudio};
 use folder::preferences::ProjectConfig;
 use folder::proxy::ProxySize;

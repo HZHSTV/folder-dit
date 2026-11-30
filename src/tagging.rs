@@ -4,6 +4,8 @@ use std::fs;
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 
+pub const MAX_TAG_NAME_BYTES: usize = 512;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TagTree {
     Category,
@@ -563,6 +565,9 @@ impl TagStore {
 
     pub fn upsert(&mut self, mut rule: TagRule) -> Result<u64, String> {
         rule.name = rule.name.trim().to_owned();
+        if rule.name.len() > MAX_TAG_NAME_BYTES {
+            return Err("标签名称不能超过 512 个 UTF-8 字节".into());
+        }
         if self.rules.iter().any(|existing| {
             existing.id != rule.id
                 && existing.tree == rule.tree
@@ -754,6 +759,14 @@ impl TagStore {
         // Older clients omit the active dimension. Never guess when a letter
         // has deliberately been reused in several dimensions.
         matches.next().is_none().then_some(id)
+    }
+
+    pub fn shortcut_targets(&self, shortcut: &str) -> Vec<u64> {
+        self.rules
+            .iter()
+            .filter(|rule| rule.shortcut.as_deref() == Some(shortcut))
+            .map(|rule| rule.id)
+            .collect()
     }
 
     fn ancestors(&self, id: u64) -> Result<Vec<u64>, String> {
@@ -1012,7 +1025,7 @@ impl TagStore {
             || rules.iter().any(|rule| {
                 rule.id == 0
                     || rule.id > 9_007_199_254_740_991
-                    || rule.name.len() > 512
+                    || rule.name.len() > MAX_TAG_NAME_BYTES
                     || rule.name.chars().any(char::is_control)
                     || rule.shortcut.as_ref().is_some_and(|key| key.len() > 32)
             })
@@ -1267,24 +1280,50 @@ fn optional_cell(row: &[Option<String>], index: usize) -> Option<&str> {
 }
 
 pub fn validate_shortcut(value: &str) -> Result<(), String> {
-    let key = value.rsplit('+').next().unwrap_or("");
-    let modifiers = value.split('+').collect::<Vec<_>>();
-    if key.len() != 1
-        || !key
-            .chars()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-        || modifiers[..modifiers.len() - 1]
-            .iter()
-            .any(|part| !matches!(*part, "Ctrl" | "Alt" | "Shift" | "Cmd"))
-        || modifiers[..modifiers.len() - 1]
-            .iter()
-            .collect::<HashSet<_>>()
-            .len()
-            != modifiers.len() - 1
+    let parts = value.split('+').collect::<Vec<_>>();
+    let modifiers = ["Ctrl", "Alt", "Shift", "Cmd"];
+    let mut first_key = 0;
+    while first_key < parts.len() && modifiers.contains(&parts[first_key]) {
+        first_key += 1;
+    }
+    let keys = &parts[first_key..];
+    if value.len() > 32
+        || parts[..first_key].iter().collect::<HashSet<_>>().len() != first_key
+        || keys.is_empty()
+        || keys.iter().any(|key| {
+            key.len() != 1
+                || !key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+        })
+        || keys.windows(2).any(|pair| pair[0] >= pair[1])
     {
-        return Err("快捷键格式应为 A、1、Ctrl+A、Shift+1 等".into());
+        return Err("快捷键格式应为 A、A+B、Ctrl+A 或 Ctrl+Shift+A+B 等".into());
     }
     Ok(())
+}
+
+pub fn shortcut_is_chord_prefix(candidate: &str, configured: &str) -> bool {
+    fn parts(value: &str) -> (String, Vec<&str>) {
+        let tokens = value.split('+').collect::<Vec<_>>();
+        let first = tokens
+            .iter()
+            .position(|token| {
+                token.len() == 1
+                    && token
+                        .bytes()
+                        .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+            })
+            .unwrap_or(tokens.len());
+        (tokens[..first].join("+"), tokens[first..].to_vec())
+    }
+    let (candidate_modifiers, candidate_keys) = parts(candidate);
+    let (configured_modifiers, configured_keys) = parts(configured);
+    candidate_modifiers == configured_modifiers
+        && candidate_keys.len() < configured_keys.len()
+        && candidate_keys
+            .iter()
+            .all(|key| configured_keys.contains(key))
 }
 
 pub fn is_reserved_shortcut(value: &str) -> bool {
@@ -1372,6 +1411,20 @@ mod tests {
 
     #[test]
     fn shortcuts_and_paths_are_validated() {
+        for valid in ["A+B", "1+A", "Ctrl+Shift+A+B", "A+B+C+D"] {
+            assert!(validate_shortcut(valid).is_ok(), "{valid}");
+        }
+        for invalid in [
+            "B+A",
+            "A+A",
+            "A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q",
+            "Ctrl+Ctrl+A+B",
+        ] {
+            assert!(validate_shortcut(invalid).is_err(), "{invalid}");
+        }
+        assert!(shortcut_is_chord_prefix("B", "A+B"));
+        assert!(shortcut_is_chord_prefix("Ctrl+B", "Ctrl+A+B"));
+        assert!(!shortcut_is_chord_prefix("Alt+B", "Ctrl+A+B"));
         let mut store = TagStore::default();
         let parent = store
             .upsert(rule("A", TagTree::Category, None, "A"))

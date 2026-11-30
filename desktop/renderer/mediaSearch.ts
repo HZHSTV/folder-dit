@@ -10,7 +10,7 @@ export type MediaSearchResult =
   | { filters: MediaFilters; error: null }
   | { filters: null; error: MediaSearchError };
 
-const MAX_SEARCH_LENGTH = 8192;
+export const MAX_SEARCH_LENGTH = 8192;
 const QUALIFIERS = new Set(["type", "duration", "fps", "resolution", "codec", "audio", "classified", "tag", "date"]);
 const RESOLUTION_VALUES = new Map<string, MediaFilters["advanced"]["resolution"]>([
   ["sd", "sd"], ["720p", "hd"], ["1080p", "full_hd"], ["4k", "uhd"],

@@ -1,5 +1,5 @@
 import type { TagRule } from "../shared/protocol";
-import { parseMediaSearch, quoteSearchValue } from "./mediaSearch";
+import { MAX_SEARCH_LENGTH, parseMediaSearch, quoteSearchValue } from "./mediaSearch";
 import { decodedPrefix, suggestTags } from "./tagSuggestions";
 
 export interface SearchSuggestion {
@@ -19,7 +19,7 @@ const QUALIFIERS = new Map<string, { hintKey: string; presets: readonly string[]
   ["codec", { hintKey: "视频编码筛选", presets: ["h264", "hevc", "prores"] }],
   ["audio", { hintKey: "视频音频", presets: ["yes", "no"] }],
   ["classified", { hintKey: "分类状态", presets: ["yes", "no"] }],
-  ["tag", { hintKey: "分类或镜头标签", presets: [] }],
+  ["tag", { hintKey: "项目任意维度的标签", presets: [] }],
   // These are explicit example dates, not a claim about today's date or media.
   ["date", { hintKey: "拍摄日期", presets: ["2026-01-01", ">=2026-01-01", "<=2026-12-31", "2026-01-01..2026-12-31"] }],
 ]);
@@ -28,6 +28,10 @@ interface Token { start: number; end: number }
 const OPERATORS = new Map([
   ["AND", "同时匹配条件"], ["OR", "匹配任一条件"], ["NOT", "排除条件"],
 ]);
+
+function withinInputLimit(suggestion: SearchSuggestion): boolean {
+  return suggestion.value.length <= MAX_SEARCH_LENGTH;
+}
 
 /** A tolerant scan completes unfinished values while keeping quoted filenames
  * and their qualifier-like text literal. */
@@ -60,7 +64,7 @@ function scanTokens(query: string): Token[] {
 /** Complete the token at the caret without applying a filter or changing any
  * other text. Name completion deliberately leaves an incomplete key: draft. */
 export function suggestSearch(query: string, caret: number, rules: readonly TagRule[]): SearchSuggestion[] {
-  if (!Number.isInteger(caret) || caret < 0 || caret > query.length || query.length > 8192) return [];
+  if (!Number.isInteger(caret) || caret < 0 || caret > query.length || query.length > MAX_SEARCH_LENGTH) return [];
   const tokens = scanTokens(query);
   let active = tokens.find(({ start, end }) => caret >= start && caret < end)
     ?? tokens.find(({ end }) => caret === end) ?? { start: caret, end: caret };
@@ -104,7 +108,7 @@ export function suggestSearch(query: string, caret: number, rules: readonly TagR
     const operators = allowedOperators.filter((operator) => operator.startsWith(prefix)).map((operator) => ({
       ...replacement(operator, true, true), label: operator, context: "", hintKey: OPERATORS.get(operator)!,
     }));
-    return [...names, ...operators];
+    return [...names, ...operators].filter(withinInputLimit);
   }
 
   const key = raw.slice(0, colon).toLowerCase();
@@ -114,11 +118,12 @@ export function suggestSearch(query: string, caret: number, rules: readonly TagR
   const rawValue = decodedPrefix(raw.slice(colon + 1)).toLowerCase();
   const tokenIsComplete = caret === active.end && parseMediaSearch(raw).error === null;
   if (key === "tag") {
+    // A completed tag may come after the popup's first ten substring matches.
+    if (tokenIsComplete && rules.some(({ name }) => name.toLowerCase() === rawValue)) return [];
     const matches = suggestTags(raw, caret - active.start, rules);
-    if (tokenIsComplete && matches.some(({ label }) => label.toLowerCase() === rawValue)) return [];
     return matches.filter(({ label }) => parseMediaSearch(`tag:${quoteSearchValue(label)}`).error === null).map((suggestion) => ({
       ...replacement(`tag:${quoteSearchValue(suggestion.label)}`, false), label: suggestion.label, context: suggestion.context,
-    }));
+    })).filter(withinInputLimit);
   }
   // An exact completed value closes all suggestions, so Enter applies it once.
   if (tokenIsComplete && qualifier.presets.some((preset) => preset.toLowerCase() === rawValue)) return [];
@@ -127,5 +132,5 @@ export function suggestSearch(query: string, caret: number, rules: readonly TagR
     label: `${key}:${preset}`,
     context: "",
     hintKey: qualifier.hintKey,
-  })).filter(({ label }) => parseMediaSearch(label).error === null);
+  })).filter(withinInputLimit).filter(({ label }) => parseMediaSearch(label).error === null);
 }

@@ -26,6 +26,7 @@ export const appEnglish: Record<string, string> = {
   "保存在所选位置的 .folder-dit-proxies 子文件夹中": "Stored in .folder-dit-proxies inside the chosen folder",
   "保存在项目的 .dit-folder/proxies 中": "Stored in the project's .dit-folder/proxies folder",
   "偏好设置": "Preferences",
+  "在此浏览器标签页中启用无需 Ctrl、Alt 或 Command 的标签快捷键": "Allow tag shortcuts without Ctrl, Alt, or Command in this browser tab",
   "偏好设置…": "Preferences…",
   "关闭": "Close",
   "关闭应用": "Quit application",

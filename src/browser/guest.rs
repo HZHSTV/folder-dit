@@ -16,6 +16,9 @@ pub(super) fn command_error(error: &str) -> String {
         | "筛选条件已在其他窗口更新，请重新加载后再应用"
         | "源磁带已更新，请等待界面刷新后重试"
         | "所选素材已改变，请等待界面刷新后重试"
+        | crate::model::STALE_MAP_SEARCH
+        | "视频地图已更新，请重新拖动"
+        | "请先选择要拖动的视频"
         | "缺少所选素材状态，请刷新界面"
         | "所选素材状态无效" => error.to_owned(),
         _ => HOST_DETAILS.to_owned(),
@@ -127,10 +130,12 @@ mod tests {
     }
 
     #[test]
-    fn stale_filter_and_tape_guards_are_visible_only_as_exact_messages() {
+    fn stale_filter_tape_and_map_guards_are_visible_only_as_exact_messages() {
         for error in [
             "筛选条件已在其他窗口更新，请重新加载后再应用",
             "源磁带已更新，请等待界面刷新后重试",
+            "视频地图已更新，请重新拖动",
+            "请先选择要拖动的视频",
         ] {
             assert_eq!(command_error(error), error);
             for diagnostic in [

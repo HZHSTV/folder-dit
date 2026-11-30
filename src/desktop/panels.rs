@@ -144,7 +144,9 @@ impl Desktop {
             )
             .child(
                 div()
-                    .w(rems(31. / 16.))
+                    .flex_none()
+                    .w(rems(2.5))
+                    .whitespace_nowrap()
                     .text_right()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
@@ -437,6 +439,11 @@ impl Desktop {
                     })),
             );
         if self.range_open {
+            let modifier = if cfg!(target_os = "macos") {
+                "⌘"
+            } else {
+                "Ctrl+"
+            };
             panel = panel.child(
                 div()
                     .h_flex()
@@ -448,7 +455,11 @@ impl Desktop {
                     .child(
                         self.command_button(
                             "in",
-                            format!("I · {}", optional_time(&self.state()["preview"]["splitIn"])),
+                            format!(
+                                "{} ({modifier}I) · {}",
+                                self.t("Mark In", "标记入点"),
+                                optional_time(&self.state()["preview"]["splitIn"])
+                            ),
                             json!({"type":"mark","markIn":true}),
                             cx,
                         )
@@ -468,7 +479,8 @@ impl Desktop {
                         self.command_button(
                             "out",
                             format!(
-                                "O · {}",
+                                "{} ({modifier}O) · {}",
+                                self.t("Mark Out", "标记出点"),
                                 optional_time(&self.state()["preview"]["splitOut"])
                             ),
                             json!({"type":"mark","markIn":false}),
@@ -811,7 +823,7 @@ impl Desktop {
                     .flex_none()
                     .p_3()
                     .gap_2()
-                    .child(self.search_input(cx))
+                    .child(self.completion_field(self.t("Search media", "搜索素材"), cx))
                     .child(
                         Button::new("search")
                             .accessibility_label(self.t("Search media", "搜索素材"))
@@ -1201,12 +1213,15 @@ impl Desktop {
     pub(super) fn tags(&self, cx: &Context<Self>) -> impl IntoElement {
         let mut content = div()
             .id("tag-groups")
+            .track_focus(&self.classification_focus)
             .h_flex()
             .items_start()
+            .flex_wrap()
+            .content_start()
             .flex_1()
             .min_h_0()
             .p_3()
-            .gap_4()
+            .gap_2()
             .overflow_y_scroll();
         let mut dimensions = div()
             .id("classification-dimensions")
@@ -1218,12 +1233,18 @@ impl Desktop {
         for dimension in self.state()["dimensions"].as_array().into_iter().flatten() {
             let id = dimension["id"].as_str().unwrap_or_default().to_owned();
             let key = id.clone();
+            let name = dimension["name"].as_str().unwrap_or_default();
             dimensions = dimensions.child(
                 Button::new(SharedString::from(format!("dimension-{id}")))
-                    .label(dimension["name"].as_str().unwrap_or_default().to_owned())
-                    .choice(id == self.active_dimension)
+                    .label(name.to_owned())
+                    .accessibility_label(format!(
+                        "{} {name} {}",
+                        self.t("Show", "显示"),
+                        self.t("pane", "面板")
+                    ))
+                    .choice(!self.classification.hidden.contains(&id))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.active_dimension = key.clone();
+                        this.toggle_pane(key.clone());
                         cx.notify();
                     })),
             );
@@ -1232,7 +1253,11 @@ impl Desktop {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|d| d["id"] == self.active_dimension)
+            .filter(|d| {
+                d["id"]
+                    .as_str()
+                    .is_some_and(|id| !self.classification.hidden.contains(id))
+            })
         {
             let tree = dimension["id"].as_str().unwrap_or_default();
             let title = dimension["name"].as_str().unwrap_or_default().to_owned();
@@ -1241,29 +1266,70 @@ impl Desktop {
                 .and_then(|item| item["assignments"][tree].as_array())
                 .and_then(|ids| ids.last())
                 .and_then(Value::as_u64);
+            let focus_tree = tree.to_owned();
+            let clear_tree = tree.to_owned();
+            let active = self.classification.active == tree;
             let mut group = div()
+                .id(SharedString::from(format!("classification-pane-{tree}")))
+                .role(Role::Group)
+                .aria_label(format!("{} · {title}", self.t("Classification", "分类")))
                 .v_flex()
-                .flex_1()
+                .flex_grow(1.)
+                .flex_basis(rems(175. / 16.))
                 .min_w_0()
+                .border_1()
+                .border_color(if active {
+                    cx.theme().ring
+                } else {
+                    cx.theme().border
+                })
+                .rounded_md()
+                .p_2()
                 .gap_2()
                 .child(
                     div()
                         .h_flex()
                         .justify_between()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                         .child(
-                            self.command_button(
-                                SharedString::from(format!("clear-{tree}")),
-                                self.t("Clear", "清除"),
-                                json!({"type":"clear_tag","tree":tree}),
-                                cx,
-                            )
-                            .ghost()
-                            .disabled(assigned.is_none()),
+                            Button::new(SharedString::from(format!("focus-pane-{tree}")))
+                                .small()
+                                .choice(active)
+                                .flex_shrink(1.)
+                                .min_w_0()
+                                .tooltip(title.clone())
+                                .accessibility_label(format!(
+                                    "{} {title}",
+                                    self.t("Active shortcut dimension", "当前快捷键维度")
+                                ))
+                                .label(title.clone())
+                                .when_some(
+                                    self.classification.pane_focus.get(tree),
+                                    |button, handle| button.track_focus(handle),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.classification.focus(focus_tree.clone());
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("clear-{tree}")))
+                                .small()
+                                .accessibility_label(format!("{} {title}", self.t("Clear", "清除")))
+                                .label(self.t("Clear", "清除"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.classification.focus(clear_tree.clone());
+                                    this.send(json!({"type":"clear_tag","tree":clear_tree}));
+                                    cx.notify();
+                                }))
+                                .ghost()
+                                .disabled(assigned.is_none()),
                         ),
                 )
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
+                        .text_ellipsis()
                         .text_size(rems(11. / 16.))
                         .text_color(cx.theme().muted_foreground)
                         .child(
@@ -1272,7 +1338,7 @@ impl Desktop {
                                 .unwrap_or_else(|| self.t("Unmarked", "未标记").into()),
                         ),
                 );
-            let mut choices = div().h_flex().items_start().flex_wrap().gap_1();
+            let mut choices = div().v_flex().min_w_0().gap_1();
             let mut any = false;
             for rule in self.state()["rules"]
                 .as_array()
@@ -1283,19 +1349,27 @@ impl Desktop {
                 any = true;
                 let id = rule["id"].as_u64().unwrap_or(0);
                 let name = rule["name"].as_str().unwrap_or("");
-                let shortcut = rule["shortcut"].as_str().unwrap_or("");
+                let shortcut = rule["shortcut"].as_str();
+                let label_tree = tree.to_owned();
                 choices = choices.child(
-                    self.command_button(
-                        ("tag", id),
-                        format!("{name}  {shortcut}"),
-                        json!({"type":"apply_tag","id":id}),
-                        cx,
+                    classification::tag_button(
+                        Button::new(("tag", id)).small(),
+                        name,
+                        &self.tag_path(id),
+                        shortcut,
                     )
-                    .w(rems(130. / 16.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.classify(
+                            json!({"type":"apply_tag","id":id,"toggle":true}),
+                            label_tree.clone(),
+                            id,
+                            None,
+                        );
+                        cx.notify();
+                    }))
                     .justify_start()
                     .choice(assigned == Some(id))
-                    .disabled(self.selected().is_none())
-                    .tooltip(self.tag_path(id)),
+                    .disabled(self.selected().is_none() || !self.state()["tagError"].is_null()),
                 );
             }
             if !any {
@@ -1307,6 +1381,12 @@ impl Desktop {
                 );
             }
             content = content.child(group.child(choices));
+        }
+        if self.classification.active.is_empty() {
+            content = content.child(self.t(
+                "Select a dimension to show its labels.",
+                "选择维度以显示其标签。",
+            ));
         }
         div()
             .v_flex()

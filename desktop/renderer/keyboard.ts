@@ -26,6 +26,43 @@ export interface KeyboardAction {
   command: Command | null;
 }
 
+/** Match captured shortcuts to the spelling used by keyboard dispatch. */
+export function shortcutCharacter(event: Pick<KeyInput, "key" | "code">): string | null {
+  const character = /^[a-z0-9]$/i.test(event.key)
+    ? event.key.toUpperCase()
+    : /^Digit[0-9]$/.test(event.code)
+      ? event.code.slice(-1)
+      : /^Key[A-Z]$/.test(event.code)
+        ? event.code.slice(-1)
+        : null;
+  return character;
+}
+
+/** Ordinary keys are unordered within one simultaneous chord. */
+export function shortcutFromKeys(event: KeyInput, keys: ReadonlySet<string>): string | null {
+  if (keys.size === 0) return null;
+  const shortcut = `${event.ctrlKey ? "Ctrl+" : ""}${event.altKey ? "Alt+" : ""}${event.shiftKey ? "Shift+" : ""}${event.metaKey ? "Cmd+" : ""}${[...keys].sort().join("+")}`;
+  return shortcut.length <= 32 ? shortcut : null;
+}
+
+export function shortcutFromKey(event: KeyInput): string | null {
+  const character = shortcutCharacter(event);
+  return character ? shortcutFromKeys(event, new Set([character])) : null;
+}
+
+/** Check whether more ordinary keys can complete a configured chord. */
+export function shortcutIsChordPrefix(candidate: string, configured: string): boolean {
+  const split = (value: string) => {
+    const parts = value.split("+");
+    const first = parts.findIndex((part) => /^[A-Z0-9]$/.test(part));
+    return { modifiers: parts.slice(0, first).join("+"), keys: parts.slice(first) };
+  };
+  const current = split(candidate);
+  const full = split(configured);
+  return current.modifiers === full.modifiers && current.keys.length < full.keys.length
+    && current.keys.every((key) => full.keys.includes(key));
+}
+
 /** Guests send only explicit permitted actions; generic shortcuts can invoke
  * host-only file operations. Match the controller's built-in key precedence. */
 export function guestCommand(
@@ -48,8 +85,9 @@ export function guestCommand(
   ) return { type: "mark", markIn: key.endsWith("+I") };
   if (/^(Ctrl|Cmd)\+R$/.test(key)) return { type: "generate_label" };
   if (/^(Ctrl|Cmd)\+D$/.test(key)) return null;
-  const rule = context.rules.find((entry) => entry.shortcut === key);
-  return rule ? { type: "apply_tag", id: rule.id } : null;
+  const ids = context.rules.filter((entry) => entry.shortcut === key).map((entry) => entry.id);
+  if (ids.length === 1) return { type: "apply_tag", id: ids[0]! };
+  return ids.length > 1 ? { type: "apply_tags", ids } : null;
 }
 
 /** Browser defaults are consumed only for keys owned by the selected media/app. */
@@ -77,18 +115,8 @@ export function keyboardAction(
     };
   }
   if (event.repeat) return null;
-  // Shift+digits and macOS Option+letters produce symbols in event.key.
-  // Preserve their base key for the configured modifier shortcuts.
-  const character = /^[a-z0-9]$/i.test(event.key)
-    ? event.key.toUpperCase()
-    : /^Digit[0-9]$/.test(event.code)
-      ? event.code.slice(-1)
-      : event.altKey && /^Key[A-Z]$/.test(event.code)
-        ? event.code.slice(-1)
-        : null;
-  if (character) {
-    const key = `${event.ctrlKey ? "Ctrl+" : ""}${event.altKey ? "Alt+" : ""}${event.shiftKey ? "Shift+" : ""}${event.metaKey ? "Cmd+" : ""}${character}`;
-
+  const key = shortcutFromKey(event);
+  if (key) {
     return /^(Ctrl|Cmd)\+[RDIO]$/.test(key) || context.shortcuts.has(key)
       ? { command: { type: "shortcut", key } }
       : null;

@@ -16,7 +16,8 @@ type CommandResponse = SnapshotResponse;
 type NativeActionResponse = SnapshotResponse & { applied?: boolean };
 type VersionedSession = BrowserSession & { stateRevision?: number };
 interface PendingRepeat {
-  type: 'step' | 'navigate';
+  key: string;
+  selection: number | null;
   projectGeneration: number;
   result: Promise<CommandResponse>;
 }
@@ -189,8 +190,17 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
       const projectGeneration = state?.projectGeneration ?? 0;
       const expectedSelection = state?.selected ?? null;
       const commandRevision = session?.commandRevision ?? 0;
-      const repeatType = command.type === 'step' || command.type === 'navigate' ? command.type : null;
-      const repeatPredecessor = repeatType && pendingRepeat?.type === repeatType
+      const navigation = command.type === 'step' || command.type === 'navigate';
+      const tagToggle = (command.type === 'apply_tag' || command.type === 'apply_tags') && command.toggle === true;
+      const repeatKey = navigation || command.type === 'pause_preview' ? command.type : tagToggle ? JSON.stringify(command) : null;
+      // Entering Map pauses playback. A second entry or an immediately invoked map action
+      // belongs after that local pause and must still reject any intervening collaborator edit.
+      const followsMapPause = pendingRepeat?.key === 'pause_preview' && (command.type === 'pause_preview'
+        || (command.type === 'select' && command.previewPaused) || command.type === 'map_reclassify'
+        || (command.type === 'apply_tag' && !command.toggle) || command.type === 'clear_tag');
+      const fixedSelection = tagToggle || followsMapPause;
+      const repeatPredecessor = pendingRepeat && (pendingRepeat.key === repeatKey || followsMapPause)
+        && (!fixedSelection || pendingRepeat.selection === expectedSelection)
         && pendingRepeat.projectGeneration === projectGeneration ? pendingRepeat : null;
       // View updates and host audio leave the selected media and shared revision intact.
       const preservesSelection = hostAudio || command.type === 'thumbnails' || command.type === 'preview_width';
@@ -199,7 +209,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
       // queued before a seek's new selection arrives. Use its exact response;
       // metadata edits retain their original scope, and newer polls must never
       // supply a dependent command's scope.
-      const predecessor = (command.type === 'toggle_playback' || repeatType !== null || command.type === 'source_tape_seek')
+      const predecessor = (command.type === 'toggle_playback' || navigation || command.type === 'source_tape_seek')
         && pendingTapeSeek?.projectGeneration === projectGeneration
         && pendingTapeSeek.revision === state?.sourceTape?.revision
         && (command.type !== 'source_tape_seek' || command.revision === pendingTapeSeek.revision)
@@ -221,7 +231,8 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
         if (repeatPredecessor) {
           // Use only this local predecessor, never a newer collaborator poll.
           const previous = await repeatPredecessor.result;
-          if (!previous.state || !previous.session || previous.state.projectGeneration !== projectGeneration) {
+          if (!previous.state || !previous.session || previous.state.projectGeneration !== projectGeneration
+            || (fixedSelection && previous.state.selected !== expectedSelection)) {
             throw new Error('项目或素材列表已更新，请等待界面刷新后重试');
           }
           selection = previous.state.selected;
@@ -232,8 +243,8 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
         return result;
       };
       const response = queue.then(run);
-      if (repeatType) {
-        const pending = { type: repeatType, projectGeneration, result: response };
+      if (repeatKey) {
+        const pending = { key: repeatKey, selection: expectedSelection, projectGeneration, result: response };
         pendingRepeat = pending;
         const clear = () => { if (pendingRepeat === pending) pendingRepeat = null; };
         void response.then(clear, clear);
@@ -276,6 +287,10 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
     async shutdown() {
       await action('shutdown');
       api.dispose();
+    },
+    async searchVideoMap(filters, projectGeneration, mapRevision) {
+      const result = await request<{ indices: number[] }>('/api/map/search', { filters, projectGeneration, mapRevision });
+      return result.indices;
     },
     async getState() {
       if (state) return state;

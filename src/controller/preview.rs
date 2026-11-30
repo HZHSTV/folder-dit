@@ -85,8 +85,21 @@ impl Controller {
         self.export_job = Some(VideoExportJob { cancel, worker });
         self.model.message = format!("正在导出 {start:.3}–{end:.3} 秒，原视频保持不变…");
     }
-    pub(crate) fn toggle_playback(&mut self, item: &folder::MediaItem, context: &Repaint) {
-        self.pause_idle_proxy();
+    pub(crate) fn pause_selected_preview(&mut self) {
+        // Initialize a freshly selected source before cancelling its pending autoplay.
+        // The regular preview tick can then decode a still and buffer the same source.
+        if let Some(item) = self
+            .model
+            .selected
+            .and_then(|i| self.model.items.get(i))
+            .cloned()
+        {
+            self.prepare_preview_source(&item);
+        }
+        self.pause_playback();
+    }
+
+    pub(crate) fn pause_playback(&mut self) {
         self.model.autoplay_pending = false;
         if self.model.is_playing {
             if let Some(playback) = &self.playback {
@@ -94,6 +107,14 @@ impl Controller {
                 while playback.receiver.try_recv().is_ok() {}
             }
             self.model.is_playing = false;
+        }
+    }
+
+    pub(crate) fn toggle_playback(&mut self, item: &folder::MediaItem, context: &Repaint) {
+        self.pause_idle_proxy();
+        self.model.autoplay_pending = false;
+        if self.model.is_playing {
+            self.pause_playback();
         } else if let Some(playback) = &self.playback
             && !playback.control.completed.load(Ordering::Acquire)
             && !playback.control.stop.load(Ordering::Relaxed)

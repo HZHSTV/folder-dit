@@ -51,7 +51,7 @@ impl Session {
         expected_generation: Option<u64>,
         expected_selection: Option<protocol::SelectionGuard>,
         repaint: &Repaint,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Vec<usize>>, String> {
         // Validate in the controller's serial dispatch, not against the host's
         // last published snapshot: another browser may have selected a source
         // while this request was queued or while its HTTP body was arriving.
@@ -71,7 +71,7 @@ impl Session {
         command: Command,
         expected_generation: Option<u64>,
         repaint: &Repaint,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Vec<usize>>, String> {
         if !matches!(
             command,
             Command::Appearance { .. }
@@ -86,11 +86,16 @@ impl Session {
         }
         self.execute(command, repaint)
     }
-    pub(super) fn execute(&mut self, command: Command, repaint: &Repaint) -> Result<(), String> {
+    pub(super) fn execute(
+        &mut self,
+        command: Command,
+        repaint: &Repaint,
+    ) -> Result<Option<Vec<usize>>, String> {
         if self.controller.organization_running()
             && !matches!(
                 &command,
                 Command::Snapshot
+                    | Command::SearchVideoMap { .. }
                     | Command::Shutdown
                     | Command::CancelOrganization
                     | Command::Appearance { .. }
@@ -167,11 +172,18 @@ impl Session {
                 self.controller.model.show_organize_plan = false;
                 self.controller.model.organize_plan.clear();
             }
-            Command::Select { index } => {
+            Command::PausePreview => self.controller.pause_selected_preview(),
+            Command::Select {
+                index,
+                preview_paused,
+            } => {
                 if self.controller.model.scanning || index >= self.controller.model.items.len() {
                     return Err("素材索引无效或正在扫描".into());
                 }
                 self.controller.select_media(index, repaint);
+                if preview_paused {
+                    self.controller.pause_selected_preview();
+                }
                 // Complete selection transition before a subsequent command can
                 // mark or seek the old source.
                 self.controller.update_preview(repaint);
@@ -180,6 +192,33 @@ impl Session {
                 self.selected_path()?;
                 self.controller.navigate_media(forward, repaint);
                 self.controller.update_preview(repaint);
+            }
+            Command::SearchVideoMap {
+                project_generation,
+                map_revision,
+                criteria,
+                expression,
+            } => {
+                self.require_project()?;
+                let model = &self.controller.model;
+                if project_generation != self.generation
+                    || map_revision != model.map_revision.to_string()
+                {
+                    return Err(crate::model::STALE_MAP_SEARCH.into());
+                }
+                criteria.validate_with_expression(expression.as_deref())?;
+                let indices = model
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| item.media_type == folder::MediaType::Video)
+                    .filter(|(_, item)| match &expression {
+                        Some(expression) => expression.matches(item, &model.tags),
+                        None => criteria.matches(item, &model.tags),
+                    })
+                    .map(|(index, _)| index)
+                    .collect();
+                return Ok(Some(indices));
             }
             Command::Filters {
                 query,
@@ -312,25 +351,36 @@ impl Session {
                 self.controller.delete_selected();
                 self.thumbnail_queue.clear();
             }
-            Command::ApplyTag { id } => {
+            Command::ApplyTag { id, toggle } => {
                 self.require_tags()?;
-                if !self
-                    .controller
-                    .model
-                    .tags
-                    .rules
-                    .iter()
-                    .any(|rule| rule.id == id)
-                {
-                    return Err("标签不存在".into());
-                }
                 let path = self.selected_path()?;
-                self.controller.apply_tag(&path, id);
+                self.controller.apply_tags(&path, &[id], toggle)?;
+            }
+            Command::ApplyTags { ids, toggle } => {
+                self.require_tags()?;
+                let path = self.selected_path()?;
+                self.controller.apply_tags(&path, &ids, toggle)?;
             }
             Command::ClearTag { tree } => {
                 self.require_tags()?;
                 let path = self.selected_path()?;
                 self.controller.clear_tag(&path, tree.into());
+            }
+            Command::MapReclassify {
+                index,
+                media_id,
+                project_generation,
+                expected_revision,
+                assignments,
+            } => {
+                self.require_tags()?;
+                if project_generation != self.generation
+                    || expected_revision != self.controller.model.map_revision.to_string()
+                {
+                    return Err("视频地图已更新，请重新拖动".into());
+                }
+                self.controller
+                    .reclassify_map_video(index, media_id, &assignments)?;
             }
             Command::ManualDate { value } => {
                 self.require_tags()?;
@@ -367,9 +417,11 @@ impl Session {
                 if expected_revision != self.controller.model.tags.rules_revision() {
                     return Err("标签规则已更新，请重新加载".into());
                 }
+                if rule.name.trim().len() > folder::tagging::MAX_TAG_NAME_BYTES {
+                    return Err("标签名称不能超过 512 个 UTF-8 字节".into());
+                }
                 if rule.id > MAX_SAFE_ID
                     || rule.parent.is_some_and(|parent| parent > MAX_SAFE_ID)
-                    || rule.name.len() > 512
                     || rule.shortcut.as_ref().is_some_and(|key| key.len() > 32)
                 {
                     return Err("标签规则无效".into());
@@ -441,10 +493,10 @@ impl Session {
                         .shortcut_target_in(tree.into(), key)
                     {
                         let path = self.selected_path()?;
-                        self.controller.apply_tag(&path, id);
+                        self.controller.apply_tags(&path, &[id], true)?;
                     }
                 } else {
-                    self.controller.apply_shortcut(key);
+                    self.controller.apply_shortcut(key)?;
                 }
             }
             Command::Thumbnails { indices } => {
@@ -456,7 +508,7 @@ impl Session {
                     return Err("缩略图索引无效或批次过大".into());
                 }
                 if self.controller.model.scanning {
-                    return Ok(());
+                    return Ok(None);
                 }
                 for index in indices {
                     // Valid indices and deduplication bound this queue by the
@@ -509,7 +561,7 @@ impl Session {
             }
             Command::Snapshot | Command::Shutdown => {}
         }
-        Ok(())
+        Ok(None)
     }
 }
 fn absolute_path(value: &str) -> Result<PathBuf, String> {

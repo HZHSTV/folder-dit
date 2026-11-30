@@ -48,6 +48,34 @@ pub(crate) fn configure_chinese_font(context: &egui::Context) {
         .insert(0, "cjk".to_owned());
     context.set_fonts(fonts);
 }
+/// Keep the name and shortcut as separate atoms: egui truncates the name
+/// against the space left by the shortcut and preserves the full hover text.
+pub(super) fn tag_choice(
+    ui: &mut egui::Ui,
+    selected: bool,
+    name: &str,
+    shortcut: Option<&str>,
+) -> egui::Response {
+    let mut button = egui::Button::selectable(selected, name).truncate();
+    let full = if let Some(key) = shortcut.filter(|key| !key.is_empty()) {
+        let suffix = format!("({key})");
+        button = button.right_text(suffix.clone());
+        format!("{name} {suffix}")
+    } else {
+        name.to_owned()
+    };
+    let response = ui.add(button);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            selected,
+            &full,
+        )
+    });
+    response.on_hover_text(full)
+}
+
 pub(crate) fn media_type_label(media_type: folder::MediaType) -> &'static str {
     media_type.label()
 }
@@ -97,4 +125,48 @@ pub(crate) fn draw_thumbnail_duration(ui: &egui::Ui, thumbnail_rect: egui::Rect,
     );
     painter.rect_filled(badge_rect, 2.0, egui::Color32::from_black_alpha(210));
     painter.galley(badge_rect.min + padding, galley, egui::Color32::WHITE);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_tag_label_leaves_its_shortcut_visible_inside_a_narrow_pane() {
+        let name = "场景Scene".repeat(40);
+        let context = egui::Context::default();
+        let mut button = egui::Rect::NOTHING;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(156., 100.),
+            )),
+            ..Default::default()
+        };
+        let output = context.run(input, |cx| {
+            egui::CentralPanel::default().show(cx, |ui| {
+                button = tag_choice(ui, true, &name, Some("Ctrl+1")).rect;
+            });
+        });
+        assert!(button.width() <= 141.0, "width = {}", button.width());
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.galley.text() == name && text.galley.elided)
+        );
+        let shortcut = texts
+            .iter()
+            .find(|text| text.galley.text() == "(Ctrl+1)")
+            .unwrap();
+        assert!(!shortcut.galley.elided);
+        assert!(button.contains_rect(shortcut.visual_bounding_rect()));
+    }
 }

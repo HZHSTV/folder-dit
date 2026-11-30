@@ -67,7 +67,7 @@ fn controller_persists_settings_and_tag_actions_without_a_view() {
     assert_eq!(saved.shortcut_target("Ctrl+I"), None);
 
     let path = PathBuf::from("clip.mov");
-    controller.apply_tag(&path, id);
+    controller.apply_tags(&path, &[id], false).unwrap();
     controller.model.manual_date_input = "20260102".into();
     controller.save_manual_date(&path);
     controller.model.manual_date_input = "20260230".into();

@@ -138,14 +138,16 @@ impl FolderApp {
                                 rules.sort_by_key(|rule| (self.controller.tag_depth(rule.id), rule.order, rule.id));
                                 for rule in rules {
                                     ui.horizontal(|ui| {
-                                        ui.add_space((self.controller.tag_depth(rule.id) * 16) as f32);
-                                        let shortcut = rule.shortcut.as_deref().map(|key| format!("  [{key}]")).unwrap_or_default();
-                                        if ui.selectable_label(self.controller.model.draft_rule.id == rule.id, format!("{}{}", rule.name, shortcut)).clicked() {
-                                            self.controller.model.draft_rule = rule.clone();
-                                        }
-                                        if ui.small_button("＋ 子级").on_hover_text("在此标签下新增子标签").clicked() {
-                                            self.controller.model.draft_rule = empty_rule(tree, Some(rule.id));
-                                        }
+                                        let indent = (self.controller.tag_depth(rule.id) * 16) as f32;
+                                        ui.add_space(indent.min(ui.available_width() * 0.2));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.small_button("＋ 子级").on_hover_text("在此标签下新增子标签").clicked() {
+                                                self.controller.model.draft_rule = empty_rule(tree, Some(rule.id));
+                                            }
+                                            if super::formatting::tag_choice(ui, self.controller.model.draft_rule.id == rule.id, &rule.name, rule.shortcut.as_deref()).clicked() {
+                                                self.controller.model.draft_rule = rule.clone();
+                                            }
+                                        });
                                     });
                                 }
                             }
@@ -193,6 +195,10 @@ impl FolderApp {
                                     });
                                 ui.end_row();
                             });
+                        let name_too_long = self.controller.model.draft_rule.name.trim().len() > folder::tagging::MAX_TAG_NAME_BYTES;
+                        if name_too_long {
+                            ui.colored_label(egui::Color32::LIGHT_RED, "标签名称不能超过 512 个 UTF-8 字节");
+                        }
                         if self.controller.model.draft_rule.shortcut.as_ref().is_some_and(|key| !key.trim().is_empty()) {
                             if self.controller.model.draft_rule.shortcut.as_deref().is_some_and(folder::tagging::is_reserved_shortcut) {
                                 ui.colored_label(egui::Color32::LIGHT_RED, "Ctrl/Command+R/D/I/O 用于应用操作，请选择其他标签快捷键");
@@ -203,7 +209,7 @@ impl FolderApp {
                         }
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if ui.button("保存标签").clicked() {
+                            if ui.add_enabled(!name_too_long, egui::Button::new("保存标签")).clicked() {
                                 self.controller.save_draft_rule();
                             }
                             if self.controller.model.draft_rule.id != 0 && ui.button("删除此标签及子级").clicked() {

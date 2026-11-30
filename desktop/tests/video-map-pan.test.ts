@@ -14,13 +14,17 @@ class Target {
   clientHeight = 600;
   compact = false;
   matchMedia() { return { matches: this.compact }; }
+  hit: Target | null = null;
+  ownerDocument = { elementFromPoint: () => this.hit };
+  contains(hit: Target) { return hit === this.hit; }
+  getAttribute() { return "shot-7"; }
   constructor(private node = false) {}
   addEventListener(name: string, fn: (event: any) => void) { this.listeners.set(name, fn); }
   removeEventListener(name: string) { this.listeners.delete(name); }
   setPointerCapture(id: number) { this.captured.add(id); }
   hasPointerCapture(id: number) { return this.captured.has(id); }
   releasePointerCapture(id: number) { this.captured.delete(id); }
-  closest() { return this.node ? this : null; }
+  closest(selector: string) { return this.node || selector === ".video-map-page" ? this : null; }
   fire(name: string, props: Record<string, unknown> = {}) {
     const event = {
       target: this, pointerId: 7, isPrimary: true, button: 0, buttons: 1, clientX: 100, clientY: 100,
@@ -34,7 +38,7 @@ class Target {
 }
 
 // Exercise the actual hook's pointer/capture lifecycle without a DOM dependency.
-function mount() {
+function mount(startVideoDrag?: (target: Element) => ((key: string) => void) | undefined) {
   const canvas = new Target();
   const node = new Target(true);
   const window = new Target();
@@ -59,7 +63,7 @@ function mount() {
   vm.runInNewContext(code, { module, exports: module.exports, window, require: () => react });
   function render(generation = 1, active = true) {
     index = 0;
-    const view = module.exports.useMapPan(generation, active);
+    const view = module.exports.useMapPan(generation, active, startVideoDrag);
     view.canvas.current = canvas as unknown as HTMLDivElement;
     const pending = effects; effects = [];
     pending.forEach((effect) => effect());
@@ -169,4 +173,33 @@ test("pan buttons use the latest offset and cancel a pointer gesture", () => {
   assert.ok(!node.hasPointerCapture(7));
   render().panBy({ x: 0, y: -60 });
   assert.equal(render().offset.y, 0);
+});
+
+test("dragging a video highlights a branch, leaves the camera fixed and submits only on pointer-up", () => {
+  const drops: string[] = [];
+  const { canvas, node, window, render } = mount(() => (key) => drops.push(key));
+  canvas.hit = new Target(true);
+  const begin = () => {
+    canvas.fire("pointerdown", { target: node });
+    canvas.fire("pointermove", { clientX: 180, clientY: 160 });
+    assert.equal(render().dropTarget, "shot-7");
+    assert.equal(render().offset.x, 0);
+  };
+  begin();
+  canvas.fire("pointerup", { clientX: 180, clientY: 160 });
+  assert.deepEqual(drops, ["shot-7"]);
+  assert.ok(canvas.fire("click").stopped);
+  for (const end of ["pointercancel", "lostpointercapture", "blur", "tab"]) {
+    begin();
+    if (end === "blur") window.fire("blur");
+    else if (end === "tab") render(1, false);
+    else canvas.fire(end);
+    canvas.fire("pointerup");
+    assert.equal(render().dropTarget, null);
+    assert.deepEqual(drops, ["shot-7"]);
+  }
+  begin();
+  canvas.hit = null;
+  canvas.fire("pointerup");
+  assert.deepEqual(drops, ["shot-7"], "releasing outside a target cannot write tags");
 });

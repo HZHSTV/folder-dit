@@ -7,10 +7,14 @@ interface Drag {
   origin: Point;
   target: Element;
   moved: boolean;
+  drop?: (key: string) => void;
 }
 
 /** A view-local camera: offsets are screen pixels and have no content bounds. */
-export function useMapPan(projectGeneration?: number, active = true) {
+export function useMapPan(projectGeneration?: number, active = true, startVideoDrag?: (node: Element) => ((key: string) => void) | undefined) {
+  const startDrag = useRef(startVideoDrag);
+  startDrag.current = startVideoDrag;
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
   const canvas = useRef<HTMLDivElement>(null);
   const [offset, setOffset] = useState<Point>({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
@@ -30,6 +34,7 @@ export function useMapPan(projectGeneration?: number, active = true) {
       const previous = drag;
       drag = undefined;
       setDragging(false);
+      setDropTarget(null);
       if (previous?.target.hasPointerCapture(previous.id)) previous.target.releasePointerCapture(previous.id);
     }
     reset.current = () => { finish(); moveTo({ x: 0, y: 0 }); };
@@ -42,8 +47,12 @@ export function useMapPan(projectGeneration?: number, active = true) {
       // Capture on the node when pressed there, so a stationary click still
       // reaches that node. Capture also keeps drags alive outside the canvas.
       const target = (event.target as Element).closest("[data-map-node]") ?? element!;
-      drag = { id: event.pointerId, start: { x: event.clientX, y: event.clientY }, origin: position, target, moved: false };
+      drag = { id: event.pointerId, start: { x: event.clientX, y: event.clientY }, origin: position, target, moved: false, drop: startDrag.current?.(target) };
       target.setPointerCapture(event.pointerId);
+    }
+    function targetAt(event: PointerEvent) {
+      const hit = element!.ownerDocument.elementFromPoint(event.clientX, event.clientY)?.closest("[data-map-drop]");
+      return hit && element!.closest(".video-map-page")?.contains(hit) ? hit.getAttribute("data-map-drop") : null;
     }
     function move(event: PointerEvent) {
       if (!drag || event.pointerId !== drag.id) return;
@@ -54,11 +63,18 @@ export function useMapPan(projectGeneration?: number, active = true) {
       drag.moved = true;
       suppressClick = true;
       setDragging(true);
-      moveTo({ x: drag.origin.x + x, y: drag.origin.y + y });
+      if (drag.drop) setDropTarget(targetAt(event));
+      else moveTo({ x: drag.origin.x + x, y: drag.origin.y + y });
     }
     function up(event: PointerEvent) {
       if (event.pointerId !== drag?.id) return;
+      const drop = drag?.moved && drag.drop;
+      const key = drop ? targetAt(event) : null;
       finish();
+      if (drop && key !== null) drop(key);
+    }
+    function cancelPointer(event: PointerEvent) {
+      if (event.pointerId === drag?.id) finish();
     }
     function click(event: MouseEvent) {
       // Preserve keyboard and accessibility activation after a drag.
@@ -81,8 +97,8 @@ export function useMapPan(projectGeneration?: number, active = true) {
     element.addEventListener("pointerdown", down);
     element.addEventListener("pointermove", move);
     element.addEventListener("pointerup", up);
-    element.addEventListener("pointercancel", up);
-    element.addEventListener("lostpointercapture", up);
+    element.addEventListener("pointercancel", cancelPointer);
+    element.addEventListener("lostpointercapture", cancelPointer);
     element.addEventListener("click", click, true);
     element.addEventListener("wheel", wheel, { passive: false });
     window.addEventListener("blur", finish);
@@ -90,8 +106,8 @@ export function useMapPan(projectGeneration?: number, active = true) {
       element.removeEventListener("pointerdown", down);
       element.removeEventListener("pointermove", move);
       element.removeEventListener("pointerup", up);
-      element.removeEventListener("pointercancel", up);
-      element.removeEventListener("lostpointercapture", up);
+      element.removeEventListener("pointercancel", cancelPointer);
+      element.removeEventListener("lostpointercapture", cancelPointer);
       element.removeEventListener("click", click, true);
       element.removeEventListener("wheel", wheel);
       window.removeEventListener("blur", finish);
@@ -101,5 +117,5 @@ export function useMapPan(projectGeneration?: number, active = true) {
   useEffect(() => { reset.current(); }, [projectGeneration]);
   useEffect(() => { if (!active) cancel.current(); }, [active]);
 
-  return { canvas, offset, dragging, resetPan: () => reset.current(), setPan: (next: Point) => place.current(next), panBy: (delta: Point) => shift.current(delta) };
+  return { canvas, offset, dragging, dropTarget, cancelGesture: () => cancel.current(), resetPan: () => reset.current(), setPan: (next: Point) => place.current(next), panBy: (delta: Point) => shift.current(delta) };
 }

@@ -70,27 +70,26 @@ impl Controller {
     }
 
     /// Apply a normalized shortcut after the view accepts its input/focus state.
-    pub(crate) fn apply_shortcut(&mut self, shortcut: &str) -> bool {
+    pub(crate) fn apply_shortcut(&mut self, shortcut: &str) -> Result<bool, String> {
         if self.apply_range_shortcut(shortcut) {
-            return true;
+            return Ok(true);
         }
         match shortcut {
             "Ctrl+R" | "Cmd+R" => {
                 self.rename_selected();
-                return true;
+                return Ok(true);
             }
             "Ctrl+D" | "Cmd+D" => {
                 self.delete_selected();
-                return true;
+                return Ok(true);
             }
             _ => {}
         }
         let Some(id) = self.model.tags.shortcut_target(shortcut) else {
-            return false;
+            return Ok(false);
         };
         if self.model.project_root.is_none() || self.model.tag_path.is_none() {
-            self.model.message = "请先打开项目，再使用标记快捷键".into();
-            return true;
+            return Err("请先打开项目，再使用标记快捷键".into());
         }
         let Some(path) = self
             .model
@@ -98,10 +97,9 @@ impl Controller {
             .and_then(|index| self.model.items.get(index))
             .map(|item| item.relative_path.clone())
         else {
-            self.model.message = "请先选择一个素材，再使用标记快捷键".into();
-            return true;
+            return Err("请先选择一个素材，再使用标记快捷键".into());
         };
-        self.apply_tag(&path, id);
-        true
+        self.apply_tags(&path, &[id], true)?;
+        Ok(true)
     }
 }

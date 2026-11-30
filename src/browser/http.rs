@@ -353,6 +353,35 @@ fn handle(
             drop(_serial);
             respond_guest_json(request, batch, guest);
         }
+        (Method::Post, "/api/map/search") => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct MapSearch {
+                filters: Value,
+                project_generation: u64,
+                map_revision: String,
+            }
+            let result = body(&mut request).and_then(|body| {
+                let query: MapSearch = serde_json::from_value(body).map_err(|_| "搜索条件无效")?;
+                bridge.search_video_map(
+                    query.filters,
+                    query.project_generation,
+                    &query.map_revision,
+                )
+            });
+            drop(_serial);
+            match result {
+                Ok(indices) => respond_guest_json(request, json!({"indices":indices}), guest),
+                Err(error) => respond_result(
+                    request,
+                    Err(if guest.is_some() {
+                        super::guest::command_error(&error)
+                    } else {
+                        error
+                    }),
+                ),
+            }
+        }
         (Method::Post, "/api/command") => {
             let result =
                 body(&mut request).and_then(|value| execute_command(bridge, &value, guest));
@@ -561,7 +590,13 @@ pub(super) fn execute_command(
     {
         return Err("其他协作者已更新工作区，请等待界面刷新后重试".into());
     }
-    let selection = if selection_command(kind) {
+    // Guests may only edit the shared selection. Pass the same index into the
+    // serial IPC selection guard so a selection change before execution rejects the drop.
+    let guest_map_edit = guest.is_some() && kind == "map_reclassify";
+    if guest_map_edit && command["index"] != value["expectedSelection"] {
+        return Err("请先选择要拖动的视频".into());
+    }
+    let selection = if selection_command(kind) || guest_map_edit {
         let expected = value
             .get("expectedSelection")
             .ok_or("缺少所选素材状态，请刷新界面")?;
@@ -608,6 +643,7 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "video_acceleration"
             | "check_media_tools"
             | "preview_width"
+            | "pause_preview"
             | "toggle_playback"
             | "seek"
             | "source_tape_seek"
@@ -621,6 +657,8 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "clear_label"
             | "trash"
             | "apply_tag"
+            | "apply_tags"
+            | "map_reclassify"
             | "clear_tag"
             | "manual_date"
             | "save_rule"
@@ -651,6 +689,7 @@ fn guest_command_allowed(kind: &str) -> bool {
         "select"
             | "navigate"
             | "filters"
+            | "pause_preview"
             | "toggle_playback"
             | "seek"
             | "source_tape_seek"
@@ -661,6 +700,8 @@ fn guest_command_allowed(kind: &str) -> bool {
             | "generate_label"
             | "clear_label"
             | "apply_tag"
+            | "apply_tags"
+            | "map_reclassify"
             | "clear_tag"
             | "manual_date"
             | "thumbnails"
@@ -674,6 +715,7 @@ fn selection_command(kind: &str) -> bool {
     matches!(
         kind,
         "navigate"
+            | "pause_preview"
             | "toggle_playback"
             | "seek"
             | "step"
@@ -683,6 +725,7 @@ fn selection_command(kind: &str) -> bool {
             | "generate_label"
             | "clear_label"
             | "apply_tag"
+            | "apply_tags"
             | "clear_tag"
             | "manual_date"
             | "trash"
@@ -832,6 +875,7 @@ mod tests {
             "seek",
             "mark",
             "apply_tag",
+            "apply_tags",
             "manual_date",
             "generate_label",
             "clear_label",

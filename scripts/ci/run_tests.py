@@ -44,10 +44,15 @@ ESSENTIAL_TESTS = [
     "ipc::tests::ipc_full_output_does_not_block_shutdown_or_accumulate_replies",
     "ipc::tests::ipc_labels_are_durable_and_leave_source_unchanged",
     "ipc::tests::ipc_rules_respect_reserved_shortcuts_and_cycles",
+    "ipc::tests::tag_names_at_the_utf8_limit_round_trip_and_oversized_edits_preserve_the_saved_rule",
+    "ipc::tests::classification_toggles_only_matching_endpoints_and_keeps_the_selected_media",
+    "ipc::tests::map_entry_and_selection_pause_without_changing_the_autoplay_preference",
+    "ipc::tests::map_reclassification_validates_the_entire_branch_before_persisting_it",
     "ipc::tests::ipc_stale_",
     "ipc::tests::ipc_source_tape_seek_requires_current_revision_and_exposes_aggregate_state",
     "ipc::tests::ipc_filter_expression_validates_atomically_and_omits_absent_expression",
     "ipc::tests::map_revision_tracks_persisted_edits_and_probe_results_not_playback",
+    "ipc::tests::video_map_search_returns_original_video_indices_without_changing_shared_state",
     "video_map::tests::",
 ]
 
