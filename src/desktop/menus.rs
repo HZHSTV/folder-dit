@@ -142,7 +142,7 @@ impl Desktop {
         }
         cx.notify();
     }
-    fn menu_entries(&self, menu: &str) -> Vec<(&'static str, &'static str)> {
+    pub(super) fn menu_entries(&self, menu: &str) -> Vec<(&'static str, &'static str)> {
         let mut entries = match menu {
             "file" => vec![
                 ("open", self.t("Choose project folder…", "选择项目文件夹…")),
@@ -167,6 +167,7 @@ impl Desktop {
             ],
             "settings" => vec![
                 ("preferences", self.t("Preferences…", "偏好设置…")),
+                ("rules", self.t("Tag Settings", "标签设置")),
                 ("video", self.t("Video processing…", "视频处理…")),
                 ("proxy", self.t("Proxy location…", "代理位置…")),
                 ("tools", self.t("FFmpeg tools…", "FFmpeg 工具…")),
@@ -371,7 +372,12 @@ impl Desktop {
                     .child(menu),
             )
     }
-    fn menu_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn menu_action(
+        &mut self,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match action {
             "video-map" => self.switch_page(WorkspacePage::Map, window, cx),
             "workspace-preview" => self.switch_page(WorkspacePage::Preview, window, cx),

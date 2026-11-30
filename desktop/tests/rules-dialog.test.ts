@@ -33,10 +33,11 @@ function mount(importPreset: () => Promise<boolean>, command: (value: unknown) =
   const jsx = (type: string, props: Node["props"]) => ({ type, props });
   const module = { exports: {} as { RulesDialog: (props: unknown) => Node } };
   vm.runInNewContext(component, {
-    module, exports: module.exports, Error,
+    module, exports: module.exports, Error, TextEncoder,
     window: { folder: { importPreset, command, getState: async () => state } },
     require(name: string) {
       const imports: Record<string, unknown> = {
+        "./NamedSelect": { NamedSelect: "Select", namedListbox: () => undefined },
         react, "react/jsx-runtime": { jsx, jsxs: jsx },
         antd: Object.fromEntries(["Alert", "Button", "Input", "InputNumber", "Modal", "Select"].map((name) => [name, name])),
         "@ant-design/icons": {}, "../format": format, "../tagDuplicates": tagDuplicates,
@@ -70,6 +71,19 @@ function mount(importPreset: () => Promise<boolean>, command: (value: unknown) =
   return { type, render, find, name: () => find("Input", "rules-test-name")!.props.value,
     import: () => { find("Button", "导入标签预设…")!.props.onClick(); render(); } };
 }
+
+test("tag name limit counts UTF-8 bytes and preserves an oversized editable draft", () => {
+  const view = mount(async () => false);
+  for (const limit of ["A".repeat(512), "镜".repeat(170) + "AB", "🎥".repeat(128)]) {
+    view.type(limit + "X");
+    assert.equal(view.name(), limit + "X");
+    assert.equal(view.find("Input", "rules-test-name")!.props["aria-invalid"], true);
+    assert.equal(view.find("Button", "保存标签")!.props.disabled, true);
+    view.type(limit);
+    assert.equal(view.find("Input", "rules-test-name")!.props["aria-invalid"], undefined);
+    assert.equal(view.find("Button", "保存标签")!.props.disabled, false);
+  }
+});
 
 test("cancelled and failed preset pickers preserve unsaved tag edits; successful imports reset them", async () => {
   for (const outcome of [false, new Error("Invalid preset"), true]) {

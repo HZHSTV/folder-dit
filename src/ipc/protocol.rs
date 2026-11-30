@@ -63,11 +63,21 @@ pub(super) enum Command {
     CopyVerification {
         enabled: bool,
     },
+    PausePreview,
     Select {
         index: usize,
+        #[serde(default)]
+        preview_paused: bool,
     },
     Navigate {
         forward: bool,
+    },
+    SearchVideoMap {
+        project_generation: u64,
+        map_revision: String,
+        criteria: crate::model::FilterCriteria,
+        #[serde(default)]
+        expression: Option<Box<FilterExpression>>,
     },
     Filters {
         query: String,
@@ -133,12 +143,23 @@ pub(super) enum Command {
     Trash,
     ApplyTag {
         id: u64,
+        #[serde(default)]
+        toggle: bool,
     },
     ApplyTags {
         ids: Vec<u64>,
+        #[serde(default)]
+        toggle: bool,
     },
     ClearTag {
         tree: WireTree,
+    },
+    MapReclassify {
+        index: usize,
+        media_id: Option<i64>,
+        project_generation: u64,
+        expected_revision: String,
+        assignments: Vec<(TagTree, Option<u64>)>,
     },
     ManualDate {
         value: String,

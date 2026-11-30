@@ -28,10 +28,15 @@ pub(crate) struct Update {
     pub images: VecDeque<NativeImage>,
     pub error: Option<String>,
     pub completed: Vec<Value>,
+    pub completed_label: Option<u64>,
 }
 
 enum Request {
     Command(Value),
+    ToggleLabel {
+        sequence: u64,
+        value: Value,
+    },
     Scrub {
         gesture: u64,
         value: Value,
@@ -64,6 +69,19 @@ pub(crate) struct NativeClient {
 impl NativeClient {
     pub fn snapshot(&self, previous: Option<(u64, u64)>) -> Option<((u64, u64), Value)> {
         self.bridge.map_snapshot(previous)
+    }
+
+    pub fn search_video_map(
+        &self,
+        query: &str,
+        project_generation: u64,
+        map_revision: &str,
+    ) -> Result<Vec<usize>, String> {
+        self.bridge.search_video_map(
+            crate::search_query::parse(query)?,
+            project_generation,
+            map_revision,
+        )
     }
 
     pub fn stopped(&self) -> bool {
@@ -128,12 +146,38 @@ impl NativeHost {
             let mut cursor = 0;
             let mut cached_state = Value::Null;
             let mut pending_images = VecDeque::new();
+            let mut last_toggle: Option<(Value, u64)> = None;
             let mut scrub_chain: Option<(u64, Option<Value>)> = None;
             while !bridge.stopping.load(Ordering::Relaxed) {
                 let mut completed = None;
+                let mut completed_label = None;
                 let result = match receiver.recv_timeout(Duration::from_millis(40)) {
+                    Ok(Request::ToggleLabel { sequence, value }) => {
+                        let _serial = bridge.command_gate.lock().unwrap();
+                        let guarded = repeated_toggle_request(&value, last_toggle.as_ref());
+                        let result = http::execute_command(&bridge, &guarded, None);
+                        last_toggle = result
+                            .as_ref()
+                            .ok()
+                            .map(|()| (value, bridge.command_revision.load(Ordering::Acquire)));
+                        if result.is_ok() {
+                            completed_label = Some(sequence);
+                        }
+                        result
+                    }
                     Ok(Request::Command(value)) => {
                         let _serial = bridge.command_gate.lock().unwrap();
+                        if !matches!(
+                            value["command"]["type"].as_str(),
+                            Some(
+                                "thumbnails"
+                                    | "preview_width"
+                                    | "toggle_preview_mute"
+                                    | "preview_volume"
+                            )
+                        ) {
+                            last_toggle = None;
+                        }
                         let result = http::execute_command(&bridge, &value, None);
                         // A picker may replace the project before an already
                         // queued view refresh reaches the backend. Such rejected
@@ -162,6 +206,7 @@ impl NativeHost {
                         result
                     }
                     Ok(Request::Scrub { gesture, value }) => {
+                        last_toggle = None;
                         let _serial = bridge.command_gate.lock().unwrap();
                         // Continue from the exact response to our preceding seek,
                         // never a newer poll that may contain a collaborator's edit.
@@ -190,6 +235,7 @@ impl NativeHost {
                         context,
                         language,
                     }) => {
+                        last_toggle = None;
                         let import_preset = name == "importPreset";
                         dispatch_dialog(&bridge, &actions, name, use_project, context, language)
                             .map(|applied| {
@@ -202,6 +248,7 @@ impl NativeHost {
                         address,
                         generation,
                     }) => {
+                        last_toggle = None;
                         let _serial = bridge.command_gate.lock().unwrap();
                         let result = if let Some(address) = address {
                             if bridge.dialog_open.load(Ordering::Acquire) {
@@ -251,6 +298,9 @@ impl NativeHost {
                     pending_images.pop_front();
                 }
                 let mut update = updates.lock().unwrap();
+                if completed_label.is_some() {
+                    update.completed_label = completed_label;
+                }
                 if let Some(command) = completed {
                     if update.completed.len() == 64 {
                         update.completed.remove(0);
@@ -322,6 +372,18 @@ impl NativeHost {
         self.send(Request::Command(command_context(command, snapshot)))
     }
 
+    pub fn toggle_label(
+        &self,
+        sequence: u64,
+        command: Value,
+        snapshot: &Value,
+    ) -> Result<(), String> {
+        self.send(Request::ToggleLabel {
+            sequence,
+            value: command_context(command, snapshot),
+        })
+    }
+
     pub fn scrub(&self, gesture: u64, command: Value, snapshot: &Value) -> Result<(), String> {
         self.send(Request::Scrub {
             gesture,
@@ -381,6 +443,18 @@ fn retain_poll_state(batch: &mut Value, cached: &mut Value) {
     } else {
         *cached = Value::Null;
     }
+}
+
+// A rapid second press may still carry the first press's pre-edit guard.
+// Advance only from the exact successful local request under the command gate.
+fn repeated_toggle_request(request: &Value, last: Option<&(Value, u64)>) -> Value {
+    let mut next = request.clone();
+    if let Some((original, revision)) = last
+        && original == request
+    {
+        next["commandRevision"] = json!(revision);
+    }
+    next
 }
 
 fn command_context(command: Value, snapshot: &Value) -> Value {
@@ -495,6 +569,30 @@ fn decode_image(value: &Value) -> Option<NativeImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repeated_toggle_can_only_use_its_previous_exact_local_guard() {
+        let first = json!({"command":{"type":"apply_tag","toggle":true,"id":5},
+            "projectGeneration":1,"expectedSelection":3,"commandRevision":8});
+        let previous = (first.clone(), 9);
+        assert_eq!(
+            super::repeated_toggle_request(&first, Some(&previous))["commandRevision"],
+            9
+        );
+        for (key, value) in [
+            ("projectGeneration", json!(2)),
+            ("expectedSelection", json!(4)),
+            ("commandRevision", json!(10)),
+            ("command", json!({"type":"apply_tag","toggle":true,"id":6})),
+        ] {
+            let mut another = first.clone();
+            another[key] = value;
+            assert_eq!(
+                super::repeated_toggle_request(&another, Some(&previous)),
+                another
+            );
+        }
+    }
+
     #[test]
     fn only_obsolete_view_refreshes_are_silent_after_project_changes() {
         let state = json!({"projectGeneration":8});

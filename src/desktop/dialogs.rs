@@ -163,6 +163,40 @@ impl Desktop {
 
     fn settings(&self, cx: &Context<Self>) -> impl IntoElement {
         let mut content = dialog_body();
+        let project_ready =
+            self.state()["projectRoot"].is_string() && self.state()["organizing"] != true;
+        let mut destinations = dialog_row().px_3();
+        for (action, title) in self
+            .menu_entries("settings")
+            .into_iter()
+            .filter(|(action, _)| *action != "preferences")
+        {
+            let enabled = match action {
+                "tools" => self.state()["exporting"] != true && self.state()["organizing"] != true,
+                "video" => {
+                    project_ready
+                        && self.state()["configError"].is_null()
+                        && self.state()["exporting"] != true
+                }
+                _ => project_ready,
+            };
+            destinations = destinations.child(
+                dialog_action(action)
+                    .label(title)
+                    .disabled(!enabled)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.close_panel();
+                        this.menu_action(action, window, cx);
+                        if action == "rules" && this.page == WorkspacePage::Tags {
+                            // The invoking control may belong to the now-hidden Preview page.
+                            // Restore keyboard focus to the selected workspace tab on dismissal.
+                            this.dialog_return = Some(this.page_focus[0].clone());
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        content = content.child(destinations);
         let mut text_size = dialog_row().px_3().child(
             div()
                 .w(rems(88. / 16.))
@@ -593,11 +627,15 @@ impl Desktop {
                 });
                 let rule = rule.clone();
                 let id = rule["id"].as_u64().unwrap_or(0);
-                let row = dialog_action(("rule", id))
-                    .small()
-                    .w_full()
+                let path = self.tag_path(id);
+                let row =
+                    classification::tag_button(
+                        dialog_action(("rule", id)).small(),
+                        &path,
+                        &path,
+                        shortcut,
+                    )
                     .justify_start()
-                    .label(self.tag_path(id))
                     .choice(selected)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.edit_rule(rule.clone(), window, cx)
@@ -615,6 +653,18 @@ impl Desktop {
         }
         let mut editor = div().v_flex().flex_1().min_w_0().p_3().gap_3();
         if self.rule.is_object() {
+            let name_too_long =
+                self.value("name", cx).trim().len() > folder::tagging::MAX_TAG_NAME_BYTES;
+            let name_label = self.t("Name", "名称");
+            let length_error = self.t(
+                "Tag names can use up to 512 UTF-8 bytes.",
+                "标签名称不能超过 512 个 UTF-8 字节",
+            );
+            let accessible_name = if name_too_long {
+                format!("{name_label} · {length_error}")
+            } else {
+                name_label.to_owned()
+            };
             let tree = self.rule["tree"].as_str().unwrap_or("category");
             editor = editor
                 .child(self.t("Tree", "所属树"))
@@ -720,7 +770,10 @@ impl Desktop {
             } else {
                 shortcut.clone().into()
             };
-            editor=editor.child(dialog_field(self.t("Name", "名称"), Input::new(&self.inputs["name"]).aria_label(self.t("Name", "名称")).min_h(rems(36. / 16.))))
+            editor=editor.child(dialog_field(name_label, Input::new(&self.inputs["name"]).aria_label(accessible_name).min_h(rems(36. / 16.))))
+                .when(name_too_long, |editor| editor.child(div().id("tag-name-error").role(Role::Alert)
+                    .aria_live(accesskit::Live::Assertive).aria_label(length_error)
+                    .text_color(cx.theme().danger).child(length_error)))
                 .child(dialog_field(self.t("Shortcut", "快捷键"),
                     div().v_flex().gap_2()
                         .child(div().border_1().when(self.shortcut_capturing, |field| field.border_2()).border_color(if shared { rgb(0xe5484d).into() } else if self.shortcut_capturing { cx.theme().ring } else { rgb(0x888888).into() })
@@ -739,11 +792,11 @@ impl Desktop {
                         .when(shared, |element| element.child(if conflict {
                             self.t("This key is already used in the same dimension.", "同一维度已使用此快捷键，请更换按键。")
                         } else {
-                            self.t("One press applies labels in every matching dimension.", "按一次会应用所有共用快捷键的维度标签。")
+                            self.t("One press toggles matching labels in the open panes.", "按一次会切换已打开维度中共用此快捷键的标签。")
                         }))))
                 .child(dialog_field(self.t("Sort order", "排序顺序"), Input::new(&self.inputs["order"]).aria_label(self.t("Sort order", "排序顺序")).min_h(rems(36. / 16.))))
                 .child(dialog_row()
-                    .child(dialog_action("save-rule").disabled(self.rule_saving.is_some() || conflict).primary().label(self.t("Save tag", "保存标签")).on_click(cx.listener(|this,_,window,cx| {
+                    .child(dialog_action("save-rule").disabled(self.rule_saving.is_some() || conflict || name_too_long).primary().label(self.t("Save tag", "保存标签")).on_click(cx.listener(|this,_,window,cx| {
                         if this.shortcut_capturing { this.finish_shortcut_capture(window, cx); }
                         else { this.save_rule_draft(cx); }
                     })))
@@ -755,7 +808,7 @@ impl Desktop {
                 })));
         }
         dialog_body()
-            .child(self.t("Choose a dimension, then its label. Shared shortcuts apply matching labels in every dimension; app commands use Ctrl/Command.", "先选择维度，再选择标签。共用快捷键会应用各维度中的对应标签；应用操作使用 Ctrl/Command。"))
+            .child(self.t("Focus a dimension pane to use its shortcuts. Shared shortcuts toggle matching labels in open panes. App commands use Ctrl/Command.", "激活维度面板以使用其快捷键。共用快捷键会切换已打开面板中的对应标签。应用操作使用 Ctrl/Command。"))
             .child(dialog_row().gap_2()
                 .child(Input::new(&self.inputs["dimension"]).aria_label(self.t("Dimension name", "维度名称")).min_h(rems(36. / 16.)).flex_1())
                 .child(dialog_action("save-dimension").label(if self.editing_dimension.is_some() { self.t("Save dimension", "保存维度") } else { self.t("Add dimension", "添加维度") }).on_click(cx.listener(|this, _, window, cx| {
@@ -806,7 +859,7 @@ impl Desktop {
         }
         let mut rule = self.rule.clone();
         let name = self.value("name", cx);
-        if name.trim().is_empty() {
+        if name.trim().is_empty() || name.trim().len() > folder::tagging::MAX_TAG_NAME_BYTES {
             return;
         }
         rule["name"] = json!(name.trim());

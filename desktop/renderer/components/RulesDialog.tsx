@@ -1,6 +1,7 @@
 import { useI18n, translateBackend } from "../i18n";
 import { useEffect, useId, useRef, useState } from "react";
-import { Alert, Button, Input, InputNumber, Modal, Select } from "antd";
+import { Alert, Button, Input, InputNumber, Modal } from "antd";
+import { NamedSelect } from "./NamedSelect";
 import { PlusOutlined } from "@ant-design/icons";
 import type { AppState, TagRule, TagTree } from "../../shared/protocol";
 import { sortedRules, tagPath } from "../format";
@@ -82,7 +83,9 @@ export function RulesDialog({
   const shortcutValid =
     !draft.shortcut?.trim() ||
     (draft.shortcut.length <= 32 && /^(Ctrl\+)?(Alt\+)?(Shift\+)?(Cmd\+)?[A-Z0-9](\+[A-Z0-9])*$/.test(draft.shortcut.trim()));
-  const canSave = !saving && !duplicate && Boolean(draft.name.trim()) && !reserved
+  const trimmedName = draft.name.trim();
+  const nameTooLong = trimmedName.length > 512 || new TextEncoder().encode(trimmedName).length > 512;
+  const canSave = !saving && !duplicate && Boolean(trimmedName) && !nameTooLong && !reserved
     && shortcutValid && conflictingRules.length === 0 && !state.tagError;
   async function saveRule(ruleDraft: TagRule = draft) {
     const rule = { ...ruleDraft, name: ruleDraft.name.trim(), shortcut: ruleDraft.shortcut?.trim() || null };
@@ -115,6 +118,7 @@ export function RulesDialog({
           >
             <button
               className="rule-select"
+              title={tagPath(rule.id, state.rules)}
               aria-pressed={draft.id === rule.id}
               style={{
                 paddingLeft:
@@ -128,7 +132,7 @@ export function RulesDialog({
               onClick={() => setDraft({ ...rule })}
             >
               <span>{rule.name}</span>
-              {rule.shortcut && <kbd>{rule.shortcut}</kbd>}
+              {rule.shortcut && <kbd>({rule.shortcut})</kbd>}
             </button>
             <Button
               size="small"
@@ -145,9 +149,9 @@ export function RulesDialog({
   return (
     <div className="tag-settings-page">
       <h1>{locale === "en" ? "Tag Settings" : "标签设置"}</h1>
-      <p className="dialog-help">{locale === "en" ? "Create dimensions in any order. A shortcut must be bound in the active dimension to fire; matching keys in other dimensions apply together. App commands use Ctrl/Command." : "按需创建维度。快捷键须绑定在当前维度才会触发；其他维度中的相同按键会一起应用。应用操作使用 Ctrl/Command。"}</p>
+      <p className="dialog-help">{locale === "en" ? "Focus a dimension pane to use its shortcuts. Shared shortcuts toggle matching labels in open panes. App commands use Ctrl/Command." : "激活维度面板以使用其快捷键。共用快捷键会切换已打开面板中的对应标签。应用操作使用 Ctrl/Command。"}</p>
       <div className="dimension-editor">
-        <Select disabled={saving} aria-label={locale === "en" ? "Edit dimension" : "编辑维度"} value={dimensionEdit?.id ?? "new"} options={[{ value: "new", label: locale === "en" ? "New dimension" : "新建维度" }, ...state.dimensions.map((d) => ({ value: d.id, label: d.name }))]} onChange={(value) => { const d = state.dimensions.find((d) => d.id === value); setDimensionEdit(d ? { id: d.id, order: d.order, revision: state.rulesRevision } : null); setDimensionName(d?.name ?? ""); }} />
+        <NamedSelect disabled={saving} aria-label={locale === "en" ? "Edit dimension" : "编辑维度"} value={dimensionEdit?.id ?? "new"} options={[{ value: "new", label: locale === "en" ? "New dimension" : "新建维度" }, ...state.dimensions.map((d) => ({ value: d.id, label: d.name }))]} onChange={(value) => { const d = state.dimensions.find((d) => d.id === value); setDimensionEdit(d ? { id: d.id, order: d.order, revision: state.rulesRevision } : null); setDimensionName(d?.name ?? ""); }} />
         <Input disabled={saving} aria-label={locale === "en" ? "Dimension name" : "维度名称"} placeholder={locale === "en" ? "Day, Sport, Athlete…" : "日期、运动、运动员…"} value={dimensionName} onChange={(e) => setDimensionName(e.target.value)} maxLength={128} />
         <Button disabled={saving || !dimensionName.trim()} onClick={() => { void perform(async () => {
           await window.folder.command({ type: "save_dimension", id: dimensionEdit?.id ?? null, name: dimensionName, order: dimensionEdit?.order ?? state.dimensions.length, expectedRevision: dimensionEdit?.revision ?? state.rulesRevision });
@@ -165,7 +169,7 @@ export function RulesDialog({
         </div>
         <div className="rule-editor">
           <h2>{draft.id ? t("编辑标签") : t("新建标签")}</h2>
-          <label htmlFor={`${fields}-tree`}>{t("所属树")}<Select id={`${fields}-tree`}
+          <label htmlFor={`${fields}-tree`}>{t("所属树")}<NamedSelect id={`${fields}-tree`} aria-label={t("所属树")}
               value={draft.tree}
               disabled={draft.id !== 0}
               options={state.dimensions.map((d) => ({ value: d.id, label: d.name }))}
@@ -173,13 +177,19 @@ export function RulesDialog({
             />
           </label>
           <label htmlFor={`${fields}-name`}>{t("名称")}<Input id={`${fields}-name`} required
+              status={nameTooLong ? "error" : undefined}
+              aria-invalid={nameTooLong || undefined}
+              aria-describedby={nameTooLong ? `${fields}-name-error` : undefined}
               value={draft.name}
               onChange={(event) => update({ name: event.target.value })}
             />
           </label>
+          {nameTooLong && <p id={`${fields}-name-error`} className="inline-error" role="alert">
+            {translateBackend("标签名称不能超过 512 个 UTF-8 字节", locale)}
+          </p>}
           {duplicate && <Alert type="warning" title={t("该位置已存在同名标签")}
             action={<Button size="small" onClick={() => setDraft({ ...duplicate })}>{t("编辑已有标签")}</Button>} />}
-          <label htmlFor={`${fields}-parent`}>{t("上级标签")}<Select id={`${fields}-parent`}
+          <label htmlFor={`${fields}-parent`}>{t("上级标签")}<NamedSelect id={`${fields}-parent`} aria-label={t("上级标签")}
               value={draft.parent ?? 0}
               options={[
                 { value: 0, label: t("根标签") },
@@ -246,7 +256,7 @@ export function RulesDialog({
                 onClick={() => {
                   const cleared = { ...draft, shortcut: null };
                   update({ shortcut: null });
-                  if (draft.shortcut && draft.name.trim() && !duplicate && !state.tagError) {
+                  if (draft.shortcut && trimmedName && !nameTooLong && !duplicate && !state.tagError) {
                     void perform(() => saveRule(cleared));
                   }
                 }}>{t("清除快捷键")}</Button>
@@ -258,7 +268,7 @@ export function RulesDialog({
             })}
             description={conflictingRules.length
               ? t("同一维度只能有一个标签使用此快捷键，请更换按键。")
-              : t("不同维度共用快捷键时，按一次会同时应用这些标签。")}
+              : t("按一次会切换已打开维度中共用此快捷键的标签。")}
           />}
           {(reserved || !shortcutValid) && (
             <Alert id={`${fields}-shortcut-error`}

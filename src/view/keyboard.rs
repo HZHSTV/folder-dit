@@ -67,7 +67,11 @@ impl FolderApp {
                 self.controller.step_video_frame(forward, &repaint(context));
             }
         }
-        if context.wants_keyboard_input() && !timeline_focused {
+        let classification_focused = self
+            .view
+            .classification_focus
+            .is_some_and(|id| context.memory(|memory| memory.has_focus(id)));
+        if context.wants_keyboard_input() && !timeline_focused && !classification_focused {
             return;
         }
         let shortcuts: Vec<String> = context.input(|input| {
@@ -90,35 +94,25 @@ impl FolderApp {
                 })
                 .collect()
         });
-        let active_dimension = self.active_dimension();
+        self.sync_classification_selection();
         for shortcut in shortcuts {
             if timeline_focused && self.controller.apply_range_shortcut(&shortcut) {
                 return;
             }
             if !folder::tagging::is_reserved_shortcut(&shortcut) {
-                if self
-                    .controller
-                    .model
-                    .tags
-                    .shortcut_target_in(active_dimension, &shortcut)
-                    .is_some()
-                    && let Some(path) = self
-                        .controller
-                        .model
-                        .selected
-                        .and_then(|i| self.controller.model.items.get(i))
-                        .map(|v| v.relative_path.clone())
-                {
-                    let ids = self.controller.model.tags.shortcut_targets(&shortcut);
-                    if let Err(error) = self.controller.apply_tags(&path, &ids) {
-                        self.controller.model.message = error;
-                    }
+                if self.toggle_label_shortcut(&shortcut) {
                     return;
                 }
                 continue;
             }
-            if self.controller.apply_shortcut(&shortcut) {
-                return;
+            self.view.last_label_shortcut = None;
+            match self.controller.apply_shortcut(&shortcut) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(error) => {
+                    self.controller.model.message = error;
+                    return;
+                }
             }
         }
         if timeline_focused {
@@ -127,9 +121,13 @@ impl FolderApp {
         let (next, previous) = context.input(|input| {
             (
                 input.key_pressed(egui::Key::ArrowDown)
-                    || (input.key_pressed(egui::Key::Enter) && !input.modifiers.shift),
+                    || (!classification_focused
+                        && input.key_pressed(egui::Key::Enter)
+                        && !input.modifiers.shift),
                 input.key_pressed(egui::Key::ArrowUp)
-                    || (input.key_pressed(egui::Key::Enter) && input.modifiers.shift),
+                    || (!classification_focused
+                        && input.key_pressed(egui::Key::Enter)
+                        && input.modifiers.shift),
             )
         });
         if !next && !previous {

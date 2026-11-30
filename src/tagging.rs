@@ -4,6 +4,8 @@ use std::fs;
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 
+pub const MAX_TAG_NAME_BYTES: usize = 512;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TagTree {
     Category,
@@ -563,6 +565,9 @@ impl TagStore {
 
     pub fn upsert(&mut self, mut rule: TagRule) -> Result<u64, String> {
         rule.name = rule.name.trim().to_owned();
+        if rule.name.len() > MAX_TAG_NAME_BYTES {
+            return Err("标签名称不能超过 512 个 UTF-8 字节".into());
+        }
         if self.rules.iter().any(|existing| {
             existing.id != rule.id
                 && existing.tree == rule.tree
@@ -1020,7 +1025,7 @@ impl TagStore {
             || rules.iter().any(|rule| {
                 rule.id == 0
                     || rule.id > 9_007_199_254_740_991
-                    || rule.name.len() > 512
+                    || rule.name.len() > MAX_TAG_NAME_BYTES
                     || rule.name.chars().any(char::is_control)
                     || rule.shortcut.as_ref().is_some_and(|key| key.len() > 32)
             })

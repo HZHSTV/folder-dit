@@ -1,15 +1,18 @@
 //! Native Video Map workspace page, also used by the isolated demo window.
+mod search;
 use super::colors::{ChoiceButton, ui_color};
+use super::search::{CompletionState, SearchCompletionView};
 #[cfg(feature = "video-map-prototype")]
 use super::{Quit, icons::DesktopAssets, workspace::apply_theme};
-use crate::controller::video_map::VideoMapController;
+use crate::controller::video_map::{MapDragSource, VideoMapController};
 use folder::video_map::{Change, MapNode, NodeKind, Snapshot};
 use gpui::{prelude::*, *};
 use gpui_component::{
     button::*,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
     *,
 };
+use search::MapSearch;
 use std::{
     collections::{HashMap, HashSet},
     sync::atomic::{AtomicBool, Ordering},
@@ -30,7 +33,7 @@ static QUITTING: AtomicBool = AtomicBool::new(false);
 enum MapCommand {
     Loading,
     Idle,
-    Select,
+    Pending,
     Edit(Change),
 }
 
@@ -53,6 +56,26 @@ impl MapCommand {
             Self::Edit(change) => Some(change),
             _ => None,
         })
+    }
+}
+
+#[derive(Clone)]
+struct DraggedVideo {
+    source: MapDragSource,
+    epoch: u64,
+    title: String,
+}
+
+impl Render for DraggedVideo {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .bg(cx.theme().accent)
+            .border_1()
+            .border_color(cx.theme().primary)
+            .child(self.title.clone())
     }
 }
 
@@ -126,6 +149,22 @@ struct PlacedNode {
     x: f32,
     y: f32,
     parent: Option<usize>,
+}
+
+fn project_drop_branch<'a>(
+    mut node: &'a PlacedNode,
+    nodes: &'a [PlacedNode],
+) -> Option<Vec<(String, Option<u64>)>> {
+    let mut branch = Vec::new();
+    while let NodeKind::Group { dimension, value } = &node.node.kind {
+        branch.push((
+            dimension.clone(),
+            value.as_ref().map(|v| v.parse::<u64>()).transpose().ok()?,
+        ));
+        node = nodes.get(node.parent?)?;
+    }
+    branch.reverse();
+    Some(branch)
 }
 
 fn layout(root: &MapNode, collapsed: &HashSet<String>) -> (Vec<PlacedNode>, f32, f32) {
@@ -267,12 +306,22 @@ pub(super) struct VideoMapView {
     project_generation: Option<u64>,
     tree: Option<MapNode>,
     order: Vec<String>,
+    hide_unlabeled: bool,
+    search: MapSearch,
+    search_input: Entity<InputState>,
+    search_completion: CompletionState,
+    active: bool,
+    search_help: bool,
+    show_applied_search: bool,
+    fit_after_filter: bool,
     selected: String,
     editing_dimension: String,
     dimension_input: Entity<InputState>,
     value_input: Entity<InputState>,
     collapsed: HashSet<String>,
     pan: MapPan,
+    drag_epoch: u64,
+    dragging_video: bool,
     zoom: f32,
     ui_scale: f32,
     controls_height: Pixels,
@@ -286,9 +335,20 @@ pub(super) struct VideoMapView {
 }
 
 impl VideoMapView {
-    pub(super) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
-        if !active && self.pan.finish() {
+    pub(super) fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = active;
+        if !active {
+            self.dismiss_search_completion(cx);
+            self.cancel_gesture(window, cx);
             cx.notify();
+        }
+    }
+
+    fn cancel_gesture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drag_epoch = self.drag_epoch.wrapping_add(1);
+        self.pan.finish();
+        if std::mem::take(&mut self.dragging_video) {
+            cx.stop_active_drag(window);
         }
     }
 
@@ -307,6 +367,10 @@ impl VideoMapView {
         self.value_input.update(cx, |input, cx| {
             input.set_placeholder(value_placeholder, window, cx)
         });
+        let search_placeholder = self.t("Search Video Map", "搜索视频地图");
+        self.search_input.update(cx, |input, cx| {
+            input.set_placeholder(search_placeholder, window, cx)
+        });
         cx.notify();
     }
 
@@ -316,6 +380,36 @@ impl VideoMapView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(if english {
+                "Search Video Map"
+            } else {
+                "搜索视频地图"
+            })
+        });
+        cx.subscribe_in(
+            &search_input,
+            window,
+            |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.search_enter(window, cx),
+                InputEvent::Change => {
+                    this.sync_applied_hint(cx);
+                    if this.refresh_search_completion(window, cx) {
+                        cx.notify();
+                    }
+                }
+                InputEvent::Focus => {
+                    if this.refresh_search_completion(window, cx) {
+                        cx.notify();
+                    }
+                }
+                InputEvent::Blur => {
+                    this.dismiss_search_completion(cx);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         let mut view = Self {
             controller,
             snapshot: None,
@@ -323,6 +417,14 @@ impl VideoMapView {
             project_generation: None,
             tree: None,
             order: vec!["day".into(), "sport".into()],
+            hide_unlabeled: false,
+            search: MapSearch::default(),
+            search_input,
+            search_completion: CompletionState::default(),
+            active: false,
+            search_help: false,
+            show_applied_search: false,
+            fit_after_filter: false,
             selected: "clip01".into(),
             editing_dimension: "sport".into(),
             dimension_input: cx.new(|cx| {
@@ -341,6 +443,8 @@ impl VideoMapView {
             }),
             collapsed: HashSet::new(),
             pan: MapPan::default(),
+            drag_epoch: 0,
+            dragging_video: false,
             zoom: DEFAULT_ZOOM,
             ui_scale: 1.,
             controls_height: px(64.),
@@ -373,7 +477,8 @@ impl VideoMapView {
     }
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !window.is_window_active() && self.pan.finish() {
+        if !window.is_window_active() && (self.dragging_video || self.pan.drag.is_some()) {
+            self.cancel_gesture(window, cx);
             cx.notify();
         }
         if QUIT_REQUESTED.load(Ordering::Acquire) {
@@ -412,6 +517,14 @@ impl VideoMapView {
                         let generation = state["projectGeneration"].as_u64();
                         if generation != self.project_generation {
                             self.project_generation = generation;
+                            self.hide_unlabeled = false;
+                            self.search = MapSearch::default();
+                            self.search_completion.reset();
+                            self.search_help = false;
+                            self.show_applied_search = false;
+                            self.search_input
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                            self.fit_after_filter = false;
                             self.order = snapshot
                                 .dimensions
                                 .iter()
@@ -426,6 +539,8 @@ impl VideoMapView {
                             self.collapsed.clear();
                             self.pan = MapPan::default();
                         }
+                        self.search
+                            .update_revision(state["mapRevision"].as_str().unwrap_or_default());
                         self.selected = state["items"]
                             .as_array()
                             .into_iter()
@@ -470,12 +585,42 @@ impl VideoMapView {
             }
             cx.notify();
         }
+        while let Ok(result) = self.controller.searches.try_recv() {
+            let Some(refit) = self.search.accept(result, self.project_generation) else {
+                continue;
+            };
+            if refit {
+                self.sync_applied_hint(cx);
+                self.cancel_gesture(window, cx);
+                self.fit_after_filter = true;
+                self.error = None;
+            }
+            self.rebuild();
+            cx.notify();
+        }
+        self.dispatch_search();
+        if self.active && self.refresh_search_completion(window, cx) {
+            cx.notify();
+        }
     }
 
     fn rebuild(&mut self) {
+        if !self.search.applied.is_empty() && self.search.matches.is_none() {
+            self.tree = None;
+            return;
+        }
         if let Some(snapshot) = &self.snapshot {
-            match snapshot.tree(&self.order) {
-                Ok(tree) => self.tree = Some(tree),
+            match snapshot.project_tree(
+                &self.order,
+                self.hide_unlabeled,
+                self.search.matches.as_ref(),
+            ) {
+                Ok(tree) => {
+                    if (self.hide_unlabeled || !self.search.applied.is_empty()) && tree.count == 0 {
+                        self.fit_after_filter = true;
+                    }
+                    self.tree = Some(tree);
+                }
                 Err(error) => {
                     self.tree = None;
                     self.error = Some(error);
@@ -485,9 +630,17 @@ impl VideoMapView {
     }
 
     fn set_order(&mut self, order: Vec<String>, cx: &mut Context<Self>) {
+        if !self.search.applied.is_empty() && self.search.matches.is_none() {
+            self.order = order;
+            self.collapsed.clear();
+            self.pan = MapPan::default();
+            cx.notify();
+            return;
+        }
         if let Some(snapshot) = &self.snapshot {
-            match snapshot.tree(&order) {
+            match snapshot.project_tree(&order, self.hide_unlabeled, self.search.matches.as_ref()) {
                 Ok(tree) => {
+                    self.drag_epoch = self.drag_epoch.wrapping_add(1);
                     self.order = order;
                     self.tree = Some(tree);
                     self.collapsed.clear();
@@ -570,13 +723,17 @@ impl VideoMapView {
             .snapshot
             .as_ref()
             .map(|s| {
-                format!(
-                    "{} {} · {} {}",
-                    s.videos.len(),
-                    self.t("videos", "个视频"),
-                    s.dimensions.len(),
-                    self.t("dimensions", "个维度")
-                )
+                let dimensions =
+                    format!("{} {}", s.dimensions.len(), self.t("dimensions", "个维度"));
+                let count = if self.hide_unlabeled || !self.search.applied.is_empty() {
+                    self.tree.as_ref().map(|tree| tree.count)
+                } else {
+                    Some(s.videos.len())
+                };
+                match count {
+                    Some(count) => format!("{count} {} · {dimensions}", self.t("videos", "个视频")),
+                    None => dimensions,
+                }
             })
             .unwrap_or_else(|| self.t("Opening graph…", "正在打开图数据库…").into());
         div()
@@ -653,7 +810,12 @@ impl VideoMapView {
                         self.order_preset(true).1,
                         cx,
                     ))
-                    .child(self.preset("all-videos", self.t("All videos", "所有视频"), vec![], cx)),
+                    .child(self.preset(
+                        "all-videos",
+                        self.t("Ungroup videos", "取消视频分组"),
+                        vec![],
+                        cx,
+                    )),
             )
     }
 
@@ -881,6 +1043,43 @@ impl VideoMapView {
             .child(text.into())
     }
 
+    fn drop_on_branch(
+        &mut self,
+        drag: &DraggedVideo,
+        branch: &[(String, Option<u64>)],
+        cx: &mut Context<Self>,
+    ) {
+        if self.command.pending() || self.closing || drag.epoch != self.drag_epoch {
+            return;
+        }
+        match self
+            .controller
+            .reclassify(drag.source.clone(), branch.to_vec())
+        {
+            Ok(()) => self.command = MapCommand::Pending,
+            Err(error) => self.error = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn drop_target(
+        &self,
+        element: Stateful<Div>,
+        branch: Vec<(String, Option<u64>)>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        element
+            .drag_over::<DraggedVideo>(|style, _, _, cx| {
+                style
+                    .border_2()
+                    .border_color(cx.theme().primary)
+                    .bg(cx.theme().accent)
+            })
+            .on_drop(cx.listener(move |this, drag: &DraggedVideo, _, cx| {
+                this.drop_on_branch(drag, &branch, cx)
+            }))
+    }
+
     fn inspector(&self, compact: bool, cx: &Context<Self>) -> AnyElement {
         let mut content = div()
             .v_flex()
@@ -896,7 +1095,7 @@ impl VideoMapView {
                         .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if self.controller.is_project() { self.t("Switch to Preview to play this video", "切换到预览页面播放此视频") } else { self.t("Synthetic metadata · no playback", "模拟元数据 · 无视频播放") })))
                     .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if self.controller.is_project() { self.t("Choose a label in each dimension, or leave it unassigned. Changes are saved to this project.", "每个维度可选择一个标签，也可留空。更改保存在当前项目中。") } else { self.t("Click values to assign or remove them. Every dimension is optional; multiple values are allowed.", "点击值以添加或移除。所有维度均为可选，支持多个值。") }));
             for (dimension_index, dimension) in snapshot.dimensions.iter().enumerate() {
-                let mut values = div().flex().flex_wrap().gap_1();
+                let mut values = div().flex().min_w_0().flex_wrap().gap_1();
                 for (value_index, value) in dimension.values.iter().enumerate() {
                     let assigned = video
                         .assignments
@@ -908,18 +1107,65 @@ impl VideoMapView {
                         value: value.id.clone(),
                         assigned: !assigned,
                     };
-                    values = values.child(
-                        Button::new(SharedString::from(format!(
-                            "assign-{dimension_index}-{value_index}"
+                    let button = Button::new(SharedString::from(format!(
+                        "assign-{dimension_index}-{value_index}"
+                    )))
+                    .label(value.label.clone())
+                    .tooltip(value.label.clone())
+                    .min_w_0()
+                    .max_w(relative(1.))
+                    .small()
+                    .choice(assigned)
+                    .disabled(self.command.pending())
+                    .on_click(cx.listener(move |this, _, _, cx| this.submit(change.clone(), cx)));
+                    let target = div()
+                        .id(SharedString::from(format!(
+                            "label-drop-{dimension_index}-{value_index}"
                         )))
-                        .label(value.label.clone())
-                        .small()
-                        .choice(assigned)
-                        .disabled(self.command.pending())
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.submit(change.clone(), cx)),
-                        ),
+                        .min_w_0()
+                        .max_w(relative(1.))
+                        .child(button);
+                    values = values.child(
+                        if self.controller.is_project()
+                            && let Ok(id) = value.id.parse::<u64>()
+                        {
+                            self.drop_target(target, vec![(dimension.id.clone(), Some(id))], cx)
+                        } else {
+                            target
+                        },
                     );
+                }
+                if self.controller.is_project() {
+                    let assigned = video
+                        .assignments
+                        .get(&dimension.id)
+                        .and_then(|ids| ids.last());
+                    let clear = assigned.map(|value| Change::Assign {
+                        video: video.id.clone(),
+                        dimension: dimension.id.clone(),
+                        value: value.clone(),
+                        assigned: false,
+                    });
+                    let button = Button::new(("clear-map-label", dimension_index))
+                        .accessibility_label(format!(
+                            "{} · {}",
+                            self.t("Clear dimension", "清除该维度"),
+                            dimension.name
+                        ))
+                        .label(self.t("Clear dimension", "清除该维度"))
+                        .small()
+                        .disabled(clear.is_none() || self.command.pending())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(change) = &clear {
+                                this.submit(change.clone(), cx);
+                            }
+                        }));
+                    let target = div().id(("clear-map-drop", dimension_index)).child(button);
+                    values = values.child(self.drop_target(
+                        target,
+                        vec![(dimension.id.clone(), None)],
+                        cx,
+                    ));
                 }
                 if dimension.values.is_empty() {
                     values = values.child(
@@ -931,6 +1177,9 @@ impl VideoMapView {
                 }
                 content = content.child(
                     div()
+                        .id(("map-inspector-dimension", dimension_index))
+                        .role(Role::Group)
+                        .aria_label(dimension.name.clone())
                         .v_flex()
                         .gap_2()
                         .child(
@@ -1002,7 +1251,39 @@ impl VideoMapView {
                 .child(self.t("Preparing video map…", "正在准备视频地图…"))
                 .into_any_element();
         };
+        if tree.count == 0 {
+            self.node_focus.clear();
+            let empty = if !self.search.applied.is_empty()
+                && self.snapshot.as_ref().is_some_and(|s| !s.videos.is_empty())
+            {
+                self.t(
+                    "No videos match the current map filters",
+                    "没有视频符合当前地图筛选条件",
+                )
+            } else if self.hide_unlabeled
+                && self.snapshot.as_ref().is_some_and(|s| !s.videos.is_empty())
+            {
+                self.t("No labeled videos to show", "没有可显示的已标记视频")
+            } else {
+                self.t("No videos to show", "没有可显示的视频")
+            };
+            return div()
+                .id("map-filter-empty")
+                .role(Role::Status)
+                .aria_label(empty)
+                .aria_live(accesskit::Live::Polite)
+                .flex_1()
+                .h_flex()
+                .items_center()
+                .justify_center()
+                .child(empty)
+                .into_any_element();
+        }
         let (nodes, width, height) = layout(tree, &self.collapsed);
+        if self.fit_after_filter && self.map_size.width > px(0.) && self.map_size.height > px(0.) {
+            self.fit_after_filter = false;
+            self.fit_layout(width, height);
+        }
         self.node_focus
             .retain(|key, _| nodes.iter().any(|node| node.node.key == *key));
         for node in &nodes {
@@ -1059,7 +1340,7 @@ impl VideoMapView {
                 .absolute()
                 .size_full(),
             );
-        for placed in nodes {
+        for placed in &nodes {
             let (title, subtitle, selected) = match &placed.node.kind {
                 NodeKind::Root => (
                     self.project_title(),
@@ -1070,17 +1351,26 @@ impl VideoMapView {
                     ),
                     false,
                 ),
-                NodeKind::Group { dimension, value } => (
-                    value
-                        .clone()
-                        .unwrap_or_else(|| self.t("Unassigned", "未分配").into()),
-                    format!(
-                        "{dimension} · {} {}",
-                        placed.node.count,
-                        self.t("videos", "个视频")
-                    ),
-                    false,
-                ),
+                NodeKind::Group { dimension, value } => {
+                    let d = self
+                        .snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.dimension(dimension));
+                    let label = value
+                        .as_ref()
+                        .and_then(|id| d?.values.iter().find(|v| &v.id == id))
+                        .map(|v| v.label.clone());
+                    (
+                        label.unwrap_or_else(|| self.t("Unassigned", "未分配").into()),
+                        format!(
+                            "{} · {} {}",
+                            d.map_or(dimension.as_str(), |d| d.name.as_str()),
+                            placed.node.count,
+                            self.t("videos", "个视频")
+                        ),
+                        false,
+                    )
+                }
                 NodeKind::Video(id) => {
                     let video = self
                         .snapshot
@@ -1107,77 +1397,119 @@ impl VideoMapView {
             } else {
                 "− "
             };
-            map = map.child(
-                div()
-                    .id(SharedString::from(key.clone()))
-                    .role(Role::Button)
-                    .aria_label(format!("{title}, {subtitle}"))
-                    .when(!leaf, |node| {
-                        node.aria_expanded(!self.collapsed.contains(&key))
-                    })
-                    .track_focus(&self.node_focus[&key].0)
-                    .when(leaf, |node| {
-                        node.aria_toggled(if selected {
-                            accesskit::Toggled::True
-                        } else {
-                            accesskit::Toggled::False
-                        })
-                    })
-                    .absolute()
-                    .left(px(placed.x * zoom))
-                    .top(px(placed.y * zoom))
-                    .w(px(CARD_WIDTH * zoom))
-                    .h(px(CARD_HEIGHT * zoom))
-                    .px(px(10. * zoom))
-                    .v_flex()
-                    .justify_center()
-                    .gap(px(3. * zoom))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(if selected {
-                        cx.theme().primary
+            let mut card = div()
+                .id(SharedString::from(key.clone()))
+                .role(Role::Button)
+                .aria_label(format!("{title}, {subtitle}"))
+                .when(!leaf, |node| {
+                    node.aria_expanded(!self.collapsed.contains(&key))
+                })
+                .track_focus(&self.node_focus[&key].0)
+                .when(leaf, |node| {
+                    node.aria_toggled(if selected {
+                        accesskit::Toggled::True
                     } else {
-                        ui_color("border-strong", cx)
+                        accesskit::Toggled::False
                     })
-                    .when(selected, |node| node.border_2())
-                    .focus_visible(|style| style.border_2().border_color(cx.theme().ring))
-                    .bg(if selected {
-                        cx.theme().accent
-                    } else if leaf {
-                        cx.theme().background
-                    } else {
-                        cx.theme().secondary
-                    })
-                    .cursor(if self.pan.dragging() {
-                        CursorStyle::ClosedHand
-                    } else if leaf && self.command.pending() {
-                        CursorStyle::Arrow
-                    } else {
-                        CursorStyle::PointingHand
-                    })
-                    .when(!selected, |node| {
-                        node.hover(|style| style.bg(cx.theme().secondary_hover))
-                    })
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(12. * zoom))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{marker}{title}")),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(10. * zoom))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(subtitle),
-                    )
-                    .on_click(cx.listener(move |this, event, _, cx| {
-                        if !matches!(event, ClickEvent::Mouse(_)) || !this.pan.suppress_click {
-                            this.activate_node(&kind, &key, cx);
+                })
+                .absolute()
+                .left(px(placed.x * zoom))
+                .top(px(placed.y * zoom))
+                .w(px(CARD_WIDTH * zoom))
+                .h(px(CARD_HEIGHT * zoom))
+                .px(px(10. * zoom))
+                .v_flex()
+                .justify_center()
+                .gap(px(3. * zoom))
+                .rounded_md()
+                .border_1()
+                .border_color(if selected {
+                    cx.theme().primary
+                } else {
+                    ui_color("border-strong", cx)
+                })
+                .when(selected, |node| node.border_2())
+                .focus_visible(|style| style.border_2().border_color(cx.theme().ring))
+                .bg(if selected {
+                    cx.theme().accent
+                } else if leaf {
+                    cx.theme().background
+                } else {
+                    cx.theme().secondary
+                })
+                .cursor(if self.pan.dragging() {
+                    CursorStyle::ClosedHand
+                } else if leaf && self.command.pending() {
+                    CursorStyle::Arrow
+                } else {
+                    CursorStyle::PointingHand
+                })
+                .when(!selected, |node| {
+                    node.hover(|style| style.bg(cx.theme().secondary_hover))
+                })
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(12. * zoom))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{marker}{title}")),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(10. * zoom))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(subtitle),
+                )
+                .on_click(cx.listener(move |this, event, _, cx| {
+                    if !matches!(event, ClickEvent::Mouse(_)) || !this.pan.suppress_click {
+                        this.activate_node(&kind, &key, cx);
+                    }
+                }));
+            if self.controller.is_project()
+                && !self.command.pending()
+                && let Some(context) = &self.project_state
+            {
+                match &placed.node.kind {
+                    NodeKind::Video(id) => {
+                        let source = MapDragSource {
+                            video: id.clone(),
+                            generation: context["state"]["projectGeneration"].as_u64().unwrap_or(0),
+                            revision: context["state"]["mapRevision"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .into(),
+                        };
+                        let view = cx.weak_entity();
+                        card = card
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.pan.suppress_click = false;
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .on_drag(
+                                DraggedVideo {
+                                    source,
+                                    epoch: self.drag_epoch,
+                                    title,
+                                },
+                                move |drag, _, _, cx| {
+                                    let _ = view.update(cx, |this, _| this.dragging_video = true);
+                                    cx.new(|_| drag.clone())
+                                },
+                            );
+                    }
+                    NodeKind::Group { .. } => {
+                        if let Some(branch) = project_drop_branch(placed, &nodes) {
+                            card = self.drop_target(card, branch, cx);
                         }
-                    })),
-            );
+                    }
+                    NodeKind::Root => {}
+                }
+            }
+            map = map.child(card);
         }
         let entity = cx.entity().clone();
         let on_move = cx.listener(|this, event: &MouseMoveEvent, _, cx| {
@@ -1191,8 +1523,11 @@ impl VideoMapView {
             }
         });
         let on_up = cx.listener(|this, event: &MouseUpEvent, _, cx| {
-            if event.button == MouseButton::Left && this.pan.finish() {
-                cx.notify();
+            if event.button == MouseButton::Left {
+                this.dragging_video = false;
+                if this.pan.finish() {
+                    cx.notify();
+                }
             }
         });
         div()
@@ -1258,7 +1593,20 @@ impl VideoMapView {
             }))
             .child(
                 canvas(
-                    move |bounds, _, cx| entity.update(cx, |this, _| this.map_size = bounds.size),
+                    move |bounds, window, cx| {
+                        entity.update(cx, |this, _| {
+                            this.map_size = bounds.size;
+                            if this.fit_after_filter
+                                && bounds.size.width > px(0.)
+                                && bounds.size.height > px(0.)
+                            {
+                                let entity = entity.clone();
+                                window.on_next_frame(move |_, cx| {
+                                    entity.update(cx, |_, cx| cx.notify())
+                                });
+                            }
+                        })
+                    },
                     move |_, _, window, _| {
                         // Window listeners retain a gesture beyond the canvas bounds,
                         // including when the entire graph has been dragged offscreen.
@@ -1294,7 +1642,7 @@ impl VideoMapView {
                 {
                     Err(error) => self.error = Some(error),
                     Ok(()) if self.controller.is_project() => {
-                        self.command = MapCommand::Select;
+                        self.command = MapCommand::Pending;
                     }
                     Ok(()) => self.selected = id.clone(),
                 }
@@ -1319,24 +1667,27 @@ impl VideoMapView {
     fn fit_view(&mut self) {
         if let Some(tree) = &self.tree {
             let (_, width, height) = layout(tree, &self.collapsed);
-            let available_width = f32::from(self.map_size.width);
-            // Leave space beneath the graph for the floating controls.
-            let available_height = (f32::from(self.map_size.height)
-                - self.controls_height.as_f32()
-                - 32. * self.ui_scale)
-                .max(1.);
-            self.zoom = ((available_width - 32.).max(1.) / width)
-                .min((available_height - 32.).max(1.) / height)
-                / self.ui_scale;
-            self.zoom = self.zoom.min(1.5);
-            self.pan = MapPan {
-                offset: point(
-                    px((available_width - width * self.zoom * self.ui_scale) / 2.),
-                    px((available_height - height * self.zoom * self.ui_scale) / 2.),
-                ),
-                ..Default::default()
-            };
+            self.fit_layout(width, height);
         }
+    }
+
+    fn fit_layout(&mut self, width: f32, height: f32) {
+        let available_width = f32::from(self.map_size.width);
+        // Leave space beneath the graph for the floating controls.
+        let available_height =
+            (f32::from(self.map_size.height) - self.controls_height.as_f32() - 32. * self.ui_scale)
+                .max(1.);
+        self.zoom = ((available_width - 32.).max(1.) / width)
+            .min((available_height - 32.).max(1.) / height)
+            / self.ui_scale;
+        self.zoom = self.zoom.min(1.5);
+        self.pan = MapPan {
+            offset: point(
+                px((available_width - width * self.zoom * self.ui_scale) / 2.),
+                px((available_height - height * self.zoom * self.ui_scale) / 2.),
+            ),
+            ..Default::default()
+        };
     }
 
     fn camera_controls(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1457,7 +1808,7 @@ impl VideoMapView {
                     .join(" → ")
             })
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| self.t("All videos", "所有视频").into());
+            .unwrap_or_else(|| self.t("Ungrouped", "未分组").into());
         div()
             .h_flex()
             .flex_none()
@@ -1474,6 +1825,24 @@ impl VideoMapView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(breadcrumb),
             )
+            .when(self.controller.is_project(), |toolbar| {
+                toolbar.child(
+                    Button::new("hide-unlabeled")
+                        .small()
+                        .choice(self.hide_unlabeled)
+                        .label(self.t("Hide unlabeled videos", "隐藏未标记视频"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.cancel_gesture(window, cx);
+                            this.hide_unlabeled = !this.hide_unlabeled;
+                            this.error = None;
+                            this.rebuild();
+                            // An empty projection has no canvas. Keep this fit pending
+                            // until the first labeled clip can be laid out.
+                            this.fit_after_filter = true;
+                            cx.notify();
+                        })),
+                )
+            })
             .child(
                 Button::new("map-expand")
                     .label(self.t("Expand all", "展开全部"))
@@ -1498,7 +1867,7 @@ impl Render for VideoMapView {
         let compact =
             window.viewport_size().width.as_f32() < 1100. * window.rem_size().as_f32() / 16.;
         let map = self.map(window, cx);
-        div()
+        let page = div()
             .id("video-map-page")
             .v_flex()
             .size_full()
@@ -1539,6 +1908,7 @@ impl Render for VideoMapView {
                                     .w_full()
                             })
                             .child(self.toolbar(cx))
+                            .when(self.controller.is_project(), |view| view.child(self.search_bar(cx)))
                             .child(map),
                     )
                     .child(self.inspector(compact, cx)),
@@ -1568,11 +1938,18 @@ impl Render for VideoMapView {
                         )
                     })
                     .child(div().flex_1())
-                    .child(self.t(
+                    .child(if self.controller.is_project() {
+                        self.t("Drag a video to a branch or inspector label to classify it. Drag the background to pan.", "将视频拖到分支或右侧标签进行分类，拖动背景可平移地图。")
+                    } else { self.t(
                         "Pan: arrows, buttons or drag · collapse: click",
                         "方向键、按钮或拖动以移动 · 点击分支以折叠",
-                    )),
-            )
+                    )}),
+            );
+        div()
+            .relative()
+            .size_full()
+            .child(page)
+            .children(self.search_popup(cx))
     }
 }
 
@@ -1610,7 +1987,7 @@ mod tests {
         assert!(
             matches!(command.accept(Some(Ok(()))).unwrap(), Some(Change::AddDimension { name }) if name == "Draft")
         );
-        command = MapCommand::Select;
+        command = MapCommand::Pending;
         assert!(command.pending());
         assert!(command.accept(None).unwrap().is_none());
         assert!(command.pending());

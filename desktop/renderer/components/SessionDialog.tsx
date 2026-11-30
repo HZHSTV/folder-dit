@@ -1,6 +1,7 @@
 import { useI18n } from "../i18n";
 import { useEffect, useState } from "react";
-import { Alert, Button, Input, Modal, Select, Typography } from "antd";
+import { Alert, Button, Input, Modal, Typography } from "antd";
+import { NamedSelect } from "./NamedSelect";
 import type { BrowserSession } from "../../shared/protocol";
 import type { Run } from "../useBackend";
 
@@ -36,7 +37,7 @@ export function SessionDialog({ session, open, close, run, projectReady }: {
       {host && <>
         <p>{t("仅在可信任的局域网使用。邀请链接具有编辑权限，请只发给协作者。关闭共享会立即撤销当前链接；再次开启会生成新链接。")}</p>
         {!session?.sharing && <label className="setting-row"><span>{t("本机局域网地址")}</span>
-          {session?.addresses.length ? <Select aria-label={t("本机局域网地址")} value={address} onChange={setAddress} options={session.addresses.map((value) => ({ value, label: value }))} /> :
+          {session?.addresses.length ? <NamedSelect aria-label={t("本机局域网地址")} value={address} onChange={setAddress} options={session.addresses.map((value) => ({ value, label: value }))} /> :
             <Input aria-label={t("本机局域网地址")} placeholder={t("例如 192.168.1.10")} value={address} onChange={(event) => setAddress(event.target.value)} />}
         </label>}
         {session?.sharing && session.inviteUrl && <div className="invite-link"><span className="muted">{t("让同一网络中的同事在浏览器打开：")}</span><Typography.Paragraph copyable={{ text: session.inviteUrl }}>{session.inviteUrl}</Typography.Paragraph></div>}

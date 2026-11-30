@@ -1,5 +1,30 @@
 # Accessibility audit — browser and GPUI desktop
 
+## November 30, 2026 — classification and Video Map
+
+The follow-up audit covered the owner and LAN guest workspaces in Chrome and the native owner on macOS, using generated clips and temporary project settings. The browser target was [WCAG 2.2 Level AA](https://www.w3.org/TR/WCAG22/). Native checks followed [WCAG2ICT](https://www.w3.org/TR/wcag2ict-22/).
+
+| Workflow | Observed issue and verified change | Criteria |
+| --- | --- | --- |
+| Enter the workspace | The welcome screen exposed a selected tab pointing to a missing panel. Workspace tabs and the skip link now appear when their destinations exist. Enter on the skip link focuses the panel without changing clips. | 2.1.1, 2.4.1, 4.1.2 |
+| Navigate settings | Opening Tag Settings could strand focus on a hidden control. Both browser settings routes and macOS Preferences now focus the destination tab. Escape dismisses the browser Panel sizes dialog and restores focus to its Workspace menu. | 2.1.1, 2.4.3 |
+| Classify clips | Navigating between clips and assigning or clearing labels could drop browser focus. Those controls now retain focus. Native panes identify their dimension and expose distinct focus, visibility and clear actions. | 1.3.1, 2.4.3, 2.4.6, 4.1.2 |
+| Use shortcuts | Browser owners and guests can disable character-only tag shortcuts for their own tab in Preferences. Modified shortcuts and tag buttons continue to work. Range controls identify the actual Command or Ctrl shortcuts for Mark In and Mark Out. | 2.1.4, 2.4.6 |
+| Use Video Map | Visible graph status and details are included in the browser node names. Selecting a clip and choosing its labels in the inspector also supports keyboard and single-pointer classification. | 2.1.1, 2.5.3, 2.5.7 |
+| Edit names and search | A compact label retains its full accessible name and visible shortcut. A 513-byte draft stays editable, with the length error exposed via the browser field description and native field and alert. Media search links parser errors to its input. Suggestion and option lists carry their field's localized name. | 1.3.1, 3.3.1, 3.3.3, 4.1.2, 4.1.3 |
+
+Chrome 158 and axe-core 4.14.1 reported zero A/AA violations in the 16-state matrix covering the welcome screen, Preferences, owner and guest classification and Video Map, and owner Tag Settings validation. The matrix used 1280 × 850 in light mode and 320 × 850 in dark mode with text-spacing overrides. The sampled panels had no horizontal overflow. All 293 measured pointer targets met the size or spacing check. The lowest measured contrast among 148 rendered text samples was 5.29:1. Additional checks exercised invalid search, language options, range controls, Panel sizes, LAN collaboration and video processing options.
+
+Keyboard checks covered the skip link, Settings menus, modal dismissal, split panes, focus advance, repeat-to-clear, clip navigation and assigning labels without dragging. In English and Simplified Chinese we tested an unbroken 512-byte ASCII name and a 512-byte mixed CJK/ASCII name, added one byte, and corrected the draft. The macOS app was exercised at normal and minimum window width. Its accessibility tree exposed focus, checked states, named panes and the over-limit field.
+
+A follow-up check of **Hide unlabeled videos** verified Space activation, retained checkbox focus, and the empty status in Chrome. At 320 CSS pixels in Simplified Chinese, with text-spacing overrides, all header controls and the empty status fit with zero horizontal page overflow. Axe-core 4.14.1 reported zero violations in the empty and partially labeled map states. The Boolean search field announced invalid syntax and retained the last valid graph. The invalid-query and no-match states also had zero axe violations. In dark Chrome at 320 CSS pixels with text-spacing overrides, the page, search form and panel had no horizontal overflow.
+
+The expanded autocomplete list passed axe checks in both owner and guest Chrome sessions. Keyboard and pointer checks covered choosing a qualifier and its value, dismissing the list with Escape, and explicitly submitting the completed draft. A nested Chinese label containing an emoji and quotation marks completed at the cursor and preserved the following clause. At 320 CSS pixels with text-spacing overrides, both the popup and the page had zero horizontal overflow.
+
+These results cover the sampled workflows. Full VoiceOver speech, Windows Narrator, Safari, Firefox and the accessibility of imported media remain unverified. The earlier audit below records additional product limitations.
+
+## November 16, 2026 — workspace baseline
+
 Audit date: 2026-11-16. Target: [WCAG 2.2 Level AA](https://www.w3.org/TR/WCAG22/), with [WCAG2ICT guidance](https://www.w3.org/TR/wcag2ict-22/) applied to the native desktop interface. WCAG2ICT is informative guidance for non-web software, not a separate certification.
 
 This records a bounded implementation audit and observed fixes. It is **not a complete conformance claim**. Automated checks, source inspection, and visual keyboard testing cover different parts of the requirements; the outstanding checks below remain necessary.

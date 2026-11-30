@@ -133,19 +133,11 @@ impl Controller {
             Err(error) => self.model.message = format!("导出失败：{error}"),
         }
     }
-    pub(crate) fn apply_tag(&mut self, media: &std::path::Path, id: u64) {
-        let mut next = self.model.tags.clone();
-        match next.apply(media, id) {
-            Ok(()) => {
-                self.commit_tags(next);
-            }
-            Err(error) => self.model.message = error,
-        }
-    }
     pub(crate) fn apply_tags(
         &mut self,
         media: &std::path::Path,
         ids: &[u64],
+        toggle: bool,
     ) -> Result<(), String> {
         if ids.is_empty() || ids.len() > 64 {
             return Err("标签数量无效".into());
@@ -161,13 +153,67 @@ impl Controller {
             if !trees.insert(rule.tree) {
                 return Err("同一维度只能选择一个标签".into());
             }
-            next.apply(media, *id)?;
+            if toggle && next.marks.get(media).and_then(|m| m.path(rule.tree).last()) == Some(id) {
+                next.clear(media, rule.tree);
+            } else {
+                next.apply(media, *id)?;
+            }
         }
         if self.commit_tags(next) {
             Ok(())
         } else {
             Err(self.model.message.clone())
         }
+    }
+    pub(crate) fn reclassify_map_video(
+        &mut self,
+        index: usize,
+        media_id: Option<i64>,
+        assignments: &[(TagTree, Option<u64>)],
+    ) -> Result<(), String> {
+        let item = self
+            .model
+            .items
+            .get(index)
+            .filter(|item| item.media_type == folder::MediaType::Video)
+            .ok_or("视频不存在")?;
+        let tags = &self.model.tags;
+        let path = &item.relative_path;
+        if tags.media_records.get(path).and_then(|record| record.id) != media_id {
+            return Err("视频地图已更新，请重新拖动".into());
+        }
+        if assignments.is_empty() || assignments.len() > tags.dimensions.len() {
+            return Err("标记维度无效".into());
+        }
+        let mut dimensions = std::collections::HashSet::new();
+        let mut next = tags.clone();
+        let mut changed = false;
+        for &(tree, endpoint) in assignments {
+            if !dimensions.insert(tree) || !tags.dimensions.iter().any(|d| d.id == tree) {
+                return Err("标记维度无效".into());
+            }
+            if endpoint.is_some_and(|id| !tags.rules.iter().any(|r| r.id == id && r.tree == tree)) {
+                return Err("标签不属于该维度".into());
+            }
+            if tags
+                .marks
+                .get(path)
+                .and_then(|mark| mark.path(tree).last())
+                .copied()
+                != endpoint
+            {
+                if let Some(id) = endpoint {
+                    next.apply(path, id)?;
+                } else {
+                    next.clear(path, tree);
+                }
+                changed = true;
+            }
+        }
+        if changed && !self.commit_tags(next) {
+            return Err(self.model.message.clone());
+        }
+        Ok(())
     }
     pub(crate) fn generated_display_label(
         &self,

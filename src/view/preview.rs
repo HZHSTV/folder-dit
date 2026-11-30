@@ -44,6 +44,7 @@ impl FolderApp {
 
     pub(crate) fn render_preview(&mut self, context: &egui::Context) {
         self.view.preview_audio_focused = false;
+        self.view.classification_focus = None;
         egui::CentralPanel::default().show(context, |ui| {
             if self.controller.organization_running() {
                 ui.disable();
@@ -426,67 +427,7 @@ impl FolderApp {
                                 }
                             }
                             ui.add_space(12.0);
-                            ui.heading("分类与镜头标记");
-                            let dimensions = self.controller.model.tags.dimensions.clone();
-                            let mut active = self.active_dimension();
-                            egui::ScrollArea::horizontal()
-                                .id_salt("dimensions")
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        for dimension in &dimensions {
-                                            ui.selectable_value(
-                                                &mut active,
-                                                dimension.id,
-                                                &dimension.name,
-                                            );
-                                        }
-                                    });
-                                });
-                            self.view.active_dimension = Some(active);
-                            for dimension in dimensions.into_iter().filter(|d| d.id == active) {
-                                let tree = dimension.id;
-                                let title = dimension.name;
-                                ui.horizontal(|ui| {
-                                    ui.label(format!(
-                                        "{title}：{}",
-                                        self.controller
-                                            .model
-                                            .tags
-                                            .path_label(&item.relative_path, tree)
-                                    ));
-                                    if ui.button("清除").clicked() {
-                                        self.controller.clear_tag(&item.relative_path, tree);
-                                    }
-                                });
-                                let mut rules: Vec<_> = self
-                                    .controller
-                                    .model
-                                    .tags
-                                    .rules
-                                    .iter()
-                                    .filter(|rule| rule.tree == tree)
-                                    .cloned()
-                                    .collect();
-                                rules.sort_by_key(|rule| {
-                                    (self.controller.tag_depth(rule.id), rule.order, rule.id)
-                                });
-                                ui.horizontal_wrapped(|ui| {
-                                    for rule in rules {
-                                        let label = format!(
-                                            "{}{}{}",
-                                            "  ".repeat(self.controller.tag_depth(rule.id)),
-                                            rule.name,
-                                            rule.shortcut
-                                                .as_ref()
-                                                .map(|key| format!(" [{key}]"))
-                                                .unwrap_or_default()
-                                        );
-                                        if ui.button(label).clicked() {
-                                            self.controller.apply_tag(&item.relative_path, rule.id);
-                                        }
-                                    }
-                                });
-                            }
+                            self.render_classification(ui, &item.relative_path);
                         }
                     } else {
                         ui.vertical_centered(|ui| {
