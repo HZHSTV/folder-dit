@@ -6,6 +6,7 @@ mod icons;
 mod menus;
 mod panels;
 mod search;
+use search::SearchCompletionView;
 pub(crate) mod video_map;
 mod workspace;
 
@@ -79,7 +80,6 @@ struct Desktop {
     search_synced: String,
     pending_search: Option<(String, Value)>,
     search_completion: search::CompletionState,
-    search_bounds: Bounds<Pixels>,
     thumbnail_order: VecDeque<usize>,
     initialized: bool,
     range_open: bool,
@@ -293,7 +293,6 @@ impl Desktop {
             search_synced: String::new(),
             pending_search: None,
             search_completion: search::CompletionState::default(),
-            search_bounds: Bounds::default(),
             thumbnail_order: VecDeque::new(),
             initialized: false,
             range_open: false,

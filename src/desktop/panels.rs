@@ -823,7 +823,7 @@ impl Desktop {
                     .flex_none()
                     .p_3()
                     .gap_2()
-                    .child(self.search_input(cx))
+                    .child(self.completion_field(self.t("Search media", "搜索素材"), cx))
                     .child(
                         Button::new("search")
                             .accessibility_label(self.t("Search media", "搜索素材"))

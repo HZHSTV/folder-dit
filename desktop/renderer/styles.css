@@ -1156,7 +1156,7 @@ summary > .muted { margin-left: 12px; }
 .video-map-canvas > svg { position:absolute; top:0; left:0; }
 .video-map-empty { margin:24px; color:var(--text-muted); }
 .video-map-search { flex:none; padding:10px 24px 0; }
-.video-map-search .ant-input { flex:1 1 12rem; min-width:0; }
+.video-map-search .media-search-field { flex:1 1 12rem; min-width:0; }
 .video-map-search .search-syntax { margin-top:4px; }
 .video-map-applied-query { margin:4px 0; font-size:12px; overflow-wrap:anywhere; }
 .video-map-canvas.is-dragging, .video-map-canvas.is-dragging .map-node { cursor:grabbing; }

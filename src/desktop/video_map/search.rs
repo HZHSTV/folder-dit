@@ -154,6 +154,7 @@ impl VideoMapView {
     }
 
     fn apply_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_search_completion(cx);
         let draft = self.search_input.read(cx).value().trim().to_owned();
         self.cancel_gesture(window, cx);
         self.search.submit(draft);
@@ -169,9 +170,7 @@ impl VideoMapView {
     }
 
     pub(super) fn search_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.search_input.update(cx, |input, cx| {
-            input.marked_text_range(window, cx).is_some()
-        }) {
+        if !self.search_is_composing(window, cx) {
             self.apply_search(window, cx);
         }
     }
@@ -201,11 +200,9 @@ impl VideoMapView {
                     .flex_wrap()
                     .gap_1()
                     .child(
-                        div().flex_1().min_w(rems(9.)).child(
-                            Input::new(&self.search_input)
-                                .aria_label(self.t("Search Video Map", "搜索视频地图"))
-                                .small(),
-                        ),
+                        div().flex_1().min_w(rems(9.)).child(self.completion_field(
+                            self.t("Search Video Map", "搜索视频地图"), cx
+                        )),
                     )
                     .child(
                         Button::new("map-search")
@@ -270,6 +267,29 @@ impl VideoMapView {
                         .child(error),
                 )
             })
+    }
+}
+
+impl SearchCompletionView for VideoMapView {
+    fn query_input(&self) -> &Entity<InputState> {
+        &self.search_input
+    }
+    fn completion(&self) -> &CompletionState {
+        &self.search_completion
+    }
+    fn source_and_completion(&mut self) -> (&serde_json::Value, &mut CompletionState) {
+        let project = self
+            .project_state
+            .as_ref()
+            .map(|envelope| &envelope["state"])
+            .unwrap_or(&serde_json::Value::Null);
+        (project, &mut self.search_completion)
+    }
+    fn completion_visible(&self) -> bool {
+        self.active && self.controller.is_project()
+    }
+    fn completion_english(&self) -> bool {
+        self.english
     }
 }
 

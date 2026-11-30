@@ -19,6 +19,8 @@ Keyboard checks covered the skip link, Settings menus, modal dismissal, split pa
 
 A follow-up check of **Hide unlabeled videos** verified Space activation, retained checkbox focus, and the empty status in Chrome. At 320 CSS pixels in Simplified Chinese, with text-spacing overrides, all header controls and the empty status fit with zero horizontal page overflow. Axe-core 4.14.1 reported zero violations in the empty and partially labeled map states. The Boolean search field announced invalid syntax and retained the last valid graph. The invalid-query and no-match states also had zero axe violations. In dark Chrome at 320 CSS pixels with text-spacing overrides, the page, search form and panel had no horizontal overflow.
 
+The expanded autocomplete list passed axe checks in both owner and guest Chrome sessions. Keyboard and pointer checks covered choosing a qualifier and its value, dismissing the list with Escape, and explicitly submitting the completed draft. A nested Chinese label containing an emoji and quotation marks completed at the cursor and preserved the following clause. At 320 CSS pixels with text-spacing overrides, both the popup and the page had zero horizontal overflow.
+
 These results cover the sampled workflows. Full VoiceOver speech, Windows Narrator, Safari, Firefox and the accessibility of imported media remain unverified. The earlier audit below records additional product limitations.
 
 ## November 16, 2026 — workspace baseline

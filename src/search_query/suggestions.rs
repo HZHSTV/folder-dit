@@ -58,7 +58,7 @@ const QUALIFIERS: &[Qualifier] = &[
     },
     Qualifier {
         key: "tag",
-        hint: ("Category or shot tag", "分类或镜头标签"),
+        hint: ("Label from any project dimension", "项目任意维度的标签"),
         presets: &[],
     },
     // Explicit examples, not dates inferred from the current project or clock.

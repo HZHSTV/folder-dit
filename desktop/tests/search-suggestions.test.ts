@@ -29,6 +29,24 @@ test("empty tokens and partial prefixes keep repeated qualifier names available"
   assert.ok(missing.includes("type:") && missing.includes("fps:") && missing.includes("date:"));
 });
 
+test("an exact project tag beyond the ten visible options leaves Enter for submission", () => {
+  const matches = Array.from({ length: 10 }, (_, id) => ({ ...rules[0], id, name: `Interview guest ${id}` }));
+  matches.push({ ...rules[0], id: 10, name: "Interview guest" });
+  const unfinished = 'tag:"Interview guest';
+  assert.equal(suggestSearch(unfinished, unfinished.length, matches).length, 10);
+  const exact = 'tag:"INTERVIEW GUEST"';
+  assert.deepEqual(suggestSearch(exact, exact.length, matches), []);
+});
+
+test("completing a name, value, tag or operator keeps the draft within the input limit", () => {
+  for (const token of ["co", "codec:H", "tag:Wi", "AN"]) {
+    const query = "clip" + " ".repeat(8192 - 4 - token.length) + token;
+    assert.deepEqual(suggestSearch(query, query.length, rules), [], token);
+    const shorter = query.replace(" ".repeat(32), " ");
+    assert.ok(suggestSearch(shorter, shorter.length, rules).length > 0, token);
+  }
+});
+
 test("value presets are parser-valid and match partial values without case sensitivity", () => {
   for (const key of ["type", "duration", "fps", "resolution", "codec", "audio", "classified", "date"]) {
     const query = `${key}:`;

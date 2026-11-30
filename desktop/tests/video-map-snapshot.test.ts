@@ -61,6 +61,7 @@ test("playback snapshots reuse map layout while selection and changed tree input
     require(name: string) {
       const imports: Record<string, unknown> = {
         "./NamedSelect": { NamedSelect: "Select", namedListbox: () => undefined },
+        "./SearchQueryField": { SearchQueryField: "SearchQueryField" },
         react, "react/jsx-runtime": { jsx, jsxs: jsx },
         antd: Object.fromEntries(["Alert", "Button", "Checkbox", "Input", "Select"].map((name) => [name, name])),
         "../format": format, "../videoMap": videoMap, "../mediaSearch": mediaSearch,
@@ -279,15 +280,17 @@ test("playback snapshots reuse map layout while selection and changed tree input
     const template = state.items[0]!;
     state.items = [0, 1, 2].map((index) => ({ ...template, index, name: `video-${index}`, assignments: index === 1 ? { category: [1] } : {} as Record<string, number[]> }));
     state.mapRevision = "200";
-    const input = () => find(render(), (node) => node.type === "Input" && node.props["aria-label"] === "Search Video Map")!;
+    const input = () => find(render(), (node) => node.type === "SearchQueryField" && node.props.label === "Search Video Map")!;
     const form = () => find(render(), (node) => node.type === "form" && node.props.role === "search")!;
-    const type = (text: string) => input().props.onChange({ target: { value: text } });
+    const type = (text: string) => input().props.onChange(text);
     const submit = () => { form().props.onSubmit({ preventDefault() {} }); render(); };
     const clip = (index: number) => find(render(), (node) => node.props["data-map-video"] === index);
     const status = () => find(render(), (node) => node.props.role === "status")?.props.children;
     const settled = async () => { await Promise.resolve(); render(); };
     const apiCount = commands.length;
     const query = 'NOT tag:"Archive" AND (type:video OR duration:>=60)';
+    assert.equal(input().props.rules, state.rules, "map completion uses the current project rules");
+    assert.equal(find(render(false), (node) => node.type === "SearchQueryField")!.props.active, false);
     type(query);
     assert.equal(requests.length, 0, "typing alone leaves the graph unchanged");
     submit();
@@ -303,8 +306,8 @@ test("playback snapshots reuse map layout while selection and changed tree input
     assert.equal(requests.length, 1);
     assert.equal(cameraPositions.length, beforeRefresh);
     type("tag:x OR (");
-    assert.equal(input().props["aria-invalid"], true);
-    assert.equal(find(render(), (node) => node.props.role === "alert")!.props.id, input().props["aria-describedby"]);
+    assert.equal(input().props.invalid, true);
+    assert.equal(find(render(), (node) => node.props.role === "alert")!.props.id, input().props.errorId);
     submit();
     assert.ok(clip(1)); assert.equal(clip(2), undefined); assert.equal(requests.length, 1);
     type("tag:Venue"); submit();

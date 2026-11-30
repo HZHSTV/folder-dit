@@ -1,13 +1,11 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Alert, AutoComplete, Button, Input, type InputRef } from "antd";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Alert, Button } from "antd";
 import { CloseOutlined, QuestionCircleOutlined, SearchOutlined } from "@ant-design/icons";
 import type { AppState } from "../../shared/protocol";
 import { activeFilterCount } from "../mediaFilters";
 import { formatMediaSearch, parseMediaSearch } from "../mediaSearch";
-import { suggestSearch, type SearchSuggestion } from "../searchSuggestions";
 import { useI18n, translateBackend } from "../i18n";
-import { namedListbox } from "./NamedSelect";
-import { SearchChips } from "./SearchChips";
+import { SearchQueryField, type SearchQueryFieldHandle } from "./SearchQueryField";
 
 /** The compact search draft keeps the filter version that it was based on;
  * a newer search from a colleague cannot be overwritten by an older draft. */
@@ -20,100 +18,41 @@ export function MediaFilters({ state }: { state: AppState }) {
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [caret, setCaret] = useState(draft.length);
-  const [suggestOpen, setSuggestOpen] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [selectionVersion, setSelectionVersion] = useState(0);
-  const input = useRef<InputRef>(null);
+  const field = useRef<SearchQueryFieldHandle>(null);
   const searchButton = useRef<HTMLButtonElement>(null);
-  const pendingCompletion = useRef<{ caret: number; selectionEnd?: number; continueCompletion: boolean } | null>(null);
-  const continueAfterSelection = useRef(false);
   const conflict = dirty && baseRevision !== state.filterRevision;
   const parsed = useMemo(() => parseMediaSearch(draft), [draft]);
-  const suggestions = useMemo(() => suggestSearch(draft, caret, state.rules), [draft, caret, state.rules]);
-  const showSuggestions = !busy && suggestOpen && suggestions.length > 0;
   const active = activeFilterCount(state.filters);
-  const showChips = !editing && draft.trim().length > 0;
   useEffect(() => {
     if (!dirty) {
       const value = formatMediaSearch(state.filters);
-      if (value !== draft) {
-        pendingCompletion.current = null;
-        continueAfterSelection.current = false;
-        setSuggestOpen(false);
-      }
+      field.current?.reset(value.length, value !== draft);
       setDraft(value);
-      setCaret(value.length);
       setBaseRevision(state.filterRevision);
     }
     // Filter identity, rather than playback polls, synchronizes untouched text.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.filterRevision, dirty]);
-  useLayoutEffect(() => {
-    const completion = pendingCompletion.current;
-    if (!completion) return;
-    // Ant finishes closing the selected option and restoring its input after
-    // this render. Restore the caret and next menu after that selection cycle.
-    const frame = requestAnimationFrame(() => {
-      if (pendingCompletion.current !== completion) return;
-      pendingCompletion.current = null;
-      input.current?.focus({ preventScroll: true });
-      input.current?.input?.setSelectionRange(completion.caret, completion.selectionEnd ?? completion.caret);
-      setCaret(completion.caret);
-      setSuggestOpen(completion.continueCompletion);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [draft, caret, selectionVersion]);
-
-  function editChip(start: number, end: number) {
-    if (busy) return;
-    continueAfterSelection.current = false;
-    pendingCompletion.current = { caret: start, selectionEnd: end, continueCompletion: false };
-    setSuggestOpen(false);
-    setCaret(start);
-    // Re-selecting the same chip must also restore focus and its full range.
-    setSelectionVersion((version) => version + 1);
-  }
-
-  function cancelPendingSelection() {
-    pendingCompletion.current = null;
-    // Ant's pending automatic close is separate: typing may still need the
-    // updated value menu, so let that close consume its existing one-shot guard.
-  }
-  function change(value: string) {
-    if (busy) return;
-    cancelPendingSelection();
-    setDirty(true);
-    setError(null);
-    setDraft(value);
-    setCaret(input.current?.input?.selectionStart ?? value.length);
-    setSuggestOpen(true);
-  }
   function reload() {
-    continueAfterSelection.current = false;
-    pendingCompletion.current = null;
     const value = formatMediaSearch(state.filters);
+    field.current?.reset(value.length);
     setDraft(value);
-    setCaret(value.length);
     setBaseRevision(state.filterRevision);
     setDirty(false);
     setError(null);
-    setSuggestOpen(false);
   }
   async function apply(query = draft, expectedRevision = baseRevision) {
     const result = parseMediaSearch(query);
     if (busy || result.error) return;
-    continueAfterSelection.current = false;
-    pendingCompletion.current = null;
+    field.current?.reset();
     setBusy(true);
     setError(null);
-    setSuggestOpen(false);
     try {
       await window.folder.command({ type: "filters", ...result.filters, expectedRevision });
       setDirty(false);
       // Keep focus on a control after Enter, so a following Space cannot start
       // playback. Failed requests keep the native query editor focused.
-      if (document.activeElement === input.current?.input) searchButton.current?.focus({ preventScroll: true });
+      if (field.current?.hasFocus()) searchButton.current?.focus({ preventScroll: true });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally { setBusy(false); }
@@ -121,57 +60,10 @@ export function MediaFilters({ state }: { state: AppState }) {
 
   return <div className="media-filter-controls">
     <div className="media-search-row" onKeyDown={(event) => event.stopPropagation()}>
-      <div className={`media-search-field${showChips ? " media-search-field-chips" : ""}`}>
-      <AutoComplete popupRender={namedListbox(searchLabel)} value={draft} onChange={change} defaultActiveFirstOption
-        open={showSuggestions} onOpenChange={(open) => {
-          if (!open) {
-            // Select delays its automatic close until a later task. Consume
-            // that one close when a qualifier needs its next value menu.
-            setSuggestOpen(continueAfterSelection.current);
-            continueAfterSelection.current = false;
-          }
-        }}
-        onFocus={() => { setEditing(true); setSuggestOpen(true); }} onBlur={() => {
-          setEditing(false);
-          continueAfterSelection.current = false;
-          pendingCompletion.current = null;
-          setSuggestOpen(false);
-        }}
-        options={suggestions.map((suggestion) => ({ value: suggestion.value, completion: suggestion,
-          label: <div className="search-suggestion"><span>{suggestion.label}</span>
-            <small>{suggestion.hintKey ? t(suggestion.hintKey) : suggestion.context}</small></div> }))}
-        onSelect={(value, option) => {
-          const suggestion = option.completion as SearchSuggestion | undefined;
-          if (!suggestion) return;
-          change(value);
-          continueAfterSelection.current = suggestion.continueCompletion;
-          pendingCompletion.current = suggestion;
-          setCaret(suggestion.caret);
-          setSuggestOpen(suggestion.continueCompletion);
-        }}>
-        <Input ref={input} prefix={<SearchOutlined />} placeholder={t("搜索素材… type:video duration:>=10")}
-          aria-label={searchLabel} aria-invalid={Boolean(parsed.error)}
-          aria-describedby={parsed.error ? errorId : undefined} readOnly={busy} maxLength={8192}
-          onSelect={(event) => setCaret(event.currentTarget.selectionStart ?? draft.length)}
-          onPointerDown={cancelPendingSelection}
-          onKeyDown={(event) => {
-            // User input supersedes a deferred autocomplete selection. Do not
-            // cancel on select events: setSelectionRange also dispatches them.
-            cancelPendingSelection();
-            if (event.key === "Escape") {
-              continueAfterSelection.current = false;
-              setSuggestOpen(false);
-              if (!showSuggestions) input.current?.blur();
-            }
-          }}
-          onPressEnter={(event) => {
-            if (event.nativeEvent.isComposing) return;
-            event.preventDefault();
-            if (!conflict && !showSuggestions) void apply();
-          }} />
-      </AutoComplete>
-      {showChips && <SearchChips query={draft} disabled={busy} invalid={Boolean(parsed.error)} onEdit={editChip} />}
-      </div>
+      <SearchQueryField ref={field} value={draft} rules={state.rules} rulesRevision={state.rulesRevision} label={searchLabel}
+        placeholder={t("搜索素材… type:video duration:>=10")} invalid={Boolean(parsed.error)} errorId={errorId} busy={busy}
+        onChange={(value) => { setDirty(true); setError(null); setDraft(value); }}
+        onApply={() => { if (!conflict) void apply(); }} />
       <Button ref={searchButton} icon={<SearchOutlined />} aria-label={t("应用搜索")} title={t("应用搜索")}
         loading={busy} disabled={conflict || Boolean(parsed.error)} onClick={() => { void apply(); }} />
       <Button type="text" icon={<CloseOutlined />} aria-label={t("清除所有筛选")} title={t("清除所有筛选")}

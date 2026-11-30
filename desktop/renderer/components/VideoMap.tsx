@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Alert, Button, Checkbox, Input } from "antd";
+import { Alert, Button, Checkbox } from "antd";
 import { NamedSelect } from "./NamedSelect";
+import { SearchQueryField, type SearchQueryFieldHandle } from "./SearchQueryField";
 import type { AppState, Command, MediaFilters, MediaItem, TagTree } from "../../shared/protocol";
 import type { Send } from "../useBackend";
 import { useMapPan } from "../useMapPan";
@@ -33,6 +34,7 @@ export function VideoMap({ state, send, active, isHost }: { state: AppState; sen
   const hideUnlabeled = filteredProject === state.projectGeneration;
   const fitAfterFilterChange = useRef(false);
   const [draft, setDraft] = useState("");
+  const searchField = useRef<SearchQueryFieldHandle>(null);
   const [query, setQuery] = useState<MapQuery | null>(null);
   const [matches, setMatches] = useState<MapMatches | null>(null);
   const [searchError, setSearchError] = useState<MapSearchError | null>(null);
@@ -53,6 +55,7 @@ export function VideoMap({ state, send, active, isHost }: { state: AppState; sen
     setOrder(state.dimensions.slice(0, 2).map((d) => d.id));
     setCollapsed(new Set());
     setFilteredProject(null);
+    searchField.current?.reset(0);
     setDraft("");
     setQuery(null);
     setMatches(null);
@@ -166,6 +169,7 @@ export function VideoMap({ state, send, active, isHost }: { state: AppState; sen
   }
   function applySearch(filters: MediaFilters | null) {
     pan.cancelGesture();
+    searchField.current?.reset(filters && draft.trim() ? undefined : 0);
     setSearchError(null);
     const trimmed = draft.trim();
     if (filters && trimmed) {
@@ -241,11 +245,11 @@ export function VideoMap({ state, send, active, isHost }: { state: AppState; sen
       if (!parsed.error) applySearch(parsed.filters);
     }}>
       <div className="button-row">
-        <Input value={draft} aria-label={t("Search Video Map", "搜索视频地图")} placeholder={t("Search Video Map", "搜索视频地图")}
-          maxLength={8192} aria-invalid={Boolean(draftError)} aria-describedby={draftError ? `${mapId}-search-error` : undefined}
-          onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
-            if (event.key === "Enter" && event.nativeEvent.isComposing) event.preventDefault();
-          }} />
+        <SearchQueryField key={state.projectGeneration} ref={searchField} value={draft}
+          rules={state.rules} rulesRevision={state.rulesRevision} active={active}
+          label={t("Search Video Map", "搜索视频地图")} placeholder={t("Search Video Map", "搜索视频地图")}
+          invalid={Boolean(draftError)} errorId={`${mapId}-search-error`} onChange={setDraft}
+          onApply={() => { if (!parsed.error) applySearch(parsed.filters); }} />
         <Button htmlType="submit" disabled={Boolean(parsed.error)}>{t("Search", "搜索")}</Button>
         <Button onClick={() => applySearch(null)}>{t("Clear search", "清除搜索")}</Button>
       </div>

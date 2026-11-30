@@ -1,6 +1,7 @@
 //! Native Video Map workspace page, also used by the isolated demo window.
 mod search;
 use super::colors::{ChoiceButton, ui_color};
+use super::search::{CompletionState, SearchCompletionView};
 #[cfg(feature = "video-map-prototype")]
 use super::{Quit, icons::DesktopAssets, workspace::apply_theme};
 use crate::controller::video_map::{MapDragSource, VideoMapController};
@@ -308,6 +309,8 @@ pub(super) struct VideoMapView {
     hide_unlabeled: bool,
     search: MapSearch,
     search_input: Entity<InputState>,
+    search_completion: CompletionState,
+    active: bool,
     search_help: bool,
     show_applied_search: bool,
     fit_after_filter: bool,
@@ -333,7 +336,9 @@ pub(super) struct VideoMapView {
 
 impl VideoMapView {
     pub(super) fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = active;
         if !active {
+            self.dismiss_search_completion(cx);
             self.cancel_gesture(window, cx);
             cx.notify();
         }
@@ -387,8 +392,21 @@ impl VideoMapView {
             window,
             |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.search_enter(window, cx),
-                InputEvent::Change => this.sync_applied_hint(cx),
-                _ => {}
+                InputEvent::Change => {
+                    this.sync_applied_hint(cx);
+                    if this.refresh_search_completion(window, cx) {
+                        cx.notify();
+                    }
+                }
+                InputEvent::Focus => {
+                    if this.refresh_search_completion(window, cx) {
+                        cx.notify();
+                    }
+                }
+                InputEvent::Blur => {
+                    this.dismiss_search_completion(cx);
+                    cx.notify();
+                }
             },
         )
         .detach();
@@ -402,6 +420,8 @@ impl VideoMapView {
             hide_unlabeled: false,
             search: MapSearch::default(),
             search_input,
+            search_completion: CompletionState::default(),
+            active: false,
             search_help: false,
             show_applied_search: false,
             fit_after_filter: false,
@@ -458,7 +478,8 @@ impl VideoMapView {
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !window.is_window_active() && (self.dragging_video || self.pan.drag.is_some()) {
-            self.set_active(false, window, cx);
+            self.cancel_gesture(window, cx);
+            cx.notify();
         }
         if QUIT_REQUESTED.load(Ordering::Acquire) {
             request_quit(cx);
@@ -498,6 +519,7 @@ impl VideoMapView {
                             self.project_generation = generation;
                             self.hide_unlabeled = false;
                             self.search = MapSearch::default();
+                            self.search_completion.reset();
                             self.search_help = false;
                             self.show_applied_search = false;
                             self.search_input
@@ -577,6 +599,9 @@ impl VideoMapView {
             cx.notify();
         }
         self.dispatch_search();
+        if self.active && self.refresh_search_completion(window, cx) {
+            cx.notify();
+        }
     }
 
     fn rebuild(&mut self) {
@@ -1842,7 +1867,7 @@ impl Render for VideoMapView {
         let compact =
             window.viewport_size().width.as_f32() < 1100. * window.rem_size().as_f32() / 16.;
         let map = self.map(window, cx);
-        div()
+        let page = div()
             .id("video-map-page")
             .v_flex()
             .size_full()
@@ -1919,7 +1944,12 @@ impl Render for VideoMapView {
                         "Pan: arrows, buttons or drag · collapse: click",
                         "方向键、按钮或拖动以移动 · 点击分支以折叠",
                     )}),
-            )
+            );
+        div()
+            .relative()
+            .size_full()
+            .child(page)
+            .children(self.search_popup(cx))
     }
 }
 

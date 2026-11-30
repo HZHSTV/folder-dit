@@ -83,7 +83,7 @@ export const componentEnglish: Record<string, string> = {
   "视频音频": "Video audio",
   "视频音频筛选": "Filter video audio",
   "已应用的标签": "Applied tags",
-  "分类或镜头标签": "Category or shot tag",
+  "项目任意维度的标签": "Label from any project dimension",
   "拍摄日期": "Capture date",
   "范围包含边界；启用元数据条件时，信息尚未读取或不可用的素材不会匹配。": "Ranges include their endpoints. Active metadata filters exclude media whose values are loading or unavailable.",
   "应用筛选": "Apply filters",
