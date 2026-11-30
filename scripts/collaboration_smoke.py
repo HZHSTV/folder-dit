@@ -175,6 +175,14 @@ def run(binary: Path, native: bool = False):
             status, selected = command(origin, token, guest["state"], guest["session"], {"type": "select", "index": 0})
             require(status == 200 and selected["state"]["selected"] == 0, "Guest selection was not synchronized")
             check_guest_paths(selected)
+            state = selected["state"]
+            drop = {"type": "map_reclassify", "index": 1, "mediaId": state["items"][1]["mediaId"],
+                    "projectGeneration": state["projectGeneration"], "expectedRevision": state["mapRevision"],
+                    "assignments": [["category", None]]}
+            status, rejected = command(origin, token, state, selected["session"], drop)
+            require(status == 400 and rejected.get("error") == "请先选择要拖动的视频", "Guest drop accepted an unselected item")
+            status, rejected = command(origin, token, state, selected["session"], drop, selected=1)
+            require(status == 400 and rejected.get("error") == "所选素材已改变，请等待界面刷新后重试", "Guest drop bypassed the IPC selection check")
             # Opening and canceling the host-only proxy panel must not stale a
             # guest's otherwise-current metadata edit. No native picker opens.
             owner = snapshot(host.origin, host.token)

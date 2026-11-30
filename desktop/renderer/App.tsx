@@ -18,7 +18,7 @@ import { Workspace, WorkspaceSizes, useWorkspaceLayout } from "./components/Work
 import { WorkspaceTabs, type WorkspacePage } from "./components/WorkspaceTabs";
 import { VideoMap } from "./components/VideoMap";
 import type { WorkspacePanel, WorkspacePreset } from "./workspace";
-import type { AccelerationMode, AppearanceMode, TagTree } from "../shared/protocol";
+import type { AccelerationMode, AppearanceMode } from "../shared/protocol";
 import {
   CheckOutlined,
   FolderOpenOutlined,
@@ -28,6 +28,7 @@ import {
 } from "@ant-design/icons";
 import { useBackend } from "./useBackend";
 import { useKeyboard } from "./useKeyboard";
+import { useClassification } from "./classification";
 import { Library } from "./components/Library";
 import { Preview } from "./components/Preview";
 import { Details } from "./components/Details";
@@ -74,8 +75,6 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
     run,
     requestThumbnail,
   } = useBackend();
-  const [activeDimension, setActiveDimension] = useState<TagTree>("category");
-  useEffect(() => { if (state && !state.dimensions.some((d) => d.id === activeDimension)) setActiveDimension(state.dimensions[0]?.id ?? "category"); }, [state?.dimensions, activeDimension]);
   const [rulesModalOpen, setRulesModalOpen] = useState(false);
   const [nativeBusy, setNativeBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState<AppMenu | null>(null);
@@ -117,7 +116,9 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   const localDialogOpen =
     layoutOpen || rulesModalOpen || proxyOpen || organizeOpen || settingsOpen || sharingOpen || appearanceOpen || videoOpen || toolsVisible;
   const dialogOpen = localDialogOpen || menuOpen !== null || nativeBusy || closed || Boolean(state?.organizing);
-  useKeyboard(state, dialogOpen || page !== "preview", send, isHost, activeDimension);
+  const selected = state?.items.find((item) => item.index === state.selected);
+  const classification = useClassification(state, selected, run);
+  useKeyboard(state, dialogOpen || page !== "preview", send, isHost, classification);
   useEffect(() => {
     // Native pickers own their backend dialog guard; restore local modal state
     // after they close, and never queue work after shutdown.
@@ -141,9 +142,31 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
     await run(() => nativeAction(action));
   }
   const projectReady = Boolean(state?.projectRoot && !nativeBusy && !closed && !state.organizing);
+  // Entering the map (including a direct map link or a newly scanned project)
+  // pauses the shared preview once. Other clients can still explicitly play it.
+  const mapGeneration = page === "map" && state?.projectRoot && !state.scanning
+    ? state.projectGeneration : null;
+  useEffect(() => {
+    if (mapGeneration !== null) void send({ type: "pause_preview" });
+  }, [mapGeneration, send]);
   const tagReady = projectReady && !state?.tagError;
   const configReady = isHost && projectReady && !state?.configError;
-  const selected = state?.items.find((item) => item.index === state.selected);
+  const tagSettingsTitle = locale === "en" ? "Tag Settings" : "标签设置";
+  const settingsItems = [
+    { key: "preferences", label: t("偏好设置…"), disabled: !state || nativeBusy || closed },
+    ...(isHost ? [{ key: "tags", label: tagSettingsTitle, disabled: !projectReady }] : []),
+    { key: "video", label: t("视频处理…"), disabled: !configReady || state?.exporting },
+    { key: "proxy", label: t("代理位置…"), disabled: !isHost || !projectReady },
+    { key: "tools", label: t("FFmpeg 工具…"), disabled: !isHost || !state || nativeBusy || closed || state.exporting || state.organizing },
+  ];
+  function openSetting(key: string) {
+    setMenuOpen(null);
+    setSettingsOpen(key === "preferences");
+    if (key === "tags" && isHost && projectReady) setPage("tags");
+    if (key === "video" && state) { setVideoDraft(state.preferences.video); setVideoOpen(true); }
+    if (key === "proxy") void send({ type: "open_proxy_dialog" });
+    if (key === "tools") setToolsOpen(true);
+  }
   const projectName = state?.projectRoot
     ?.replaceAll("\\", "/")
     .split("/")
@@ -196,19 +219,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
               },
             }}><Button type="text" onMouseEnter={() => hoverMenu("project")}>{t("项目")}</Button></Dropdown>
             <Dropdown open={menuOpen === "settings"} onOpenChange={(open) => changeMenu("settings", open)} trigger={["click"]} menu={{
-              items: [
-                { key: "preferences", label: t("偏好设置…"), disabled: !state || nativeBusy || closed },
-                { key: "video", label: t("视频处理…"), disabled: !configReady || state?.exporting },
-                { key: "proxy", label: t("代理位置…"), disabled: !isHost || !projectReady },
-                { key: "tools", label: t("FFmpeg 工具…"), disabled: !isHost || !state || nativeBusy || closed || state.exporting || state.organizing },
-              ],
-              onClick: ({ key }) => {
-                setMenuOpen(null);
-                if (key === "preferences") setSettingsOpen(true);
-                if (key === "video") { if (state) setVideoDraft(state.preferences.video); setVideoOpen(true); }
-                if (key === "proxy") void send({ type: "open_proxy_dialog" });
-                if (key === "tools") setToolsOpen(true);
-              },
+              items: settingsItems,
+              onClick: ({ key }) => openSetting(key),
             }}><Button type="text" onMouseEnter={() => hoverMenu("settings")}>{t("设置")}</Button></Dropdown>
             <Dropdown open={menuOpen === "workspace"} onOpenChange={(open) => changeMenu("workspace", open)} trigger={["click"]} menu={{
               items: [
@@ -344,12 +356,12 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
               preview: <Preview active={page === "preview" && !dialogOpen} state={state} item={selected} image={preview} send={send} run={native} isHost={isHost} />,
               library: <Library key={state.projectGeneration} state={state} send={send} thumbnails={thumbnails} requestThumbnail={requestThumbnail} isHost={isHost} />,
               strip: <MediaStrip state={state} send={send} thumbnails={thumbnails} requestThumbnail={requestThumbnail} />,
-              classification: <Details activeDimension={activeDimension} setActiveDimension={setActiveDimension} key={`tags:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="classification" isHost={isHost} />,
-              information: <Details activeDimension={activeDimension} setActiveDimension={setActiveDimension} key={`info:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="information" isHost={isHost} />,
+              classification: <Details classification={classification} key={`tags:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="classification" isHost={isHost} />,
+              information: <Details key={`info:${state.projectGeneration}:${state.selected}`} state={state} item={selected} send={send} mode="information" isHost={isHost} />,
             }} />
           </main>
           <section id="workspace-page-map" role="tabpanel" tabIndex={-1} aria-labelledby="workspace-tab-map" hidden={page !== "map"} className="workspace-tabpanel" inert={state.organizing} aria-busy={state.organizing}>
-            <VideoMap state={state} send={send} active={page === "map" && !dialogOpen} />
+            <VideoMap isHost={isHost} state={state} send={send} active={page === "map" && !dialogOpen} />
           </section>
           </>
         )}
@@ -398,6 +410,10 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
                 }); }} />
             </label>
             {isHost && <>
+            <div className="settings-destinations">
+              {settingsItems.filter((item) => item.key !== "preferences").map((item) =>
+                <Button key={item.key} disabled={item.disabled} onClick={() => openSetting(item.key)}>{item.label}</Button>)}
+            </div>
             <label className="setting-row"><span>{t("外观")}</span>
               <Select<AppearanceMode> aria-label={t("外观")} disabled={preferenceSaving} value={appearance} open={appearanceOpen} onOpenChange={setAppearanceOpen}
                 options={[{ value: "auto", label: t("跟随系统") }, { value: "light", label: t("浅色") }, { value: "dark", label: t("深色") }]}

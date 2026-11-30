@@ -245,7 +245,7 @@ export const componentEnglish: Record<string, string> = {
   "清除快捷键": "Clear shortcut",
   "快捷键 {key} 已用于：{names}": "Shortcut {key} is already used by: {names}",
   "同一维度只能有一个标签使用此快捷键，请更换按键。": "Only one label in a dimension can use this shortcut. Choose another key.",
-  "不同维度共用快捷键时，按一次会同时应用这些标签。": "When dimensions share a shortcut, one press applies those labels together.",
+  "按一次会切换已打开维度中共用此快捷键的标签。": "One press toggles matching labels in the open dimension panes.",
   "例如 A、Ctrl+1、Shift+Cmd+A": "For example, A, Ctrl+1, Shift+Cmd+A",
   "支持 A–Z、0–9 及 Ctrl / Alt / Shift / Cmd 组合，按此顺序填写。R、D、I、O 为保留快捷键。": "Use A–Z or 0–9 with Ctrl / Alt / Shift / Cmd in that order. R, D, I, and O are reserved.",
   "R / D / I / O 为应用保留快捷键": "R / D / I / O are reserved application shortcuts",

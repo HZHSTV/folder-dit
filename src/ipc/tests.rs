@@ -1406,7 +1406,10 @@ fn ipc_stale_browser_generation_cannot_select_or_trash_current_media() {
     assert!(
         session
             .execute_scoped(
-                Command::Select { index: 0 },
+                Command::Select {
+                    index: 0,
+                    preview_paused: false
+                },
                 Some(earlier),
                 &Repaint::default()
             )
@@ -1572,6 +1575,144 @@ fn ipc_modifier_shortcuts_save_and_apply_without_changing_capitalization() {
 }
 
 #[test]
+fn classification_toggles_only_matching_endpoints_and_keeps_the_selected_media() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let mut save = |tree: &str, name: &str, parent: Option<u64>, key: &str| {
+        execute(&mut session, json!({"type":"save_rule","rule":{
+            "id":0,"tree":tree,"parent":parent,"name":name,"shortcut":key,"order":0,"ignoreShortMedia":null
+        }})).unwrap();
+        session
+            .controller
+            .model
+            .tags
+            .rules
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap()
+            .id
+    };
+    let parent = save("category", "Sport", None, "S");
+    let child = save("category", "Race", Some(parent), "R");
+    let shot = save("shot", "Wide", None, "S");
+
+    execute(
+        &mut session,
+        json!({"type":"apply_tag","id":child,"toggle":true}),
+    )
+    .unwrap();
+    assert_eq!(
+        session.snapshot()["items"][0]["category"],
+        json!([parent, child])
+    );
+    // An ancestor displayed in the assigned path is available as a new endpoint.
+    execute(
+        &mut session,
+        json!({"type":"shortcut","tree":"category","key":"S"}),
+    )
+    .unwrap();
+    assert_eq!(session.snapshot()["items"][0]["category"], json!([parent]));
+    execute(&mut session, json!({"type":"apply_tag","id":parent})).unwrap();
+    assert_eq!(session.snapshot()["items"][0]["category"], json!([parent]));
+
+    let before = session.snapshot()["items"][0]["assignments"].clone();
+    assert!(
+        execute(
+            &mut session,
+            json!({"type":"apply_tags","ids":[parent,999],"toggle":true})
+        )
+        .is_err()
+    );
+    assert_eq!(session.snapshot()["items"][0]["assignments"], before);
+    execute(
+        &mut session,
+        json!({"type":"apply_tags","ids":[parent,shot],"toggle":true}),
+    )
+    .unwrap();
+    let item = session.snapshot()["items"][0].clone();
+    assert_eq!(item["category"], json!([]));
+    assert_eq!(item["shot"], json!([shot]));
+    execute(
+        &mut session,
+        json!({"type":"shortcut","tree":"shot","key":"S"}),
+    )
+    .unwrap();
+    assert_eq!(session.snapshot()["items"][0]["shot"], json!([]));
+    assert_eq!(session.controller.model.selected, Some(0));
+    let saved = folder::tagging::TagStore::load_project_readonly(
+        session.controller.model.tag_path.as_ref().unwrap(),
+    )
+    .unwrap();
+    assert!(
+        saved
+            .marks
+            .get(std::path::Path::new("source.mp4"))
+            .is_none_or(|mark| mark.category.is_empty() && mark.shot.is_empty())
+    );
+}
+
+#[test]
+fn map_reclassification_validates_the_entire_branch_before_persisting_it() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for (tree, name) in [("category", "Track"), ("shot", "Close-up")] {
+        execute(&mut session, json!({"type":"save_rule", "rule":{
+            "id":0, "tree":tree, "parent":null, "name":name, "shortcut":null, "order":0, "ignoreShortMedia":null
+        }})).unwrap();
+    }
+    let ids: Vec<_> = session
+        .controller
+        .model
+        .tags
+        .rules
+        .iter()
+        .map(|r| r.id)
+        .collect();
+    let drop = |session: &Session, assignments: Value| {
+        json!({
+            "type":"map_reclassify", "projectGeneration":session.generation, "index":0,
+            "mediaId":session.snapshot()["items"][0]["mediaId"],
+            "expectedRevision":session.snapshot()["mapRevision"], "assignments":assignments,
+        })
+    };
+    // Address the dragged video independently of the shared preview selection.
+    session.controller.model.selected = None;
+    let assign = drop(&session, json!([["category", ids[0]], ["shot", ids[1]]]));
+    execute(&mut session, assign.clone()).unwrap();
+    assert!(session.controller.model.selected.is_none());
+    assert!(execute(&mut session, assign).is_err());
+    let clear = drop(&session, json!([["category", null]]));
+    for invalid in [
+        ("assignments", json!([["category", null], ["shot", ids[0]]])),
+        (
+            "assignments",
+            json!([["category", null], ["category", ids[0]]]),
+        ),
+        ("assignments", json!([["dimension:12", null]])),
+        ("mediaId", json!(999)),
+        ("projectGeneration", json!(session.generation + 1)),
+    ] {
+        let mut rejected = clear.clone();
+        rejected[invalid.0] = invalid.1;
+        assert!(execute(&mut session, rejected).is_err());
+        assert_eq!(session.snapshot()["items"][0]["category"], json!([ids[0]]));
+        assert_eq!(clear["expectedRevision"], session.snapshot()["mapRevision"]);
+    }
+    execute(&mut session, clear).unwrap();
+    let persisted = folder::tagging::TagStore::load_project_readonly(
+        session.controller.model.tag_path.as_ref().unwrap(),
+    )
+    .unwrap();
+    let mark = &persisted.marks[std::path::Path::new("source.mp4")];
+    assert!(mark.category.is_empty());
+    assert_eq!(mark.shot, vec![ids[1]]);
+    assert_eq!(
+        std::fs::read(fixture.0.join("source.mp4")).unwrap(),
+        b"unchanged fixture source"
+    );
+}
+
+#[test]
 fn shared_shortcut_marks_category_and_shot_in_one_save() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
@@ -1729,6 +1870,41 @@ fn ipc_source_tape_rejects_seek_after_pre_epoch_modification_change() {
     assert_eq!(session.controller.model.preview_seconds, 2.5);
     assert!(!session.controller.model.is_playing);
     assert_ne!(session.controller.model.source_tape().revision, revision);
+}
+
+#[test]
+fn map_entry_and_selection_pause_without_changing_the_autoplay_preference() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    session.controller.model.preferences.autoplay = true;
+    session.controller.model.preview_seconds = 2.0;
+    session.controller.model.split_in = Some(1.0);
+    session.controller.model.is_playing = true;
+    session.controller.model.autoplay_pending = true;
+    for _ in 0..2 {
+        execute(&mut session, json!({"type":"pause_preview"})).unwrap();
+        let model = &session.controller.model;
+        assert!(!model.is_playing && !model.autoplay_pending);
+        assert_eq!(model.preview_seconds, 2.0);
+        assert_eq!(model.split_in, Some(1.0));
+    }
+
+    let mut second = session.controller.model.items[0].clone();
+    second.relative_path = "other.mp4".into();
+    second.absolute_path = fixture.0.join(&second.relative_path);
+    session.controller.model.items.push(second);
+    execute(
+        &mut session,
+        json!({"type":"select","index":1,"previewPaused":true}),
+    )
+    .unwrap();
+    session.controller.update_preview(&Repaint::default());
+    assert_eq!(session.controller.model.selected, Some(1));
+    assert!(!session.controller.model.autoplay_pending);
+    assert!(!session.controller.model.is_playing);
+    assert!(session.controller.model.preferences.autoplay);
+    execute(&mut session, json!({"type":"select","index":0})).unwrap();
+    assert!(session.controller.model.autoplay_pending);
 }
 
 #[test]

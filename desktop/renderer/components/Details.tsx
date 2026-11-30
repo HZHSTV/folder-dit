@@ -1,8 +1,9 @@
 import { useI18n, translateBackend } from "../i18n";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Empty, Input, Tooltip } from "antd";
 import { DeleteOutlined, EditOutlined } from "@ant-design/icons";
 import type { AppState, MediaItem, TagTree } from "../../shared/protocol";
+import type { Classification } from "../classification";
 import type { Send } from "../useBackend";
 import { duration, size, sortedRules, tagPath, validDate } from "../format";
 
@@ -12,11 +13,10 @@ interface Props {
   send: Send;
   mode: "classification" | "information";
   isHost: boolean;
-  activeDimension?: TagTree;
-  setActiveDimension?: (id: TagTree) => void;
+  classification?: Classification;
 }
 
-export function Details({ state, item, send, mode, isHost, activeDimension = "category", setActiveDimension }: Props) {
+export function Details({ state, item, send, mode, isHost, classification: panes }: Props) {
   const { t, locale } = useI18n();
   const savedDate = item?.manualDate || "";
   const [manualDate, setManualDate] = useState(savedDate);
@@ -33,6 +33,16 @@ export function Details({ state, item, send, mode, isHost, activeDimension = "ca
   }, [savedDate, dateDirty, manualDate]);
   const tagReady = Boolean(state.projectRoot && !state.tagError);
   const classification = mode === "classification";
+  const groups = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // A keyboard user who just assigned a label can continue in the next pane.
+    const current = document.activeElement;
+    if (!panes?.active || !current || !groups.current?.contains(current)) return;
+    const origin = current.closest<HTMLElement>("[data-tag-pane]");
+    if (origin && origin.dataset.tagPane !== panes.active) {
+      groups.current.querySelector<HTMLButtonElement>(`[data-tag-pane="${panes.active}"] .pane-heading`)?.focus();
+    }
+  }, [panes?.active]);
   if (!item)
     return (
       <aside className={`details-panel panel ${mode}-panel`}>
@@ -57,14 +67,16 @@ export function Details({ state, item, send, mode, isHost, activeDimension = "ca
     const endpoint = marked.at(-1);
     const rules = sortedRules(state.rules, tree);
     return (
-      <section className="tag-group" key={tree}>
+      <section className="tag-group" key={tree} aria-label={title} data-tag-pane={tree} data-active={panes?.active === tree}>
         <div className="section-label">
-          <h3>{title}</h3>
+          <h3><button className="pane-heading" type="button" aria-pressed={panes?.active === tree}
+            onClick={() => panes?.focus(tree)}>{title}</button></h3>
           <Button
             type="text"
             size="small"
             disabled={!marked.length || !tagReady}
             onClick={() => {
+              panes?.focus(tree);
               void send({ type: "clear_tag", tree });
             }}
           >{t("清除")}</Button>
@@ -83,7 +95,7 @@ export function Details({ state, item, send, mode, isHost, activeDimension = "ca
                 disabled={!tagReady}
                 title={tagPath(rule.id, state.rules)}
                 onClick={() => {
-                  void send({ type: "apply_tag", id: rule.id });
+                  panes?.toggleLabels([rule.id], tree);
                 }}
               >
                 <span
@@ -114,12 +126,13 @@ export function Details({ state, item, send, mode, isHost, activeDimension = "ca
         <h2>{classification ? t("分类操作区") : t("素材信息")}</h2>
       </div>
       <div className="details-scroll">
-        {classification && <div className="classification-groups"><div className="dimension-strip" role="group" aria-label={locale === "en" ? "Dimensions" : "维度"}>
-            {state.dimensions.map((dimension) => <Button key={dimension.id} aria-pressed={dimension.id === activeDimension} type={dimension.id === activeDimension ? "primary" : "default"} onClick={() => setActiveDimension?.(dimension.id)}>
+        {classification && panes && <div className="classification-groups" ref={groups}><div className="dimension-strip" role="group" aria-label={locale === "en" ? "Visible dimensions" : "显示维度"}>
+            {state.dimensions.map((dimension) => <Button key={dimension.id} aria-pressed={panes.panes.some((pane) => pane.id === dimension.id)} type={panes.panes.some((pane) => pane.id === dimension.id) ? "primary" : "default"} onClick={() => panes.togglePane(dimension.id)}>
               {dimension.name}<small>{item.assignments[dimension.id]?.length ? tagPath(item.assignments[dimension.id]!.at(-1)!, state.rules) : t("未标记")}</small>
             </Button>)}
           </div>
-          {tagGroup(activeDimension, state.dimensions.find((d) => d.id === activeDimension)?.name ?? "")}</div>}
+          <div className="classification-panes">{panes.panes.map((pane) => tagGroup(pane.id, pane.name))}</div>
+          {!panes.panes.length && <p className="muted">{locale === "en" ? "Select a dimension to show its labels." : "选择维度以显示其标签。"}</p>}</div>}
         {!classification && <details className="metadata-disclosure"><summary>{t("素材信息与拍摄参数")}<span className="muted">{t("点击展开")}</span></summary>
         <div className="section-label metadata-heading">
           <h3>{t("素材信息")}</h3>

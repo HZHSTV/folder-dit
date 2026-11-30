@@ -12,11 +12,12 @@ interface Node {
   title: string;
   detail: string;
   video?: MediaItem;
+  drop?: [TagTree, number | null][];
   children: Node[];
 }
 interface Placed { node: Node; x: number; y: number; parent?: number }
 
-export function VideoMap({ state, send, active }: { state: AppState; send: Send; active: boolean }) {
+export function VideoMap({ state, send, active, isHost }: { state: AppState; send: Send; active: boolean; isHost: boolean }) {
   const { locale } = useI18n();
   const english = locale === "en";
   const mapId = useId();
@@ -27,7 +28,6 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
   const [dimension, setDimension] = useState<TagTree>("category");
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
-  const pan = useMapPan(state.projectGeneration, active);
   useEffect(() => { if (!state.dimensions.some((d) => d.id === dimension)) setDimension(state.dimensions[0]?.id ?? "category"); }, [state.dimensions, dimension]);
   useEffect(() => { setOrder(state?.dimensions.slice(0, 2).map((d) => d.id) ?? []); setCollapsed(new Set()); }, [state?.projectGeneration]);
   const project = state?.projectRoot?.replaceAll("\\", "/").split("/").at(-1) ?? t("No project", "尚未打开项目");
@@ -38,23 +38,23 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
   const graph = useMemo(() => {
     if (!state) return null;
     let budget = 2048;
-    const branch = (videos: MediaItem[], remaining: TagTree[], key: string, title: string): Node => {
+    const branch = (videos: MediaItem[], remaining: TagTree[], key: string, title: string, drop: [TagTree, number | null][]): Node => {
       if (--budget < 0) throw new Error(t("Too many branches. Choose fewer dimensions.", "分支过多，请减少分组维度。"));
       const dim = remaining[0];
       const children: Node[] = [];
       if (dim) {
         const groups = groupMapVideos(videos, state.rules, dim);
-        for (const [value, group] of groups) children.push(branch(group, remaining.slice(1), `${key}/${dim}:${value ?? "missing"}`, value === undefined ? t("Unassigned", "未分配") : tagPath(value, state.rules)));
+        for (const [value, group] of groups) children.push(branch(group, remaining.slice(1), `${key}/${dim}:${value ?? "missing"}`, value === undefined ? t("Unassigned", "未分配") : tagPath(value, state.rules), [...drop, [dim, value ?? null]]));
       } else {
         for (const video of videos) {
           if (--budget < 0) throw new Error(t("Too many videos to draw. Choose fewer dimensions.", "视频节点过多，请减少分组维度。"));
           children.push({ key: `${key}/media:${video.mediaId ?? video.index}`, title: video.displayLabel ?? video.name, detail: video.path, video, children: [] });
         }
       }
-      return { key, title, detail: `${videos.length} ${t("videos", "个视频")}${dim ? ` · ${state.dimensions.find((d) => d.id === dim)?.name ?? dim}` : ""}`, children };
+      return { key, title, drop, detail: `${videos.length} ${t("videos", "个视频")}${dim ? ` · ${state.dimensions.find((d) => d.id === dim)?.name ?? dim}` : ""}`, children };
     };
     try {
-      const root = branch(state.items.filter((v) => v.mediaType === "video"), order.filter((id) => state.dimensions.some((d) => d.id === id)), "root", project);
+      const root = branch(state.items.filter((v) => v.mediaType === "video"), order.filter((id) => state.dimensions.some((d) => d.id === id)), "root", project, []);
       const nodes: Placed[] = []; let row = 0;
       const visit = (node: Node, depth: number, parent?: number): number => {
         const index = nodes.length; nodes.push({ node, x: 24 + depth * 240, y: 0, parent });
@@ -69,6 +69,25 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
   // Transient playback snapshots must not rebuild grouping or layout. Selection
   // and inspector controls still read the current state outside this memo.
   }, [projectionKey, order, collapsed, project, english]);
+  const editable = active && !state.tagError && !state.scanning && !state.organizing && !busy;
+  const pan = useMapPan(state.projectGeneration, active, (node) => {
+    const index = node.getAttribute("data-map-video");
+    if (index === null || !editable) return;
+    const video = state.items[Number(index)];
+    if (!video || (!isHost && video.index !== state.selected)) return;
+    // Keep the media identity, projection revision and target set from pointer-down.
+    // Polls arriving during a gesture must never rebase its assignments.
+    return (key) => {
+      let assignments = graph && "nodes" in graph ? graph.nodes?.find((n) => n.node.key === key)?.node.drop : undefined;
+      if (key === "inspector:clear") assignments = [[dimension, null]];
+      else if (key.startsWith("inspector:")) {
+        const id = Number(key.slice("inspector:".length));
+        if (state.rules.some((rule) => rule.id === id && rule.tree === dimension)) assignments = [[dimension, id]];
+      }
+      if (assignments?.length) command({ type: "map_reclassify", index: video.index, mediaId: video.mediaId,
+        projectGeneration: state.projectGeneration, expectedRevision: state.mapRevision, assignments });
+    };
+  });
   function command(value: Command) {
     // A ref closes the gap before React renders the disabled controls.
     if (!active || pending.current) return;
@@ -77,10 +96,11 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
     void send(value).finally(() => { pending.current = false; setBusy(false); });
   }
   function activate(node: Node) {
-    if (node.video) command({ type: "select", index: node.video.index });
+    if (node.video) command({ type: "select", index: node.video.index, previewPaused: true });
     else setCollapsed((previous) => { const next = new Set(previous); if (!next.delete(node.key)) next.add(node.key); return next; });
   }
   function changeOrder(next: TagTree[]) {
+    pan.cancelGesture();
     setOrder(next);
     setCollapsed(new Set());
   }
@@ -125,7 +145,7 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
       }} className={`video-map-canvas${pan.dragging ? " is-dragging" : ""}`}>
       {!graph ? <Spin /> : "error" in graph ? <Alert type="info" title={graph.error} /> : <svg role="group" style={{ transform: `translate(${pan.offset.x}px, ${pan.offset.y}px)` }} width={graph.width * zoom} height={graph.height * zoom} viewBox={`0 0 ${graph.width} ${graph.height}`} aria-label={t("Project video tree", "项目视频树")}>
         {graph.nodes.map((n) => n.parent === undefined ? null : <path key={`edge:${n.node.key}`} d={`M ${graph.nodes[n.parent]!.x + 200} ${graph.nodes[n.parent]!.y + 26} C ${n.x - 20} ${graph.nodes[n.parent]!.y + 26}, ${n.x - 20} ${n.y + 26}, ${n.x} ${n.y + 26}`} className="map-edge" />)}
-        {graph.nodes.map(({ node, x, y }) => <g key={node.key} data-map-node transform={`translate(${x},${y})`} role="button" tabIndex={0} aria-label={node.video ? `${node.title} · ${node.detail}` : node.title} aria-pressed={node.video ? node.video.index === selected?.index : undefined} aria-expanded={node.video ? undefined : !collapsed.has(node.key)} aria-disabled={Boolean(node.video && busy)} onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) revealNode(x, y); }} onClick={() => activate(node)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (e.key === "Enter" && !e.repeat) activate(node); } }} onKeyUp={(e) => { if (e.key === " ") { e.preventDefault(); activate(node); } }} className={`map-node${node.video?.index === selected?.index && node.video ? " selected" : ""}`}>
+        {graph.nodes.map(({ node, x, y }) => <g key={node.key} data-map-node data-map-video={node.video?.index} data-map-drop={node.drop?.length ? node.key : undefined} transform={`translate(${x},${y})`} role="button" tabIndex={0} aria-label={node.video ? `${node.title} · ${node.detail}` : node.title} aria-pressed={node.video ? node.video.index === selected?.index : undefined} aria-expanded={node.video ? undefined : !collapsed.has(node.key)} aria-disabled={Boolean(node.video && busy)} onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) revealNode(x, y); }} onClick={() => activate(node)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (e.key === "Enter" && !e.repeat) activate(node); } }} onKeyUp={(e) => { if (e.key === " ") { e.preventDefault(); activate(node); } }} className={`map-node${pan.dropTarget === node.key ? " drop-target" : ""}${node.video?.index === selected?.index && node.video ? " selected" : ""}`}>
           <title>{node.title} · {node.detail}</title><rect width={200} height={54} rx={8} /><text x={12} y={22}>{node.title.length > 24 ? `${node.title.slice(0, 23)}…` : node.title}</text><text x={12} y={41} className="map-node-detail">{node.video ? `${node.video.index === selected?.index ? "✓ " : ""}${t("Video", "视频")}` : `${collapsed.has(node.key) ? "+ " : "− "}${node.detail}`}</text>
         </g>)}
       </svg>}
@@ -142,9 +162,9 @@ export function VideoMap({ state, send, active }: { state: AppState; send: Send;
       <Button onClick={fitView} disabled={!graph || "error" in graph}>{t("Fit", "适应")}</Button>
       <Button onClick={() => { setCollapsed(new Set()); setZoom(.9); pan.resetPan(); }}>{t("Reset view", "重置视图")}</Button>
     </div></div><aside className="video-map-inspector"><h2>{selected?.displayLabel ?? selected?.name ?? t("Select a video", "选择视频")}</h2><p className="muted">{selected?.path}</p><p className="muted">{t("Switch to Preview to play the selected video.", "切换到预览页面播放所选视频。")}</p><Select aria-label={t("Assignment dimension", "标记维度")} value={dimension} options={state?.dimensions.map((d) => ({ value: d.id, label: d.name }))} onChange={setDimension} />
-      <div className="map-value-list">{sortedRules(state.rules, dimension).map((r) => <Button key={r.id} type={selected?.assignments[dimension]?.at(-1) === r.id ? "primary" : "default"} aria-pressed={selected?.assignments[dimension]?.at(-1) === r.id} disabled={busy || !selected || Boolean(state.tagError) || state.scanning || state.organizing} onClick={() => command({ type: "apply_tag", id: r.id })}>{selected?.assignments[dimension]?.at(-1) === r.id && <span aria-hidden="true">✓ </span>}{tagPath(r.id, state.rules)}</Button>)}</div>
-      <Button disabled={busy || !selected?.assignments[dimension]?.length} onClick={() => command({ type: "clear_tag", tree: dimension })}>{t("Clear dimension", "清除该维度")}</Button><p className="muted">{t("Edit dimensions and label shortcuts in the Tag Settings tab.", "在标签设置页面中编辑维度和标签快捷键。")}</p>
+      <div className="map-value-list">{sortedRules(state.rules, dimension).map((r) => <Button key={r.id} data-map-drop={`inspector:${r.id}`} className={pan.dropTarget === `inspector:${r.id}` ? "drop-target" : ""} type={selected?.assignments[dimension]?.at(-1) === r.id ? "primary" : "default"} aria-pressed={selected?.assignments[dimension]?.at(-1) === r.id} disabled={busy || !selected || Boolean(state.tagError) || state.scanning || state.organizing} onClick={() => command({ type: "apply_tag", id: r.id })}>{selected?.assignments[dimension]?.at(-1) === r.id && <span aria-hidden="true">✓ </span>}{tagPath(r.id, state.rules)}</Button>)}</div>
+      <span data-map-drop="inspector:clear" className={pan.dropTarget === "inspector:clear" ? "drop-target" : ""}><Button disabled={busy || !selected?.assignments[dimension]?.length} onClick={() => command({ type: "clear_tag", tree: dimension })}>{t("Clear dimension", "清除该维度")}</Button></span><p className="muted">{t("Edit dimensions and label shortcuts in the Tag Settings tab.", "在标签设置页面中编辑维度和标签快捷键。")}</p>
     </aside></main>
-    <footer id={`${mapId}-help`} className="video-map-footer">{t("Pan: drag, arrows/buttons, Shift+scroll · click branches to collapse · Reset view to return", "平移：拖动、方向键/按钮、Shift+滚动 · 点击分支以折叠 · 重置视图以返回")}</footer>
+    <footer id={`${mapId}-help`} className="video-map-footer">{t("Drag a video to a branch or inspector label to classify it. Drag the background to pan.", "将视频拖到分支或右侧标签进行分类，拖动背景可平移地图。")}</footer>
   </div>;
 }

@@ -106,12 +106,8 @@ impl Controller {
         }
         self.model.preferences.autoplay = enabled;
         self.model.autoplay_pending = false;
-        if !enabled && self.model.is_playing {
-            if let Some(playback) = &self.playback {
-                playback.control.pause();
-                while playback.receiver.try_recv().is_ok() {}
-            }
-            self.model.is_playing = false;
+        if !enabled {
+            self.pause_playback();
         }
         if let Some(root) = &self.model.project_root
             && let Err(error) = self.model.preferences.save(root)

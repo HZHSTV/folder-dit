@@ -177,8 +177,8 @@ impl Snapshot {
                 children.push(self.branch(
                     format!("{key}/{id}/{value_id}"),
                     NodeKind::Group {
-                        dimension: dimension.name.clone(),
-                        value: value.map(|v| v.label.clone()),
+                        dimension: dimension.id.clone(),
+                        value: value.map(|v| v.id.clone()),
                     },
                     &matching,
                     &order[1..],
@@ -375,11 +375,11 @@ mod tests {
                 assert_eq!(
                     node.kind,
                     NodeKind::Group {
-                        dimension: dimension.name.clone(),
+                        dimension: dimension.id.clone(),
                         value: snapshot.videos[0]
                             .assignments
                             .contains_key(id)
-                            .then(|| dimension.values[0].label.clone()),
+                            .then(|| dimension.values[0].id.clone()),
                     }
                 );
             }

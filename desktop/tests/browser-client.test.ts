@@ -339,6 +339,41 @@ test('queued frame steps and navigation advance guards only through their succes
   }
 });
 
+test('rapid identical tag toggles use the previous acknowledgement and keep collaborator guards', async (t) => {
+  for (const interfere of [false, true]) {
+    await t.test(interfere ? 'intervening shared edit' : 'two consecutive presses', async (t) => {
+      const firstGate = gate();
+      let revision = 0;
+      const commands: GuardedCommand[] = [];
+      const result = () => ({ state: { ...state(1), selected: 0 }, session: sharedSession(revision, 'guest') });
+      const client = createBrowserClient({ token: 'shared', pollInterval: 1, fetch: async (url, init) => {
+        if (String(url).startsWith('/api/poll')) return response({ revision, images: [], error: null, ...result() });
+        const request: GuardedCommand = JSON.parse(String(init?.body));
+        commands.push(request);
+        if (request.commandRevision !== revision) return response({ error: 'Stale shared edit' }, 409);
+        revision++;
+        const acknowledged = result();
+        if (commands.length === 1) await firstGate.pending;
+        return response(acknowledged);
+      } });
+      t.after(() => client.dispose());
+      let ready = false;
+      client.onSession(() => { ready = true; });
+      await until(() => ready);
+      const toggle = { type: 'apply_tag', id: 7, toggle: true } as const;
+      const first = client.command(toggle);
+      const second = client.command(toggle);
+      await until(() => commands.length === 1);
+      if (interfere) revision++;
+      firstGate.release();
+      await first;
+      if (interfere) await assert.rejects(second, /Stale shared edit/);
+      else await second;
+      assert.deepEqual(commands.map((request) => [request.expectedSelection, request.commandRevision]), [[0, 0], [0, 1]]);
+    });
+  }
+});
+
 test('a repeat uses its exact predecessor reply and rejects a newer collaborator selection', async (t) => {
   let selected = 0;
   let commandRevision = 0;

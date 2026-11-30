@@ -163,6 +163,35 @@ impl Desktop {
 
     fn settings(&self, cx: &Context<Self>) -> impl IntoElement {
         let mut content = dialog_body();
+        let project_ready =
+            self.state()["projectRoot"].is_string() && self.state()["organizing"] != true;
+        let mut destinations = dialog_row().px_3();
+        for (action, title) in self
+            .menu_entries("settings")
+            .into_iter()
+            .filter(|(action, _)| *action != "preferences")
+        {
+            let enabled = match action {
+                "tools" => self.state()["exporting"] != true && self.state()["organizing"] != true,
+                "video" => {
+                    project_ready
+                        && self.state()["configError"].is_null()
+                        && self.state()["exporting"] != true
+                }
+                _ => project_ready,
+            };
+            destinations = destinations.child(
+                dialog_action(action)
+                    .label(title)
+                    .disabled(!enabled)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.close_panel();
+                        this.menu_action(action, window, cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        content = content.child(destinations);
         let mut text_size = dialog_row().px_3().child(
             div()
                 .w(rems(88. / 16.))
@@ -739,7 +768,7 @@ impl Desktop {
                         .when(shared, |element| element.child(if conflict {
                             self.t("This key is already used in the same dimension.", "同一维度已使用此快捷键，请更换按键。")
                         } else {
-                            self.t("One press applies labels in every matching dimension.", "按一次会应用所有共用快捷键的维度标签。")
+                            self.t("One press toggles matching labels in the open panes.", "按一次会切换已打开维度中共用此快捷键的标签。")
                         }))))
                 .child(dialog_field(self.t("Sort order", "排序顺序"), Input::new(&self.inputs["order"]).aria_label(self.t("Sort order", "排序顺序")).min_h(rems(36. / 16.))))
                 .child(dialog_row()
@@ -755,7 +784,7 @@ impl Desktop {
                 })));
         }
         dialog_body()
-            .child(self.t("Choose a dimension, then its label. Shared shortcuts apply matching labels in every dimension; app commands use Ctrl/Command.", "先选择维度，再选择标签。共用快捷键会应用各维度中的对应标签；应用操作使用 Ctrl/Command。"))
+            .child(self.t("Focus a dimension pane to use its shortcuts. Shared shortcuts toggle matching labels in open panes. App commands use Ctrl/Command.", "激活维度面板以使用其快捷键。共用快捷键会切换已打开面板中的对应标签。应用操作使用 Ctrl/Command。"))
             .child(dialog_row().gap_2()
                 .child(Input::new(&self.inputs["dimension"]).aria_label(self.t("Dimension name", "维度名称")).min_h(rems(36. / 16.)).flex_1())
                 .child(dialog_action("save-dimension").label(if self.editing_dimension.is_some() { self.t("Save dimension", "保存维度") } else { self.t("Add dimension", "添加维度") }).on_click(cx.listener(|this, _, window, cx| {

@@ -1203,12 +1203,15 @@ impl Desktop {
     pub(super) fn tags(&self, cx: &Context<Self>) -> impl IntoElement {
         let mut content = div()
             .id("tag-groups")
+            .track_focus(&self.classification_focus)
             .h_flex()
             .items_start()
+            .flex_wrap()
+            .content_start()
             .flex_1()
             .min_h_0()
             .p_3()
-            .gap_4()
+            .gap_2()
             .overflow_y_scroll();
         let mut dimensions = div()
             .id("classification-dimensions")
@@ -1223,9 +1226,9 @@ impl Desktop {
             dimensions = dimensions.child(
                 Button::new(SharedString::from(format!("dimension-{id}")))
                     .label(dimension["name"].as_str().unwrap_or_default().to_owned())
-                    .choice(id == self.active_dimension)
+                    .choice(!self.classification.hidden.contains(&id))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.active_dimension = key.clone();
+                        this.toggle_pane(key.clone());
                         cx.notify();
                     })),
             );
@@ -1234,7 +1237,11 @@ impl Desktop {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|d| d["id"] == self.active_dimension)
+            .filter(|d| {
+                d["id"]
+                    .as_str()
+                    .is_some_and(|id| !self.classification.hidden.contains(id))
+            })
         {
             let tree = dimension["id"].as_str().unwrap_or_default();
             let title = dimension["name"].as_str().unwrap_or_default().to_owned();
@@ -1243,25 +1250,52 @@ impl Desktop {
                 .and_then(|item| item["assignments"][tree].as_array())
                 .and_then(|ids| ids.last())
                 .and_then(Value::as_u64);
+            let focus_tree = tree.to_owned();
+            let clear_tree = tree.to_owned();
+            let active = self.classification.active == tree;
             let mut group = div()
                 .v_flex()
-                .flex_1()
+                .flex_grow(1.)
+                .flex_basis(rems(175. / 16.))
                 .min_w_0()
+                .border_1()
+                .border_color(if active {
+                    cx.theme().ring
+                } else {
+                    cx.theme().border
+                })
+                .rounded_md()
+                .p_2()
                 .gap_2()
                 .child(
                     div()
                         .h_flex()
                         .justify_between()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                         .child(
-                            self.command_button(
-                                SharedString::from(format!("clear-{tree}")),
-                                self.t("Clear", "清除"),
-                                json!({"type":"clear_tag","tree":tree}),
-                                cx,
-                            )
-                            .ghost()
-                            .disabled(assigned.is_none()),
+                            Button::new(SharedString::from(format!("focus-pane-{tree}")))
+                                .small()
+                                .choice(active)
+                                .label(title)
+                                .when_some(
+                                    self.classification.pane_focus.get(tree),
+                                    |button, handle| button.track_focus(handle),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.classification.focus(focus_tree.clone());
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("clear-{tree}")))
+                                .small()
+                                .label(self.t("Clear", "清除"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.classification.focus(clear_tree.clone());
+                                    this.send(json!({"type":"clear_tag","tree":clear_tree}));
+                                    cx.notify();
+                                }))
+                                .ghost()
+                                .disabled(assigned.is_none()),
                         ),
                 )
                 .child(
@@ -1286,18 +1320,25 @@ impl Desktop {
                 let id = rule["id"].as_u64().unwrap_or(0);
                 let name = rule["name"].as_str().unwrap_or("");
                 let shortcut = rule["shortcut"].as_str().unwrap_or("");
+                let label_tree = tree.to_owned();
                 choices = choices.child(
-                    self.command_button(
-                        ("tag", id),
-                        format!("{name}  {shortcut}"),
-                        json!({"type":"apply_tag","id":id}),
-                        cx,
-                    )
-                    .w(rems(130. / 16.))
-                    .justify_start()
-                    .choice(assigned == Some(id))
-                    .disabled(self.selected().is_none())
-                    .tooltip(self.tag_path(id)),
+                    Button::new(("tag", id))
+                        .small()
+                        .label(format!("{name}  {shortcut}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.classify(
+                                json!({"type":"apply_tag","id":id,"toggle":true}),
+                                label_tree.clone(),
+                                id,
+                                None,
+                            );
+                            cx.notify();
+                        }))
+                        .w(rems(130. / 16.))
+                        .justify_start()
+                        .choice(assigned == Some(id))
+                        .disabled(self.selected().is_none() || !self.state()["tagError"].is_null())
+                        .tooltip(self.tag_path(id)),
                 );
             }
             if !any {
@@ -1309,6 +1350,12 @@ impl Desktop {
                 );
             }
             content = content.child(group.child(choices));
+        }
+        if self.classification.active.is_empty() {
+            content = content.child(self.t(
+                "Select a dimension to show its labels.",
+                "选择维度以显示其标签。",
+            ));
         }
         div()
             .v_flex()

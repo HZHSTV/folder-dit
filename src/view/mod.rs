@@ -1,4 +1,5 @@
 //! Native desktop view: widgets, input routing, dialogs and GPU textures.
+mod classification;
 mod dialogs;
 pub(crate) mod formatting;
 mod keyboard;
@@ -38,6 +39,10 @@ impl Default for FolderApp {
 #[derive(Default)]
 pub(crate) struct ViewState {
     pub(crate) active_dimension: Option<TagTree>,
+    hidden_dimensions: std::collections::HashSet<TagTree>,
+    classification_selection: Option<(u64, PathBuf)>,
+    classification_focus: Option<egui::Id>,
+    last_label_shortcut: Option<(String, TagTree)>,
     pub(crate) dimension_name: String,
     pub(crate) dimension_edit: Option<DimensionEdit>,
     pub(crate) tools_open: bool,
@@ -66,18 +71,6 @@ fn repaint(context: &egui::Context) -> Repaint {
     Repaint::new(move |delay| context.request_repaint_after(delay))
 }
 impl FolderApp {
-    fn active_dimension(&mut self) -> TagTree {
-        let dimensions = &self.controller.model.tags.dimensions;
-        let active = self
-            .view
-            .active_dimension
-            .filter(|id| dimensions.iter().any(|dimension| dimension.id == *id))
-            .or_else(|| dimensions.first().map(|dimension| dimension.id))
-            .unwrap_or(TagTree::Category);
-        self.view.active_dimension = Some(active);
-        active
-    }
-
     #[cfg(feature = "native-gui")]
     fn new(creation_context: &eframe::CreationContext<'_>) -> Self {
         configure_chinese_font(&creation_context.egui_ctx);

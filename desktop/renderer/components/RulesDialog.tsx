@@ -145,7 +145,7 @@ export function RulesDialog({
   return (
     <div className="tag-settings-page">
       <h1>{locale === "en" ? "Tag Settings" : "标签设置"}</h1>
-      <p className="dialog-help">{locale === "en" ? "Create dimensions in any order. A shortcut must be bound in the active dimension to fire; matching keys in other dimensions apply together. App commands use Ctrl/Command." : "按需创建维度。快捷键须绑定在当前维度才会触发；其他维度中的相同按键会一起应用。应用操作使用 Ctrl/Command。"}</p>
+      <p className="dialog-help">{locale === "en" ? "Focus a dimension pane to use its shortcuts. Shared shortcuts toggle matching labels in open panes. App commands use Ctrl/Command." : "激活维度面板以使用其快捷键。共用快捷键会切换已打开面板中的对应标签。应用操作使用 Ctrl/Command。"}</p>
       <div className="dimension-editor">
         <Select disabled={saving} aria-label={locale === "en" ? "Edit dimension" : "编辑维度"} value={dimensionEdit?.id ?? "new"} options={[{ value: "new", label: locale === "en" ? "New dimension" : "新建维度" }, ...state.dimensions.map((d) => ({ value: d.id, label: d.name }))]} onChange={(value) => { const d = state.dimensions.find((d) => d.id === value); setDimensionEdit(d ? { id: d.id, order: d.order, revision: state.rulesRevision } : null); setDimensionName(d?.name ?? ""); }} />
         <Input disabled={saving} aria-label={locale === "en" ? "Dimension name" : "维度名称"} placeholder={locale === "en" ? "Day, Sport, Athlete…" : "日期、运动、运动员…"} value={dimensionName} onChange={(e) => setDimensionName(e.target.value)} maxLength={128} />
@@ -258,7 +258,7 @@ export function RulesDialog({
             })}
             description={conflictingRules.length
               ? t("同一维度只能有一个标签使用此快捷键，请更换按键。")
-              : t("不同维度共用快捷键时，按一次会同时应用这些标签。")}
+              : t("按一次会切换已打开维度中共用此快捷键的标签。")}
           />}
           {(reserved || !shortcutValid) && (
             <Alert id={`${fields}-shortcut-error`}

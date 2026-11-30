@@ -167,11 +167,18 @@ impl Session {
                 self.controller.model.show_organize_plan = false;
                 self.controller.model.organize_plan.clear();
             }
-            Command::Select { index } => {
+            Command::PausePreview => self.controller.pause_selected_preview(),
+            Command::Select {
+                index,
+                preview_paused,
+            } => {
                 if self.controller.model.scanning || index >= self.controller.model.items.len() {
                     return Err("素材索引无效或正在扫描".into());
                 }
                 self.controller.select_media(index, repaint);
+                if preview_paused {
+                    self.controller.pause_selected_preview();
+                }
                 // Complete selection transition before a subsequent command can
                 // mark or seek the old source.
                 self.controller.update_preview(repaint);
@@ -312,30 +319,36 @@ impl Session {
                 self.controller.delete_selected();
                 self.thumbnail_queue.clear();
             }
-            Command::ApplyTag { id } => {
+            Command::ApplyTag { id, toggle } => {
                 self.require_tags()?;
-                if !self
-                    .controller
-                    .model
-                    .tags
-                    .rules
-                    .iter()
-                    .any(|rule| rule.id == id)
-                {
-                    return Err("标签不存在".into());
-                }
                 let path = self.selected_path()?;
-                self.controller.apply_tag(&path, id);
+                self.controller.apply_tags(&path, &[id], toggle)?;
             }
-            Command::ApplyTags { ids } => {
+            Command::ApplyTags { ids, toggle } => {
                 self.require_tags()?;
                 let path = self.selected_path()?;
-                self.controller.apply_tags(&path, &ids)?;
+                self.controller.apply_tags(&path, &ids, toggle)?;
             }
             Command::ClearTag { tree } => {
                 self.require_tags()?;
                 let path = self.selected_path()?;
                 self.controller.clear_tag(&path, tree.into());
+            }
+            Command::MapReclassify {
+                index,
+                media_id,
+                project_generation,
+                expected_revision,
+                assignments,
+            } => {
+                self.require_tags()?;
+                if project_generation != self.generation
+                    || expected_revision != self.controller.model.map_revision.to_string()
+                {
+                    return Err("视频地图已更新，请重新拖动".into());
+                }
+                self.controller
+                    .reclassify_map_video(index, media_id, &assignments)?;
             }
             Command::ManualDate { value } => {
                 self.require_tags()?;
@@ -446,10 +459,10 @@ impl Session {
                         .shortcut_target_in(tree.into(), key)
                     {
                         let path = self.selected_path()?;
-                        self.controller.apply_tag(&path, id);
+                        self.controller.apply_tags(&path, &[id], true)?;
                     }
                 } else {
-                    self.controller.apply_shortcut(key);
+                    self.controller.apply_shortcut(key)?;
                 }
             }
             Command::Thumbnails { indices } => {

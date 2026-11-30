@@ -143,7 +143,8 @@ export type Command =
   | { type: 'cancel_organization' }
   | { type: 'close_organization' }
   | { type: 'copy_verification'; enabled: boolean }
-  | { type: 'select'; index: number }
+  | { type: 'pause_preview' }
+  | { type: 'select'; index: number; previewPaused?: boolean }
   | { type: 'navigate'; forward: boolean }
   | { type: 'filters'; query: string; tagQuery: string; expression?: FilterExpression; dateFrom: string; dateTo: string; advanced?: AdvancedFilters; expectedRevision: string }
   | { type: 'autoplay'; enabled: boolean }
@@ -167,9 +168,10 @@ export type Command =
   | { type: 'generate_all_labels' }
   | { type: 'clear_label' }
   | { type: 'trash' }
-  | { type: 'apply_tag'; id: number }
-  | { type: 'apply_tags'; ids: number[] }
+  | { type: 'apply_tag'; id: number; toggle?: boolean }
+  | { type: 'apply_tags'; ids: number[]; toggle?: boolean }
   | { type: 'clear_tag'; tree: TagTree }
+  | { type: 'map_reclassify'; index: number; mediaId: number | null; projectGeneration: number; expectedRevision: string; assignments: [TagTree, number | null][] }
   | { type: 'manual_date'; value: string }
   | { type: 'save_dimension'; id: TagTree | null; name: string; order: number; expectedRevision: string }
   | { type: 'save_rule'; rule: TagRule; expectedRevision: string }

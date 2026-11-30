@@ -78,6 +78,16 @@ def exercise(binary, directory):
                     command(host, {"type": "shortcut", "tree": dims["Day"], "key": day})
                     response = command(host, {"type": "shortcut", "tree": dims["Sport"], "key": sport})
                     require(response["state"]["items"][index]["assignments"][dims["Day"]], "Day shortcut was lost when selecting Sport")
+                    require(response["state"]["selected"] == index, "Completing dimensions changed the selected media")
+                    if index == 0:
+                        # A repeated Sport shortcut clears its endpoint while preserving Day.
+                        cleared = command(host, {"type": "shortcut", "tree": dims["Sport"], "key": sport})["state"]
+                        assignments = cleared["items"][index]["assignments"]
+                        require(assignments[dims["Sport"]] == [] and assignments[dims["Day"]] == [labels["Day 1"]],
+                                "Repeating a scoped shortcut changed the wrong assignments")
+                        restored = command(host, {"type": "apply_tag", "id": labels["Running"], "toggle": True})["state"]
+                        require(restored["items"][index]["assignments"][dims["Sport"]] == [labels["Running"]],
+                                "Label button did not restore the endpoint")
                 # A missing dimension remains legal and survives reopening.
                 command(host, {"type": "clear_tag", "tree": dims["Day"]})
                 command(host, {"type": "select", "index": 0})
@@ -97,7 +107,7 @@ def exercise(binary, directory):
     require(all(hashlib.sha256(p.read_bytes()).hexdigest() == hashes[p.name] for p in paths), "Source video bytes changed")
     require((metadata / "project.lbug").is_file(), "Graph database was not published")
     require(len(list((metadata / "backups").iterdir())) == 1, "Repeated open created another migration")
-    print("PASS SQLite migration, scoped A shortcuts, optional dimensions, persistent graph reopen, stable IDs, unchanged source videos")
+    print("PASS SQLite migration, scoped A shortcut and button toggles, stable selection, optional dimensions, persistent graph reopen, stable IDs, unchanged source videos")
     print(project)
 
 

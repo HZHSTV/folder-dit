@@ -591,6 +591,60 @@ fn timeline_focus_keeps_plain_labels_scoped_to_the_active_dimension() {
 }
 
 #[test]
+fn classifying_advances_panes_and_repeating_the_shortcut_clears_the_original_pane() {
+    let fixture = ProjectFixture::new();
+    let mut app = video_app();
+    let (database, mut tags) =
+        folder::project_storage::open_project_database(&fixture.0, None, None).unwrap();
+    for (tree, key) in [(TagTree::Category, "A"), (TagTree::Shot, "B")] {
+        let mut rule = crate::model::empty_rule(tree, None);
+        rule.name = key.into();
+        rule.shortcut = Some(key.into());
+        tags.upsert(rule).unwrap();
+    }
+    tags.save_project_refresh(&database).unwrap();
+    app.controller.model.tags = tags;
+    app.controller.model.project_root = Some(fixture.0.clone());
+    app.controller.model.tag_path = Some(database);
+    let path = app.controller.model.items[0].relative_path.clone();
+    let mut other = app.controller.model.items[0].clone();
+    other.relative_path = "other.mp4".into();
+    other.absolute_path = fixture.0.join("other.mp4");
+    app.controller.model.items.push(other);
+    let context = egui::Context::default();
+    let press = |app: &mut crate::view::FolderApp, key| {
+        let _ = context.run(arrow_input(key, false, egui::Modifiers::NONE), |ctx| {
+            app.handle_keyboard(ctx)
+        });
+        let mut release = arrow_input(key, false, egui::Modifiers::NONE);
+        if let egui::Event::Key { pressed, .. } = &mut release.events[0] {
+            *pressed = false;
+        }
+        let _ = context.run(release, |_| {});
+    };
+    press(&mut app, egui::Key::A);
+    assert_eq!(app.view.active_dimension, Some(TagTree::Shot));
+    press(&mut app, egui::Key::A);
+    assert!(
+        app.controller
+            .model
+            .tags
+            .marks
+            .get(&path)
+            .is_none_or(|mark| mark.category.is_empty())
+    );
+    assert_eq!(app.view.active_dimension, Some(TagTree::Category));
+    press(&mut app, egui::Key::A);
+    press(&mut app, egui::Key::B);
+    assert_eq!(app.controller.model.selected, Some(0));
+    assert_eq!(app.view.active_dimension, Some(TagTree::Shot));
+    press(&mut app, egui::Key::ArrowDown);
+    assert_eq!(app.controller.model.selected, Some(1));
+    press(&mut app, egui::Key::A);
+    assert_eq!(app.view.active_dimension, Some(TagTree::Shot));
+}
+
+#[test]
 fn io_shortcuts_mark_video_but_respect_text_entry() {
     let mut app = video_app();
     let context = egui::Context::default();

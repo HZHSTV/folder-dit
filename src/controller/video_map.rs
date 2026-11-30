@@ -28,7 +28,15 @@ impl Drop for Completion {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct MapDragSource {
+    pub video: String,
+    pub generation: u64,
+    pub revision: String,
+}
+
 enum MapRequest {
+    Reclassify(MapDragSource, Vec<(String, Option<u64>)>),
     Edit(i64, Change),
     Select(i64, String),
 }
@@ -117,7 +125,7 @@ impl VideoMapController {
                                     break;
                                 }
                             }
-                            Ok(MapRequest::Select(_, _)) => {}
+                            Ok(MapRequest::Select(_, _) | MapRequest::Reclassify(_, _)) => {}
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         }
@@ -194,7 +202,12 @@ impl VideoMapController {
                                 MapRequest::Select(revision, id) => {
                                     if revision != context["stateRevision"].as_i64().unwrap_or(0) { return Err("The project changed; select the video again".into()); }
                                     let item = state["items"].as_array().into_iter().flatten().find(|v| media_key(v) == id).ok_or("Video no longer exists")?;
-                                    Ok(json!({"type":"select","index":item["index"]}))
+                                    Ok(json!({"type":"select","index":item["index"],"previewPaused":true}))
+                                }
+                                MapRequest::Reclassify(source, assignments) => {
+                                    let item = state["items"].as_array().into_iter().flatten().find(|v| media_key(v) == source.video).ok_or("Video no longer exists")?;
+                                    Ok(json!({"type":"map_reclassify","projectGeneration":source.generation,
+                                        "expectedRevision":source.revision,"index":item["index"],"mediaId":item["mediaId"],"assignments":assignments}))
                                 }
                                 MapRequest::Edit(revision, change) => {
                                     if revision != context["stateRevision"].as_i64().unwrap_or(0) { return Err("The project changed; try again".into()); }
@@ -242,6 +255,16 @@ impl VideoMapController {
             stop,
             finished,
         })
+    }
+
+    pub fn reclassify(
+        &self,
+        source: MapDragSource,
+        assignments: Vec<(String, Option<u64>)>,
+    ) -> Result<(), String> {
+        self.commands
+            .try_send(MapRequest::Reclassify(source, assignments))
+            .map_err(|_| "Video Map is busy".to_string())
     }
 
     pub fn stop(&self) {

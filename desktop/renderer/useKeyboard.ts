@@ -1,5 +1,6 @@
-import { useEffect } from "react";
-import type { AppState, TagTree } from "../shared/protocol";
+import { useEffect, useRef } from "react";
+import type { Classification } from "./classification";
+import type { AppState } from "../shared/protocol";
 import type { Send } from "./useBackend";
 import { guestCommand, keyboardAction, shortcutCharacter, shortcutFromKeys, shortcutIsChordPrefix } from "./keyboard";
 
@@ -7,22 +8,27 @@ export function useKeyboard(
   state: AppState | null,
   dialogOpen: boolean,
   send: Send,
-  isHost = true,
-  activeDimension: TagTree = "category",
+  isHost: boolean,
+  classification: Classification,
 ) {
+  const chordState = useRef({ held: new Set<string>(), pending: null as string | null, fired: false });
+  const paneIds = classification.panes.map((pane) => pane.id).join(",");
   useEffect(() => {
-    const held = new Set<string>();
-    let pending: string | null = null;
-    let chordFired = false;
-    const activeShortcuts = new Set(state?.rules.filter((rule) => rule.tree === activeDimension)
+    chordState.current = { held: new Set(), pending: null, fired: false };
+  }, [state?.projectGeneration, state?.selected, state?.rulesRevision, dialogOpen, classification.active, paneIds]);
+  useEffect(() => {
+    // Polling can replace the state snapshot between the two keys of a chord.
+    const chord = chordState.current;
+    const held = chord.held;
+    const activeShortcuts = new Set(state?.rules.filter((rule) => rule.tree === classification.active)
       .flatMap((rule) => rule.shortcut ? [rule.shortcut] : []) ?? []);
+    if (classification.repeat) activeShortcuts.add(classification.repeat.key);
     const sendShortcut = (shortcut: string) => {
-      if (!state) return;
-      const ids = state.rules.filter((rule) => rule.shortcut === shortcut).map((rule) => rule.id);
-      const resolved = ids.length > 1
-        ? { type: "apply_tags" as const, ids }
-        : { type: "apply_tag" as const, id: ids[0]! };
-      if (ids.length) void send(resolved);
+      const tree = classification.repeat?.key === shortcut ? classification.repeat.tree : classification.active;
+      if (!state || !tree) return;
+      const ids = state.rules.filter((rule) => rule.shortcut === shortcut
+        && classification.panes.some((pane) => pane.id === rule.tree)).map((rule) => rule.id);
+      if (ids.length) classification.toggleLabels(ids, tree, shortcut);
     };
     const listener = (event: KeyboardEvent) => {
       if (!state) return;
@@ -37,17 +43,18 @@ export function useKeyboard(
           (target instanceof HTMLInputElement && !timeline),
       );
       const blocked = dialogOpen || textFocus;
+      if (blocked) { reset(); return; }
       const character = shortcutCharacter(event);
-      if (!blocked && !event.isComposing && !event.defaultPrevented && character && !event.repeat) {
+      if (!event.isComposing && !event.defaultPrevented && character && !event.repeat) {
         held.add(character);
         const candidate = shortcutFromKeys(event, held);
         if (candidate && !/^(Ctrl|Cmd)\+[RDIO]$/.test(candidate)) {
           const longer = [...activeShortcuts].some((key) => shortcutIsChordPrefix(candidate, key));
           if (longer || (held.size > 1 && activeShortcuts.has(candidate))) {
             event.preventDefault();
-            if (!chordFired) {
-              if (longer) pending = activeShortcuts.has(candidate) ? candidate : null;
-              else { pending = null; chordFired = true; sendShortcut(candidate); }
+            if (!chord.fired) {
+              if (longer) chord.pending = activeShortcuts.has(candidate) ? candidate : null;
+              else { chord.pending = null; chord.fired = true; sendShortcut(candidate); }
             }
             return;
           }
@@ -70,14 +77,14 @@ export function useKeyboard(
         const actionCommand = action.command;
         const active = actionCommand.type === "shortcut" && !/^(Ctrl|Cmd)\+[RDIO]$/.test(actionCommand.key)
           && activeShortcuts.has(actionCommand.key);
-        const ids = active && actionCommand.type === "shortcut"
-          ? state.rules.filter((r) => r.shortcut === actionCommand.key).map((r) => r.id) : [];
-        const resolved = ids.length > 1 ? { type: "apply_tags" as const, ids }
-          : ids.length === 1 ? { type: "apply_tag" as const, id: ids[0]! } : action.command;
-        const command = isHost ? resolved : guestCommand(resolved, {
+        if (active && actionCommand.type === "shortcut") {
+          sendShortcut(actionCommand.key);
+          return;
+        }
+        const command = isHost ? actionCommand : guestCommand(actionCommand, {
           video,
           duration: state.preview.duration,
-          rules: state.rules.filter((r) => r.tree === activeDimension),
+          rules: [],
         });
         if (command) void send(command);
       }
@@ -85,15 +92,16 @@ export function useKeyboard(
     const release = (event: KeyboardEvent) => {
       const character = shortcutCharacter(event);
       if (!character) return;
-      if (held.has(character) && pending && !chordFired) sendShortcut(pending);
+      if (held.has(character) && chord.pending && !chord.fired) sendShortcut(chord.pending);
       held.delete(character);
-      pending = null;
-      if (held.size === 0) chordFired = false;
+      chord.pending = null;
+      if (held.size === 0) chord.fired = false;
     };
-    const reset = () => { held.clear(); pending = null; chordFired = false; };
+    const reset = () => { held.clear(); chord.pending = null; chord.fired = false; };
     window.addEventListener("keydown", listener);
     window.addEventListener("keyup", release);
     window.addEventListener("blur", reset);
-    return () => { window.removeEventListener("keydown", listener); window.removeEventListener("keyup", release); window.removeEventListener("blur", reset); };
-  }, [state, dialogOpen, send, isHost, activeDimension]);
+    window.addEventListener("focusin", reset);
+    return () => { window.removeEventListener("keydown", listener); window.removeEventListener("keyup", release); window.removeEventListener("blur", reset); window.removeEventListener("focusin", reset); };
+  }, [state, dialogOpen, send, isHost, classification]);
 }

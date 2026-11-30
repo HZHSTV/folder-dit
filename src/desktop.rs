@@ -1,4 +1,5 @@
 //! GPUI host view. Domain actions use the same session as the guest website.
+mod classification;
 mod colors;
 mod dialogs;
 mod icons;
@@ -68,7 +69,9 @@ struct Desktop {
     panel: Option<Panel>,
     confirm: Option<(String, Value, Value)>,
     rule: Value,
-    active_dimension: String,
+    classification: classification::Classification,
+    classification_focus: FocusHandle,
+    label_sequence: u64,
     editing_dimension: Option<(String, Value)>,
     rule_context: Value,
     error: Option<String>,
@@ -134,7 +137,11 @@ fn date_save_matches(pending: &Option<String>, current: &str, command: &Value) -
     pending.as_deref() == Some(current) && command["value"].as_str() == Some(current)
 }
 
-fn shortcut_command(state: &Value, dimension: &str, key: &Keystroke) -> Option<Value> {
+fn shortcut_command(
+    state: &Value,
+    panes: &classification::Classification,
+    key: &Keystroke,
+) -> Option<Value> {
     if key.key.len() != 1 || !key.key.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         return None;
     }
@@ -150,27 +157,42 @@ fn shortcut_command(state: &Value, dimension: &str, key: &Keystroke) -> Option<V
         }
     }
     shortcut.push_str(&key.key.to_ascii_uppercase());
-    shortcut_command_value(state, dimension, &shortcut)
+    shortcut_command_value(state, panes, &shortcut)
 }
 
-fn shortcut_command_value(state: &Value, dimension: &str, shortcut: &str) -> Option<Value> {
-    let app_command = folder::tagging::is_reserved_shortcut(shortcut);
-    let matches: Vec<_> = state["rules"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|rule| rule["shortcut"].as_str() == Some(shortcut))
+fn shortcut_command_value(
+    state: &Value,
+    panes: &classification::Classification,
+    shortcut: &str,
+) -> Option<Value> {
+    if folder::tagging::is_reserved_shortcut(shortcut) {
+        return Some(json!({"type":"shortcut","key":shortcut}));
+    }
+    let rules: Vec<_> = state["rules"]
+        .as_array()?
+        .iter()
+        .filter(|rule| {
+            rule["shortcut"] == shortcut
+                && rule["tree"]
+                    .as_str()
+                    .is_some_and(|tree| !panes.hidden.contains(tree))
+        })
         .collect();
-    let bound = app_command || matches.iter().any(|rule| rule["tree"] == dimension);
-    bound.then(|| {
-        if !app_command && matches.len() > 1 {
-            json!({"type":"apply_tags","ids":matches.iter().map(|rule| rule["id"].clone()).collect::<Vec<_>>()})
-        } else if app_command {
-            json!({"type":"shortcut","key":shortcut})
-        } else {
-            json!({"type":"shortcut","key":shortcut,"tree":dimension})
-        }
-    })
+    if !rules
+        .iter()
+        .any(|rule| rule["tree"] == panes.shortcut_tree(shortcut))
+    {
+        return None;
+    }
+    let ids = rules
+        .iter()
+        .filter_map(|rule| rule["id"].as_u64())
+        .collect::<Vec<_>>();
+    match ids.as_slice() {
+        [] => None,
+        [id] => Some(json!({"type":"apply_tag","id":id,"toggle":true})),
+        _ => Some(json!({"type":"apply_tags","ids":ids,"toggle":true})),
+    }
 }
 
 pub(crate) fn run(project: Option<PathBuf>) -> Result<(), String> {
@@ -261,7 +283,9 @@ impl Desktop {
             panel: None,
             confirm: None,
             rule: Value::Null,
-            active_dimension: "category".into(),
+            classification: classification::Classification::default(),
+            classification_focus: cx.focus_handle(),
+            label_sequence: 0,
             editing_dimension: None,
             rule_context: Value::Null,
             error: None,
@@ -411,14 +435,14 @@ impl Desktop {
         &self.snapshot["state"]
     }
     fn switch_page(&mut self, page: WorkspacePage, window: &mut Window, cx: &mut Context<Self>) {
-        if self.native_dialog_pending || self.panel.is_some() || self.state()["organizing"] == true
+        if self.native_dialog_pending
+            || self.panel.is_some()
+            || self.state()["organizing"] == true
+            || !self.state()["projectRoot"].is_string()
         {
             return;
         }
         if page == WorkspacePage::Map && self.map_view.is_none() {
-            if !self.state()["projectRoot"].is_string() {
-                return;
-            }
             let Some(client) = self.host.client() else {
                 return;
             };
@@ -434,13 +458,22 @@ impl Desktop {
         if page != WorkspacePage::Tags {
             self.finish_shortcut_capture(window, cx);
         }
+        if page == WorkspacePage::Map
+            && self.page != page
+            && !self.send(json!({"type":"pause_preview"}))
+        {
+            cx.notify();
+            return;
+        }
         self.page = page;
         self.menu = None;
         self.timeline_gesture = None;
         self.scrub_seconds = None;
         self.dismiss_search_completion(cx);
         if let Some(map) = &self.map_view {
-            map.update(cx, |map, cx| map.set_active(page == WorkspacePage::Map, cx));
+            map.update(cx, |map, cx| {
+                map.set_active(page == WorkspacePage::Map, window, cx)
+            });
         }
         self.focus.focus(window, cx);
         cx.notify();
@@ -735,6 +768,7 @@ impl Desktop {
             changed = true;
             let filters_changed =
                 self.state()["filterRevision"] != snapshot["state"]["filterRevision"];
+            let rules_changed = self.state()["rulesRevision"] != snapshot["state"]["rulesRevision"];
             let old_identity = (
                 self.state()["projectGeneration"].clone(),
                 self.state()["selected"].clone(),
@@ -749,6 +783,12 @@ impl Desktop {
                 self.scrub_seconds = None;
             }
             self.snapshot = snapshot;
+            if generation_changed
+                && self.page == WorkspacePage::Map
+                && self.state()["selected"].is_u64()
+            {
+                self.send(json!({"type":"pause_preview"}));
+            }
             if let Some(volume) = self.state()["previewAudio"]["volume"].as_u64() {
                 if self.pending_volume == Some(volume as u8) {
                     self.pending_volume = None;
@@ -761,16 +801,25 @@ impl Desktop {
                         .update(cx, |slider, cx| slider.set_value(volume as f32, window, cx));
                 }
             }
-            if !self.state()["dimensions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|d| d["id"] == self.active_dimension)
-            {
-                self.active_dimension = self.state()["dimensions"][0]["id"]
-                    .as_str()
-                    .unwrap_or("category")
-                    .to_owned();
+            let selection_changed =
+                generation_changed || old_identity.1 != self.state()["selected"];
+            if generation_changed {
+                self.classification = classification::Classification::default();
+            }
+            if rules_changed || selection_changed {
+                self.reset_classification(selection_changed);
+                self.shortcut_pressed.clear();
+                self.shortcut_pending = None;
+                self.shortcut_triggered = false;
+            }
+            if generation_changed || rules_changed {
+                self.classification.pane_focus = self.state()["dimensions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|d| d["id"].as_str())
+                    .map(|id| (id.to_owned(), cx.focus_handle().tab_stop(true)))
+                    .collect();
             }
             if self
                 .pending_idle
@@ -866,6 +915,7 @@ impl Desktop {
                 }
             }
         }
+        changed |= self.finish_classification(update.completed_label, window, cx);
         for command in &update.completed {
             if matches!(
                 command["type"].as_str(),
@@ -980,6 +1030,17 @@ impl Desktop {
         self.pending_search = Some((text, command.clone()));
         self.send(command);
     }
+    fn shortcuts_blocked(&self, window: &Window, cx: &App) -> bool {
+        self.native_dialog_pending
+            || self.page != WorkspacePage::Preview
+            || self.panel.is_some()
+            || self.menu.is_some()
+            || self
+                .inputs
+                .values()
+                .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
     fn keyboard(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         if self.page == WorkspacePage::Tags && self.shortcut_capturing {
@@ -1048,15 +1109,7 @@ impl Desktop {
             }
             return;
         }
-        if self.native_dialog_pending
-            || self.page != WorkspacePage::Preview
-            || self.panel.is_some()
-            || self.menu.is_some()
-            || self
-                .inputs
-                .values()
-                .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
-        {
+        if self.shortcuts_blocked(window, cx) {
             self.shortcut_pressed.clear();
             self.shortcut_pending = None;
             return;
@@ -1103,13 +1156,16 @@ impl Desktop {
                     }
                 }
                 candidate.push_str(&keys.join("+"));
-                let active = self.state()["rules"]
+                let mut active = self.state()["rules"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter(|rule| rule["tree"] == self.active_dimension)
+                    .filter(|rule| rule["tree"] == self.classification.active)
                     .filter_map(|rule| rule["shortcut"].as_str())
                     .collect::<Vec<_>>();
+                if let Some((key, _)) = &self.classification.repeat {
+                    active.push(key.as_str());
+                }
                 let longer = active.iter().any(|shortcut| {
                     folder::tagging::shortcut_is_chord_prefix(&candidate, shortcut)
                 });
@@ -1123,11 +1179,11 @@ impl Desktop {
                         if longer {
                             self.shortcut_pending = exact.then_some(candidate);
                         } else if let Some(command) =
-                            shortcut_command_value(self.state(), &self.active_dimension, &candidate)
+                            shortcut_command_value(self.state(), &self.classification, &candidate)
                         {
                             self.shortcut_pending = None;
                             self.shortcut_triggered = true;
-                            self.send(command);
+                            self.dispatch_shortcut(command);
                         }
                     }
                     return;
@@ -1154,7 +1210,7 @@ impl Desktop {
             }
             "up" | "down" if plain => json!({"type":"navigate","forward":key.key=="down"}),
             _ if !event.is_held => {
-                let Some(command) = shortcut_command(self.state(), &self.active_dimension, key)
+                let Some(command) = shortcut_command(self.state(), &self.classification, key)
                 else {
                     return;
                 };
@@ -1162,16 +1218,22 @@ impl Desktop {
             }
             _ => return,
         };
-        self.send(command);
+        self.dispatch_shortcut(command);
         cx.stop_propagation();
     }
 
-    fn key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn key_up(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke.key;
         if key.len() != 1 || !key.bytes().all(|c| c.is_ascii_alphanumeric()) {
             return;
         }
         if self.shortcut_capturing {
+            return;
+        }
+        if self.shortcuts_blocked(window, cx) || self.volume_focus.is_focused(window) {
+            self.shortcut_pressed.clear();
+            self.shortcut_pending = None;
+            self.shortcut_triggered = false;
             return;
         }
         let key = key.to_ascii_uppercase();
@@ -1181,9 +1243,9 @@ impl Desktop {
         if !self.shortcut_triggered
             && let Some(pending) = self.shortcut_pending.take()
             && let Some(command) =
-                shortcut_command_value(self.state(), &self.active_dimension, &pending)
+                shortcut_command_value(self.state(), &self.classification, &pending)
         {
-            self.send(command);
+            self.dispatch_shortcut(command);
         }
         if self.shortcut_pressed.is_empty() {
             self.shortcut_triggered = false;
@@ -1385,7 +1447,14 @@ impl Render for Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{shortcut_command, shortcut_command_value};
+    use super::{classification::Classification, shortcut_command, shortcut_command_value};
+
+    fn panes(tree: &str) -> Classification {
+        Classification {
+            active: tree.into(),
+            ..Default::default()
+        }
+    }
     use gpui::Keystroke;
     use serde_json::{Value, json};
 
@@ -1394,19 +1463,23 @@ mod tests {
         let state = json!({"rules":[
             {"id":1,"tree":"dimension:1","shortcut":"A"},
             {"id":2,"tree":"dimension:2","shortcut":"A"},
-            {"tree":"dimension:1","shortcut":"R"},
-            {"tree":"dimension:1","shortcut":"I"}
+            {"id":3,"tree":"dimension:1","shortcut":"R"},
+            {"id":4,"tree":"dimension:1","shortcut":"I"}
         ]});
         for dimension in ["dimension:1", "dimension:2"] {
             assert_eq!(
-                shortcut_command(&state, dimension, &Keystroke::parse("a").unwrap()),
-                Some(json!({"type":"apply_tags","ids":[1,2]}))
+                shortcut_command(&state, &panes(dimension), &Keystroke::parse("a").unwrap()),
+                Some(json!({"type":"apply_tags","ids":[1,2],"toggle":true}))
             );
         }
         for letter in ["r", "d", "i", "o"] {
             assert!(
-                shortcut_command(&state, "dimension:2", &Keystroke::parse(letter).unwrap())
-                    .is_none()
+                shortcut_command(
+                    &state,
+                    &panes("dimension:2"),
+                    &Keystroke::parse(letter).unwrap()
+                )
+                .is_none()
             );
         }
         for (key, shortcut) in [
@@ -1420,36 +1493,52 @@ mod tests {
             ("cmd-o", "Cmd+O"),
         ] {
             assert_eq!(
-                shortcut_command(&state, "dimension:2", &Keystroke::parse(key).unwrap()),
+                shortcut_command(
+                    &state,
+                    &panes("dimension:2"),
+                    &Keystroke::parse(key).unwrap()
+                ),
                 Some(json!({"type":"shortcut","key":shortcut}))
             );
         }
         assert_eq!(
-            shortcut_command(&state, "dimension:1", &Keystroke::parse("i").unwrap()),
-            Some(json!({"type":"shortcut","key":"I","tree":"dimension:1"}))
+            shortcut_command(
+                &state,
+                &panes("dimension:1"),
+                &Keystroke::parse("i").unwrap()
+            ),
+            Some(json!({"type":"apply_tag","id":4,"toggle":true}))
         );
     }
 
     #[test]
     fn unbound_keystrokes_leave_the_shared_session_untouched() {
         let mut state = json!({"rules":[
-            {"tree":"category","shortcut":"N"}, {"tree":"category","shortcut":"Ctrl+Alt+Shift+Cmd+1"}
+            {"id":5,"tree":"category","shortcut":"N"}, {"id":6,"tree":"category","shortcut":"Ctrl+Alt+Shift+Cmd+1"}
         ]});
         for key in ["q", "ctrl-q", "shift-n", "/", "left"] {
             assert!(
-                shortcut_command(&state, "category", &Keystroke::parse(key).unwrap()).is_none()
+                shortcut_command(&state, &panes("category"), &Keystroke::parse(key).unwrap())
+                    .is_none()
             );
         }
-        for (key, shortcut) in [("n", "N"), ("ctrl-alt-shift-cmd-1", "Ctrl+Alt+Shift+Cmd+1")] {
+        for (key, id) in [("n", 5), ("ctrl-alt-shift-cmd-1", 6)] {
             assert_eq!(
-                shortcut_command(&state, "category", &Keystroke::parse(key).unwrap()),
-                Some(json!({"type":"shortcut","key":shortcut,"tree":"category"}))
+                shortcut_command(&state, &panes("category"), &Keystroke::parse(key).unwrap()),
+                Some(json!({"type":"apply_tag","id":id,"toggle":true}))
             );
         }
         state["rules"] = json!([]);
-        assert!(shortcut_command(&state, "category", &Keystroke::parse("n").unwrap()).is_none());
         assert!(
-            shortcut_command(&Value::Null, "category", &Keystroke::parse("q").unwrap()).is_none()
+            shortcut_command(&state, &panes("category"), &Keystroke::parse("n").unwrap()).is_none()
+        );
+        assert!(
+            shortcut_command(
+                &Value::Null,
+                &panes("category"),
+                &Keystroke::parse("q").unwrap()
+            )
+            .is_none()
         );
     }
 
@@ -1461,13 +1550,40 @@ mod tests {
             {"id":13,"tree":"category","shortcut":"Ctrl+A+B"}
         ]});
         assert_eq!(
-            shortcut_command_value(&state, "category", "A+B"),
-            Some(json!({"type":"apply_tags","ids":[11,12]}))
+            shortcut_command_value(&state, &panes("category"), "A+B"),
+            Some(json!({"type":"apply_tags","ids":[11,12],"toggle":true}))
         );
         assert_eq!(
-            shortcut_command_value(&state, "category", "Ctrl+A+B"),
-            Some(json!({"type":"shortcut","key":"Ctrl+A+B","tree":"category"}))
+            shortcut_command_value(&state, &panes("category"), "Ctrl+A+B"),
+            Some(json!({"type":"apply_tag","id":13,"toggle":true}))
         );
-        assert!(shortcut_command_value(&state, "dimension:3", "A+B").is_none());
+        assert!(shortcut_command_value(&state, &panes("dimension:3"), "A+B").is_none());
+    }
+    #[test]
+    fn advance_skips_filled_hidden_and_empty_panes_and_keeps_last_shortcut_available() {
+        let state = json!({"dimensions":[{"id":"category"},{"id":"shot"},{"id":"dimension:3"},{"id":"dimension:4"}],
+            "rules":[{"id":1,"tree":"category","shortcut":"A"},{"id":2,"tree":"shot","shortcut":"A"},{"id":3,"tree":"dimension:4","shortcut":"B"}]});
+        let mut layout = panes("category");
+        layout.hidden.insert("shot".into());
+        let item = json!({"assignments":{"category":[1]}});
+        assert_eq!(
+            layout
+                .next_unmarked(&state, Some(&item), Some("category"))
+                .as_deref(),
+            Some("dimension:4")
+        );
+        layout.active = "dimension:4".into();
+        assert!(shortcut_command_value(&state, &layout, "A").is_none());
+        layout.repeat = Some(("A".into(), "category".into()));
+        assert_eq!(
+            shortcut_command_value(&state, &layout, "A"),
+            Some(json!({"type":"apply_tag","id":1,"toggle":true}))
+        );
+        let done = json!({"assignments":{"category":[1],"dimension:4":[3]}});
+        assert!(
+            layout
+                .next_unmarked(&state, Some(&done), Some("dimension:4"))
+                .is_none()
+        );
     }
 }

@@ -32,6 +32,7 @@ test("playback snapshots reuse map layout while selection and changed tree input
     },
   };
   const jsx = (type: string, props: Node["props"]) => ({ type, props });
+  let startDrag: (node: Element) => ((key: string) => void) | undefined;
   const module = { exports: {} as { VideoMap: (props: unknown) => Node } };
   vm.runInNewContext(component, {
     module, exports: module.exports,
@@ -40,7 +41,10 @@ test("playback snapshots reuse map layout while selection and changed tree input
         react, "react/jsx-runtime": { jsx, jsxs: jsx },
         antd: Object.fromEntries(["Alert", "Button", "Select", "Spin"].map((name) => [name, name])),
         "../format": format, "../videoMap": videoMap,
-        "../useMapPan": { useMapPan: () => ({ canvas: { current: null }, offset: { x: 0, y: 0 } }) },
+        "../useMapPan": { useMapPan: (_g: number, _a: boolean, start: typeof startDrag) => {
+          startDrag = start;
+          return { canvas: { current: null }, offset: { x: 0, y: 0 }, cancelGesture() {} };
+        } },
         "../i18n": { useI18n: () => ({ locale: "en" }), translateBackend: (value: string) => value },
       };
       assert.ok(Object.hasOwn(imports, name), name);
@@ -57,7 +61,7 @@ test("playback snapshots reuse map layout while selection and changed tree input
   const commands: any[] = [];
   let finish!: () => void;
   const send = (command: unknown) => { commands.push(command); return new Promise<void>((resolve) => { finish = resolve; }); };
-  const render = (active = true) => { index = 0; return module.exports.VideoMap({ state, active, send }); };
+  const render = (active = true, isHost = true) => { index = 0; return module.exports.VideoMap({ state, active, send, isHost }); };
   const find = (node: Node, predicate: (node: Node) => boolean): Node | undefined => {
     if (!node || typeof node !== "object") return;
     if (predicate(node)) return node;
@@ -116,6 +120,24 @@ test("playback snapshots reuse map layout while selection and changed tree input
   assert.equal(branch(render()).props["aria-expanded"], false);
   branch(render()).props.onClick();
   assert.equal(branch(render()).props["aria-expanded"], true);
+  const videoNode = { getAttribute: () => "0" } as unknown as Element;
+  render(true, false);
+  assert.equal(startDrag!(videoNode), undefined, "a guest must select a video before dragging it");
+  render();
+  const revision = state.mapRevision;
+  const drop = startDrag!(videoNode)!;
+  state = { ...state, mapRevision: String(Number(revision) + 1) };
+  render();
+  drop("root/category:1");
+  assert.deepEqual(JSON.parse(JSON.stringify(commands.at(-1))), {
+    type: "map_reclassify", index: 0, mediaId: 2, projectGeneration: state.projectGeneration,
+    expectedRevision: revision, assignments: [["category", 1]],
+  }, "dropping a different video keeps its original identity and revision");
+  finish(); await Promise.resolve();
+  render();
+  startDrag!(videoNode)!("inspector:clear");
+  assert.deepEqual(JSON.parse(JSON.stringify(commands.at(-1).assignments)), [["category", null]]);
+  finish(); await Promise.resolve();
   for (const changeGrouping of [
     (tree: Node) => find(tree, (node) => node.type === "Button" && node.props.children === "All videos")!.props.onClick(),
     (tree: Node) => find(tree, (node) => node.props["aria-label"] === "Add grouping dimension")!.props.onChange("category"),
