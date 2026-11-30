@@ -3,6 +3,7 @@
 use folder::video_map::store::GraphStore;
 use folder::video_map::{Change, Snapshot};
 use std::{
+    collections::HashSet,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -35,7 +36,21 @@ pub(crate) struct MapDragSource {
     pub revision: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MapSearchRequest {
+    pub serial: u64,
+    pub generation: u64,
+    pub revision: String,
+    pub query: String,
+}
+
+pub(crate) struct MapSearchResult {
+    pub request: MapSearchRequest,
+    pub matches: Result<HashSet<String>, String>,
+}
+
 enum MapRequest {
+    Search(MapSearchRequest),
     Reclassify(MapDragSource, Vec<(String, Option<u64>)>),
     Edit(i64, Change),
     Select(i64, String),
@@ -85,6 +100,7 @@ pub(crate) struct VideoMapController {
     project: bool,
     commands: SyncSender<MapRequest>,
     pub events: Receiver<MapUpdate>,
+    pub searches: Receiver<MapSearchResult>,
     stop: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
 }
@@ -94,6 +110,7 @@ impl VideoMapController {
     pub fn start() -> Result<Self, String> {
         let (commands, requests) = mpsc::sync_channel::<MapRequest>(8);
         let (updates, events) = mpsc::channel();
+        let (_, searches) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
         let completion = Completion(Arc::clone(&finished));
@@ -125,7 +142,11 @@ impl VideoMapController {
                                     break;
                                 }
                             }
-                            Ok(MapRequest::Select(_, _) | MapRequest::Reclassify(_, _)) => {}
+                            Ok(
+                                MapRequest::Select(_, _)
+                                | MapRequest::Reclassify(_, _)
+                                | MapRequest::Search(_),
+                            ) => {}
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         }
@@ -160,6 +181,7 @@ impl VideoMapController {
             project: false,
             commands,
             events,
+            searches,
             stop,
             finished,
         })
@@ -185,6 +207,7 @@ impl VideoMapController {
         use serde_json::{Value, json};
         let (commands, requests) = mpsc::sync_channel::<MapRequest>(8);
         let (updates, events) = mpsc::channel();
+        let (search_results, searches) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
         let completion = Completion(Arc::clone(&finished));
@@ -194,11 +217,27 @@ impl VideoMapController {
             let mut context = Value::Null;
             let mut last = None;
             while !stopping.load(Ordering::Acquire) && !client.stopped() {
+                let mut search_result = None;
                 let result = match requests.recv_timeout(Duration::from_millis(100)) {
+                    Ok(MapRequest::Search(request)) => {
+                        // Map search projects this client's graph and never enters
+                        // the command acknowledgement or selection path.
+                        let state = &context["state"];
+                        let matches = if state["projectGeneration"].as_u64() == Some(request.generation)
+                            && state["mapRevision"].as_str() == Some(&request.revision) {
+                            client.search_video_map(&request.query, request.generation, &request.revision)
+                                .map(|indices| matched_media_ids(state, indices))
+                        } else {
+                            Err(crate::model::STALE_MAP_SEARCH.to_string())
+                        };
+                        search_result = Some(MapSearchResult { request, matches });
+                        None
+                    }
                     Ok(request) => {
                         let command = (|| -> Result<Value, String> {
                             let state = &context["state"];
                             match request {
+                                MapRequest::Search(_) => unreachable!(),
                                 MapRequest::Select(revision, id) => {
                                     if revision != context["stateRevision"].as_i64().unwrap_or(0) { return Err("The project changed; select the video again".into()); }
                                     let item = state["items"].as_array().into_iter().flatten().find(|v| media_key(v) == id).ok_or("Video no longer exists")?;
@@ -242,6 +281,13 @@ impl VideoMapController {
                 {
                     break;
                 }
+                if let Some(result) = search_result
+                    && context["state"]["projectGeneration"].as_u64() == Some(result.request.generation)
+                    && context["state"]["mapRevision"].as_str() == Some(&result.request.revision)
+                    && search_results.send(result).is_err()
+                {
+                    break;
+                }
             }
         }).map_err(|e| e.to_string())?;
         WORKERS.lock().unwrap().push(Worker {
@@ -252,6 +298,7 @@ impl VideoMapController {
             project: true,
             commands,
             events,
+            searches,
             stop,
             finished,
         })
@@ -265,6 +312,14 @@ impl VideoMapController {
         self.commands
             .try_send(MapRequest::Reclassify(source, assignments))
             .map_err(|_| "Video Map is busy".to_string())
+    }
+
+    pub fn search(&self, request: MapSearchRequest) -> Result<bool, String> {
+        match self.commands.try_send(MapRequest::Search(request)) {
+            Ok(()) => Ok(true),
+            Err(mpsc::TrySendError::Full(_)) => Ok(false),
+            Err(mpsc::TrySendError::Disconnected(_)) => Err("The graph worker stopped.".into()),
+        }
     }
 
     pub fn stop(&self) {
@@ -308,6 +363,26 @@ fn media_key(item: &serde_json::Value) -> String {
         .as_u64()
         .map(|id| format!("media:{id}"))
         .unwrap_or_else(|| format!("index:{}", item["index"]))
+}
+
+#[cfg(all(
+    feature = "gpui-desktop",
+    any(target_os = "macos", target_os = "windows")
+))]
+fn matched_media_ids(state: &serde_json::Value, indices: Vec<usize>) -> HashSet<String> {
+    let indices: HashSet<_> = indices.into_iter().collect();
+    state["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| {
+            item["mediaType"] == "video"
+                && item["index"]
+                    .as_u64()
+                    .is_some_and(|index| indices.contains(&(index as usize)))
+        })
+        .map(media_key)
+        .collect()
 }
 
 #[cfg(all(
@@ -473,6 +548,23 @@ mod tests {
                 "root/category/1",
                 "root/category/~missing"
             ]
+        );
+    }
+
+    #[cfg(all(
+        feature = "gpui-desktop",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    #[test]
+    fn map_search_converts_original_indices_to_existing_video_ids() {
+        let state = serde_json::json!({"items":[
+            {"index":9,"mediaId":81,"mediaType":"video"},
+            {"index":3,"mediaId":27,"mediaType":"image"},
+            {"index":5,"mediaId":null,"mediaType":"video"}
+        ]});
+        assert_eq!(
+            matched_media_ids(&state, vec![5, 3, 9, 6, 5]),
+            HashSet::from(["media:81".to_string(), "index:5".to_string()])
         );
     }
 

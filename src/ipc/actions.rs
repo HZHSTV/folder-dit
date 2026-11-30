@@ -51,7 +51,7 @@ impl Session {
         expected_generation: Option<u64>,
         expected_selection: Option<protocol::SelectionGuard>,
         repaint: &Repaint,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Vec<usize>>, String> {
         // Validate in the controller's serial dispatch, not against the host's
         // last published snapshot: another browser may have selected a source
         // while this request was queued or while its HTTP body was arriving.
@@ -71,7 +71,7 @@ impl Session {
         command: Command,
         expected_generation: Option<u64>,
         repaint: &Repaint,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Vec<usize>>, String> {
         if !matches!(
             command,
             Command::Appearance { .. }
@@ -86,11 +86,16 @@ impl Session {
         }
         self.execute(command, repaint)
     }
-    pub(super) fn execute(&mut self, command: Command, repaint: &Repaint) -> Result<(), String> {
+    pub(super) fn execute(
+        &mut self,
+        command: Command,
+        repaint: &Repaint,
+    ) -> Result<Option<Vec<usize>>, String> {
         if self.controller.organization_running()
             && !matches!(
                 &command,
                 Command::Snapshot
+                    | Command::SearchVideoMap { .. }
                     | Command::Shutdown
                     | Command::CancelOrganization
                     | Command::Appearance { .. }
@@ -187,6 +192,33 @@ impl Session {
                 self.selected_path()?;
                 self.controller.navigate_media(forward, repaint);
                 self.controller.update_preview(repaint);
+            }
+            Command::SearchVideoMap {
+                project_generation,
+                map_revision,
+                criteria,
+                expression,
+            } => {
+                self.require_project()?;
+                let model = &self.controller.model;
+                if project_generation != self.generation
+                    || map_revision != model.map_revision.to_string()
+                {
+                    return Err(crate::model::STALE_MAP_SEARCH.into());
+                }
+                criteria.validate_with_expression(expression.as_deref())?;
+                let indices = model
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| item.media_type == folder::MediaType::Video)
+                    .filter(|(_, item)| match &expression {
+                        Some(expression) => expression.matches(item, &model.tags),
+                        None => criteria.matches(item, &model.tags),
+                    })
+                    .map(|(index, _)| index)
+                    .collect();
+                return Ok(Some(indices));
             }
             Command::Filters {
                 query,
@@ -476,7 +508,7 @@ impl Session {
                     return Err("缩略图索引无效或批次过大".into());
                 }
                 if self.controller.model.scanning {
-                    return Ok(());
+                    return Ok(None);
                 }
                 for index in indices {
                     // Valid indices and deduplication bound this queue by the
@@ -529,7 +561,7 @@ impl Session {
             }
             Command::Snapshot | Command::Shutdown => {}
         }
-        Ok(())
+        Ok(None)
     }
 }
 fn absolute_path(value: &str) -> Result<PathBuf, String> {

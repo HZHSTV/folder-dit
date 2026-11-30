@@ -11,13 +11,7 @@ impl Controller {
         if expected_revision.is_some_and(|revision| revision != self.model.filter_revision()) {
             return Err("筛选条件已在其他窗口更新，请重新加载后再应用".into());
         }
-        criteria.validate()?;
-        if let Some(expression) = &expression {
-            if criteria != FilterCriteria::default() {
-                return Err("使用搜索表达式时，普通筛选条件必须为空".into());
-            }
-            expression.validate()?;
-        }
+        criteria.validate_with_expression(expression.as_ref())?;
         // Validate the complete proposal before publishing any field. Date
         // strings retain the existing matching/invalid-date behavior.
         self.model.query = criteria.query;

@@ -135,7 +135,10 @@ fn run_session(
                         &repaint,
                     );
                     let reply = match result {
-                        Ok(()) => serde_json::json!({"id": request.id, "ok": true}),
+                        Ok(Some(indices)) => {
+                            serde_json::json!({"id": request.id, "ok": true, "indices": indices})
+                        }
+                        Ok(None) => serde_json::json!({"id": request.id, "ok": true}),
                         Err(error) => {
                             serde_json::json!({"id": request.id, "ok": false, "error": error})
                         }

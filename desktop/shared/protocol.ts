@@ -182,6 +182,7 @@ export type Command =
   | { type: 'open_proxy_dialog' }
   | { type: 'close_proxy_dialog' };
 export type BackendCommand = Command
+  | { type: 'search_video_map'; projectGeneration: number; mapRevision: string; criteria: FilterCriteria; expression?: FilterExpression | null }
   | { type: 'media_tools_location'; path: string }
   | { type: 'open_project'; path: string }
   | { type: 'proxy_location'; path: string }
@@ -202,7 +203,7 @@ export interface ImageEvent {
 export type BackendEvent =
   | { event: 'state'; state: AppState }
   | ImageEvent
-  | { id: number; ok: boolean; error?: string };
+  | { id: number; ok: boolean; error?: string; indices?: number[] };
 export interface BrowserSession {
   role: 'host' | 'guest';
   sharing: boolean;
@@ -211,6 +212,7 @@ export interface BrowserSession {
   commandRevision: number;
 }
 export interface DesktopAPI {
+  searchVideoMap(filters: MediaFilters, projectGeneration: number, mapRevision: string): Promise<number[]>;
   getSession(): Promise<BrowserSession>;
   setSharing(enabled: boolean, address?: string): Promise<BrowserSession>;
   onSession(callback: (session: BrowserSession) => void): () => void;

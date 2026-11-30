@@ -288,6 +288,10 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
       await action('shutdown');
       api.dispose();
     },
+    async searchVideoMap(filters, projectGeneration, mapRevision) {
+      const result = await request<{ indices: number[] }>('/api/map/search', { filters, projectGeneration, mapRevision });
+      return result.indices;
+    },
     async getState() {
       if (state) return state;
       const requestedAtRevision = revision;

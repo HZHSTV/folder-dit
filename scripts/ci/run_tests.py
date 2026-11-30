@@ -52,6 +52,7 @@ ESSENTIAL_TESTS = [
     "ipc::tests::ipc_source_tape_seek_requires_current_revision_and_exposes_aggregate_state",
     "ipc::tests::ipc_filter_expression_validates_atomically_and_omits_absent_expression",
     "ipc::tests::map_revision_tracks_persisted_edits_and_probe_results_not_playback",
+    "ipc::tests::video_map_search_returns_original_video_indices_without_changing_shared_state",
     "video_map::tests::",
 ]
 

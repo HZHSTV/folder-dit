@@ -3,6 +3,8 @@ use folder::{MediaItem, MediaType};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub(crate) const STALE_MAP_SEARCH: &str = "视频地图已更新，请等待界面刷新后重试";
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct FilterCriteria {
@@ -23,6 +25,20 @@ impl FilterCriteria {
             return Err("搜索条件过长".into());
         }
         self.advanced.validate()
+    }
+
+    pub(crate) fn validate_with_expression(
+        &self,
+        expression: Option<&super::FilterExpression>,
+    ) -> Result<(), String> {
+        self.validate()?;
+        if let Some(expression) = expression {
+            if *self != Self::default() {
+                return Err("使用搜索表达式时，普通筛选条件必须为空".into());
+            }
+            expression.validate()?;
+        }
+        Ok(())
     }
 
     pub(crate) fn matches(&self, item: &MediaItem, tags: &TagStore) -> bool {

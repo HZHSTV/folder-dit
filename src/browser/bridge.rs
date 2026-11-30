@@ -112,7 +112,8 @@ impl Events {
     }
 }
 
-type Reply = mpsc::SyncSender<(Result<(), String>, u64)>;
+type RawReply = (Result<Value, String>, u64);
+type Reply = mpsc::SyncSender<RawReply>;
 
 #[derive(Clone, Copy)]
 pub(super) enum ResponseKind {
@@ -291,14 +292,17 @@ impl Bridge {
                         break;
                     }
                 }
-                let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+                let Ok(mut value) = serde_json::from_slice::<Value>(&line) else {
                     reader_bridge.fail("Rust IPC 返回了无效 JSON".into());
                     break;
                 };
                 if let Some(id) = value["id"].as_u64() {
                     if let Some(reply) = reader_bridge.pending.lock().unwrap().remove(&id) {
                         let result = if value["ok"] == true {
-                            Ok(())
+                            Ok(value
+                                .as_object_mut()
+                                .and_then(|reply| reply.remove("indices"))
+                                .unwrap_or(Value::Null))
                         } else {
                             Err(value["error"].as_str().unwrap_or("Rust 操作失败").into())
                         };
@@ -399,6 +403,22 @@ impl Bridge {
         *self.disconnect_at.lock().unwrap() = None;
     }
 
+    /// Search is scoped to one projection. It never publishes a state
+    /// snapshot or advances the shared edit revision.
+    pub(super) fn search_video_map(
+        &self,
+        mut filters: Value,
+        project_generation: u64,
+        map_revision: &str,
+    ) -> Result<Vec<usize>, String> {
+        let fields = filters.as_object_mut().ok_or("搜索条件无效")?;
+        let expression = fields.remove("expression");
+        let command = json!({"type":"search_video_map", "projectGeneration":project_generation,
+            "mapRevision":map_revision, "criteria":filters, "expression":expression});
+        let (result, _) = self.raw_command(command, None, None)?;
+        serde_json::from_value(result?).map_err(|_| "视频地图搜索结果无效".into())
+    }
+
     pub(super) fn command(&self, command: Value) -> Result<(), String> {
         self.command_scoped(command, None)
     }
@@ -424,7 +444,7 @@ impl Bridge {
         );
         let changes_shared_state = command_changes_shared_state(command["type"].as_str());
         let command_result = match self.raw_command(command, generation, selection) {
-            Ok((result, _)) => result,
+            Ok((result, _)) => result.map(|_| ()),
             Err(error) => {
                 // A lost acknowledgement leaves the commit outcome unknown.
                 self.fail(error.clone());
@@ -481,7 +501,7 @@ impl Bridge {
         command: Value,
         generation: Option<u64>,
         selection: Option<Value>,
-    ) -> Result<(Result<(), String>, u64), String> {
+    ) -> Result<RawReply, String> {
         if let Some(error) = self.events.lock().unwrap().error.clone() {
             return Err(error);
         }

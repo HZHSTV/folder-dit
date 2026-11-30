@@ -71,6 +71,19 @@ impl NativeClient {
         self.bridge.map_snapshot(previous)
     }
 
+    pub fn search_video_map(
+        &self,
+        query: &str,
+        project_generation: u64,
+        map_revision: &str,
+    ) -> Result<Vec<usize>, String> {
+        self.bridge.search_video_map(
+            crate::search_query::parse(query)?,
+            project_generation,
+            map_revision,
+        )
+    }
+
     pub fn stopped(&self) -> bool {
         self.bridge.stopping.load(Ordering::Relaxed)
     }

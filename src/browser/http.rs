@@ -353,6 +353,35 @@ fn handle(
             drop(_serial);
             respond_guest_json(request, batch, guest);
         }
+        (Method::Post, "/api/map/search") => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct MapSearch {
+                filters: Value,
+                project_generation: u64,
+                map_revision: String,
+            }
+            let result = body(&mut request).and_then(|body| {
+                let query: MapSearch = serde_json::from_value(body).map_err(|_| "搜索条件无效")?;
+                bridge.search_video_map(
+                    query.filters,
+                    query.project_generation,
+                    &query.map_revision,
+                )
+            });
+            drop(_serial);
+            match result {
+                Ok(indices) => respond_guest_json(request, json!({"indices":indices}), guest),
+                Err(error) => respond_result(
+                    request,
+                    Err(if guest.is_some() {
+                        super::guest::command_error(&error)
+                    } else {
+                        error
+                    }),
+                ),
+            }
+        }
         (Method::Post, "/api/command") => {
             let result =
                 body(&mut request).and_then(|value| execute_command(bridge, &value, guest));

@@ -20,6 +20,8 @@ export const backendEnglish: Record<string, string> = {
   "预览音量必须是 0 到 100 的整数": "Preview volume must be a whole number from 0 to 100",
   "维度名称不能为空或超过 128 字节": "Dimension names must contain 1–128 bytes and no control characters",
   "最多支持 64 个维度": "A project supports up to 64 dimensions",
+  "视频地图已更新，请等待界面刷新后重试": "The video map changed. Wait for it to refresh and try again.",
+  "视频地图搜索结果无效": "The video map returned an invalid search result.",
   "视频地图已更新，请重新拖动": "The video map changed. Drag the video again.",
   "视频不存在": "The video no longer exists.",
   "标记维度无效": "The assignment dimensions are invalid.",

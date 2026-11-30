@@ -1,7 +1,7 @@
 //! Experimental, GUI-independent video graph and its ordered tree projections.
 pub mod store;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub const MAX_DIMENSIONS: usize = 64;
 pub const MAX_VALUES: usize = 64;
@@ -122,19 +122,38 @@ impl Snapshot {
     /// Regroup the same media identities. Missing values are explicit branches;
     /// multi-valued assignments yield multiple references, never copied videos.
     pub fn tree(&self, order: &[String]) -> Result<MapNode, String> {
+        self.project_tree(order, false, None)
+    }
+
+    pub fn project_tree(
+        &self,
+        order: &[String],
+        hide_unlabeled: bool,
+        search_matches: Option<&HashSet<String>>,
+    ) -> Result<MapNode, String> {
         if order.iter().collect::<BTreeSet<_>>().len() != order.len()
             || order.iter().any(|id| self.dimension(id).is_none())
         {
             return Err("Choose different dimensions from this project.".into());
         }
+        // An ungrouped dimension can still classify a video. Filter roots before
+        // constructing branches so hidden videos consume no projection budget.
+        let videos = self
+            .videos
+            .iter()
+            .filter(|video| search_matches.is_none_or(|matches| matches.contains(&video.id)))
+            .filter(|video| {
+                !hide_unlabeled
+                    || self.dimensions.iter().any(|dimension| {
+                        video
+                            .assignments
+                            .get(&dimension.id)
+                            .is_some_and(|values| !values.is_empty())
+                    })
+            })
+            .collect::<Vec<_>>();
         let mut budget = MAX_TREE_NODES;
-        self.branch(
-            "root".into(),
-            NodeKind::Root,
-            &self.videos.iter().collect::<Vec<_>>(),
-            order,
-            &mut budget,
-        )
+        self.branch("root".into(), NodeKind::Root, &videos, order, &mut budget)
     }
 
     fn branch(
@@ -336,6 +355,58 @@ mod tests {
         assert!(leaves(day.children.last().unwrap()).contains(&"clip10".into()));
         assert_ne!(day.children[0].kind, sport.children[0].kind);
         assert_eq!(leaves(&snapshot.tree(&[]).unwrap()).len(), 12);
+    }
+
+    #[test]
+    fn hiding_unlabeled_uses_all_project_dimensions_before_the_node_budget() {
+        let mut snapshot = sports_meeting();
+        let mut partial = snapshot.videos[0].clone();
+        partial
+            .assignments
+            .retain(|dimension, _| dimension == "shot");
+        let full = snapshot.videos[1].clone();
+        let mut unmarked = snapshot.videos[2].clone();
+        unmarked.assignments.clear();
+        unmarked.assignments.insert("day".into(), BTreeSet::new());
+        // Orphaned dimension IDs do not represent an endpoint in this project.
+        unmarked
+            .assignments
+            .insert("deleted".into(), BTreeSet::from(["obsolete".into()]));
+        snapshot.videos = vec![partial.clone(), full.clone(), unmarked.clone()];
+        let group_by_day = vec!["day".into()];
+        assert_eq!(snapshot.tree(&group_by_day).unwrap().count, 3);
+        let filtered = snapshot.project_tree(&group_by_day, true, None).unwrap();
+        assert_eq!(filtered.count, 2);
+        assert_eq!(leaves(&filtered), vec![full.id.clone(), partial.id.clone()]);
+        assert_eq!(filtered.children.last().unwrap().count, 1);
+        assert_eq!(
+            leaves(&snapshot.project_tree(&[], true, None).unwrap()),
+            vec![partial.id.clone(), full.id.clone()]
+        );
+        for i in 0..MAX_TREE_NODES {
+            let mut extra = unmarked.clone();
+            extra.id = format!("unlabeled-{i}");
+            snapshot.videos.push(extra);
+        }
+        assert!(snapshot.tree(&group_by_day).is_err());
+        assert_eq!(
+            snapshot.project_tree(&group_by_day, true, None).unwrap(),
+            filtered
+        );
+        let matches = HashSet::from([partial.id.clone(), unmarked.id.clone()]);
+        let queried = snapshot
+            .project_tree(&group_by_day, true, Some(&matches))
+            .unwrap();
+        assert_eq!(leaves(&queried), vec![partial.id.clone()]);
+        let including_unlabeled = snapshot
+            .project_tree(&group_by_day, false, Some(&matches))
+            .unwrap();
+        assert_eq!(including_unlabeled.count, 2);
+        snapshot.videos = vec![unmarked];
+        let empty = snapshot.project_tree(&group_by_day, true, None).unwrap();
+        assert_eq!(empty.count, 0);
+        assert!(empty.children.is_empty());
+        assert_eq!(snapshot.tree(&group_by_day).unwrap().count, 1);
     }
 
     #[test]

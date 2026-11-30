@@ -17,6 +17,8 @@ Chrome 158 and axe-core 4.14.1 reported zero A/AA violations in the 16-state mat
 
 Keyboard checks covered the skip link, Settings menus, modal dismissal, split panes, focus advance, repeat-to-clear, clip navigation and assigning labels without dragging. In English and Simplified Chinese we tested an unbroken 512-byte ASCII name and a 512-byte mixed CJK/ASCII name, added one byte, and corrected the draft. The macOS app was exercised at normal and minimum window width. Its accessibility tree exposed focus, checked states, named panes and the over-limit field.
 
+A follow-up check of **Hide unlabeled videos** verified Space activation, retained checkbox focus, and the empty status in Chrome. At 320 CSS pixels in Simplified Chinese, with text-spacing overrides, all header controls and the empty status fit with zero horizontal page overflow. Axe-core 4.14.1 reported zero violations in the empty and partially labeled map states. The Boolean search field announced invalid syntax and retained the last valid graph. The invalid-query and no-match states also had zero axe violations. In dark Chrome at 320 CSS pixels with text-spacing overrides, the page, search form and panel had no horizontal overflow.
+
 These results cover the sampled workflows. Full VoiceOver speech, Windows Narrator, Safari, Firefox and the accessibility of imported media remain unverified. The earlier audit below records additional product limitations.
 
 ## November 16, 2026 — workspace baseline

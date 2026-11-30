@@ -72,7 +72,60 @@ fn execute(session: &mut Session, mut value: Value) -> Result<(), String> {
     }
     let request =
         parse_request(&serde_json::to_vec(&json!({"id": 1, "command": value})).unwrap()).unwrap();
-    session.execute(request.command, &Repaint::default())
+    session
+        .execute(request.command, &Repaint::default())
+        .map(|_| ())
+}
+
+#[test]
+fn video_map_search_returns_original_video_indices_without_changing_shared_state() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let model = &mut session.controller.model;
+    let mut photo = model.items[0].clone();
+    photo.media_type = folder::MediaType::Image;
+    photo.relative_path = "photo.jpg".into();
+    let mut interview = model.items[0].clone();
+    interview.relative_path = "interview.mp4".into();
+    model.items.extend([photo, interview]);
+    model.query = "photo".into();
+    session.refresh_identity();
+    let before = session.snapshot();
+    let mut filters =
+        crate::search_query::parse("type:video AND (interview OR duration:>30) AND NOT draft")
+            .unwrap();
+    let expression = filters
+        .as_object_mut()
+        .unwrap()
+        .remove("expression")
+        .unwrap();
+    let mut query = json!({"type":"search_video_map","projectGeneration":session.generation,
+                           "mapRevision":before["mapRevision"], "criteria":filters, "expression":expression});
+    let run = |session: &mut Session, value: &Value| {
+        session.execute(
+            serde_json::from_value(value.clone()).unwrap(),
+            &Repaint::default(),
+        )
+    };
+    assert_eq!(run(&mut session, &query).unwrap(), Some(vec![2]));
+    assert_eq!(session.snapshot(), before);
+    query["criteria"]["query"] = json!("conflicts with expression");
+    assert!(run(&mut session, &query).is_err());
+    query["criteria"] = json!({});
+    query["expression"] = Value::Null;
+    assert_eq!(run(&mut session, &query).unwrap(), Some(vec![0, 2]));
+    query["mapRevision"] = json!("stale");
+    assert_eq!(
+        run(&mut session, &query).unwrap_err(),
+        crate::model::STALE_MAP_SEARCH
+    );
+    query["mapRevision"] = before["mapRevision"].clone();
+    query["projectGeneration"] = json!(session.generation + 1);
+    assert_eq!(
+        run(&mut session, &query).unwrap_err(),
+        crate::model::STALE_MAP_SEARCH
+    );
+    assert_eq!(session.snapshot(), before);
 }
 
 #[test]

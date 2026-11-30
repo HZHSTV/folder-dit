@@ -72,6 +72,13 @@ pub(super) enum Command {
     Navigate {
         forward: bool,
     },
+    SearchVideoMap {
+        project_generation: u64,
+        map_revision: String,
+        criteria: crate::model::FilterCriteria,
+        #[serde(default)]
+        expression: Option<Box<FilterExpression>>,
+    },
     Filters {
         query: String,
         tag_query: String,
