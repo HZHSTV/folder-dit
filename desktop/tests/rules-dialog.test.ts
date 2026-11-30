@@ -37,6 +37,7 @@ function mount(importPreset: () => Promise<boolean>, command: (value: unknown) =
     window: { folder: { importPreset, command, getState: async () => state } },
     require(name: string) {
       const imports: Record<string, unknown> = {
+        "./NamedSelect": { NamedSelect: "Select", namedListbox: () => undefined },
         react, "react/jsx-runtime": { jsx, jsxs: jsx },
         antd: Object.fromEntries(["Alert", "Button", "Input", "InputNumber", "Modal", "Select"].map((name) => [name, name])),
         "@ant-design/icons": {}, "../format": format, "../tagDuplicates": tagDuplicates,

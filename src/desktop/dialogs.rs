@@ -187,6 +187,11 @@ impl Desktop {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.close_panel();
                         this.menu_action(action, window, cx);
+                        if action == "rules" && this.page == WorkspacePage::Tags {
+                            // The invoking control may belong to the now-hidden Preview page.
+                            // Restore keyboard focus to the selected workspace tab on dismissal.
+                            this.dialog_return = Some(this.page_focus[0].clone());
+                        }
                         cx.notify();
                     })),
             );
@@ -650,6 +655,16 @@ impl Desktop {
         if self.rule.is_object() {
             let name_too_long =
                 self.value("name", cx).trim().len() > folder::tagging::MAX_TAG_NAME_BYTES;
+            let name_label = self.t("Name", "名称");
+            let length_error = self.t(
+                "Tag names can use up to 512 UTF-8 bytes.",
+                "标签名称不能超过 512 个 UTF-8 字节",
+            );
+            let accessible_name = if name_too_long {
+                format!("{name_label} · {length_error}")
+            } else {
+                name_label.to_owned()
+            };
             let tree = self.rule["tree"].as_str().unwrap_or("category");
             editor = editor
                 .child(self.t("Tree", "所属树"))
@@ -755,10 +770,10 @@ impl Desktop {
             } else {
                 shortcut.clone().into()
             };
-            editor=editor.child(dialog_field(self.t("Name", "名称"), Input::new(&self.inputs["name"]).aria_label(self.t("Name", "名称")).min_h(rems(36. / 16.))))
-                .when(name_too_long, |editor| editor.child(div().text_color(cx.theme().danger).child(
-                    self.t("Tag names can use up to 512 UTF-8 bytes.", "标签名称不能超过 512 个 UTF-8 字节")
-                )))
+            editor=editor.child(dialog_field(name_label, Input::new(&self.inputs["name"]).aria_label(accessible_name).min_h(rems(36. / 16.))))
+                .when(name_too_long, |editor| editor.child(div().id("tag-name-error").role(Role::Alert)
+                    .aria_live(accesskit::Live::Assertive).aria_label(length_error)
+                    .text_color(cx.theme().danger).child(length_error)))
                 .child(dialog_field(self.t("Shortcut", "快捷键"),
                     div().v_flex().gap_2()
                         .child(div().border_1().when(self.shortcut_capturing, |field| field.border_2()).border_color(if shared { rgb(0xe5484d).into() } else if self.shortcut_capturing { cx.theme().ring } else { rgb(0x888888).into() })

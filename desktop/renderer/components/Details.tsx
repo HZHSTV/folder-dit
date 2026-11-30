@@ -74,8 +74,9 @@ export function Details({ state, item, send, mode, isHost, classification: panes
           <Button
             type="text"
             size="small"
-            disabled={!marked.length || !tagReady}
+            disabled={!tagReady} aria-disabled={!tagReady || !marked.length} tabIndex={marked.length ? 0 : -1}
             onClick={() => {
+              if (!tagReady || !marked.length) return;
               panes?.focus(tree);
               void send({ type: "clear_tag", tree });
             }}

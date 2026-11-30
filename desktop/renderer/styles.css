@@ -1169,6 +1169,15 @@ summary > .muted { margin-left: 12px; }
 .map-node:hover rect, .map-node:focus rect { stroke:var(--focus); stroke-width:2; }
 .map-node.selected rect { fill:var(--surface-selected); stroke:var(--focus); stroke-width:2; }
 .map-node.drop-target rect { fill:var(--surface-selected); stroke:var(--focus); stroke-width:4; stroke-dasharray:6 3; }
+/* ARIA-disabled commands retain focus after an action completes. */
+.video-map-inspector .ant-btn[aria-disabled="true"],
+.tag-group .section-label .ant-btn[aria-disabled="true"] {
+  color: var(--ant-color-text-disabled);
+  background: var(--ant-color-bg-container-disabled);
+  border-color: var(--ant-color-border);
+  cursor: not-allowed;
+  box-shadow: none;
+}
 .video-map-inspector .drop-target { outline:3px dashed var(--focus); outline-offset:2px; }
 .map-node text { fill:var(--text); font-size:13px; }
 .map-node text.map-node-detail { fill:var(--text-muted); font-size:11px; }

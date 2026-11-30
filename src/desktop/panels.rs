@@ -439,6 +439,11 @@ impl Desktop {
                     })),
             );
         if self.range_open {
+            let modifier = if cfg!(target_os = "macos") {
+                "⌘"
+            } else {
+                "Ctrl+"
+            };
             panel = panel.child(
                 div()
                     .h_flex()
@@ -450,7 +455,11 @@ impl Desktop {
                     .child(
                         self.command_button(
                             "in",
-                            format!("I · {}", optional_time(&self.state()["preview"]["splitIn"])),
+                            format!(
+                                "{} ({modifier}I) · {}",
+                                self.t("Mark In", "标记入点"),
+                                optional_time(&self.state()["preview"]["splitIn"])
+                            ),
                             json!({"type":"mark","markIn":true}),
                             cx,
                         )
@@ -470,7 +479,8 @@ impl Desktop {
                         self.command_button(
                             "out",
                             format!(
-                                "O · {}",
+                                "{} ({modifier}O) · {}",
+                                self.t("Mark Out", "标记出点"),
                                 optional_time(&self.state()["preview"]["splitOut"])
                             ),
                             json!({"type":"mark","markIn":false}),
@@ -1223,9 +1233,15 @@ impl Desktop {
         for dimension in self.state()["dimensions"].as_array().into_iter().flatten() {
             let id = dimension["id"].as_str().unwrap_or_default().to_owned();
             let key = id.clone();
+            let name = dimension["name"].as_str().unwrap_or_default();
             dimensions = dimensions.child(
                 Button::new(SharedString::from(format!("dimension-{id}")))
-                    .label(dimension["name"].as_str().unwrap_or_default().to_owned())
+                    .label(name.to_owned())
+                    .accessibility_label(format!(
+                        "{} {name} {}",
+                        self.t("Show", "显示"),
+                        self.t("pane", "面板")
+                    ))
                     .choice(!self.classification.hidden.contains(&id))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_pane(key.clone());
@@ -1254,6 +1270,9 @@ impl Desktop {
             let clear_tree = tree.to_owned();
             let active = self.classification.active == tree;
             let mut group = div()
+                .id(SharedString::from(format!("classification-pane-{tree}")))
+                .role(Role::Group)
+                .aria_label(format!("{} · {title}", self.t("Classification", "分类")))
                 .v_flex()
                 .flex_grow(1.)
                 .flex_basis(rems(175. / 16.))
@@ -1278,7 +1297,11 @@ impl Desktop {
                                 .flex_shrink(1.)
                                 .min_w_0()
                                 .tooltip(title.clone())
-                                .label(title)
+                                .accessibility_label(format!(
+                                    "{} {title}",
+                                    self.t("Active shortcut dimension", "当前快捷键维度")
+                                ))
+                                .label(title.clone())
                                 .when_some(
                                     self.classification.pane_focus.get(tree),
                                     |button, handle| button.track_focus(handle),
@@ -1291,6 +1314,7 @@ impl Desktop {
                         .child(
                             Button::new(SharedString::from(format!("clear-{tree}")))
                                 .small()
+                                .accessibility_label(format!("{} {title}", self.t("Clear", "清除")))
                                 .label(self.t("Clear", "清除"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.classification.focus(clear_tree.clone());

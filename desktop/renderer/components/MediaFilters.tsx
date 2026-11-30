@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert, AutoComplete, Button, Input, type InputRef } from "antd";
 import { CloseOutlined, QuestionCircleOutlined, SearchOutlined } from "@ant-design/icons";
 import type { AppState } from "../../shared/protocol";
@@ -6,12 +6,15 @@ import { activeFilterCount } from "../mediaFilters";
 import { formatMediaSearch, parseMediaSearch } from "../mediaSearch";
 import { suggestSearch, type SearchSuggestion } from "../searchSuggestions";
 import { useI18n, translateBackend } from "../i18n";
+import { namedListbox } from "./NamedSelect";
 import { SearchChips } from "./SearchChips";
 
 /** The compact search draft keeps the filter version that it was based on;
  * a newer search from a colleague cannot be overwritten by an older draft. */
 export function MediaFilters({ state }: { state: AppState }) {
   const { t, locale } = useI18n();
+  const errorId = useId();
+  const searchLabel = t("搜索素材或输入筛选语法");
   const [draft, setDraft] = useState(() => formatMediaSearch(state.filters));
   const [baseRevision, setBaseRevision] = useState(state.filterRevision);
   const [dirty, setDirty] = useState(false);
@@ -119,7 +122,7 @@ export function MediaFilters({ state }: { state: AppState }) {
   return <div className="media-filter-controls">
     <div className="media-search-row" onKeyDown={(event) => event.stopPropagation()}>
       <div className={`media-search-field${showChips ? " media-search-field-chips" : ""}`}>
-      <AutoComplete value={draft} onChange={change} defaultActiveFirstOption
+      <AutoComplete popupRender={namedListbox(searchLabel)} value={draft} onChange={change} defaultActiveFirstOption
         open={showSuggestions} onOpenChange={(open) => {
           if (!open) {
             // Select delays its automatic close until a later task. Consume
@@ -147,7 +150,8 @@ export function MediaFilters({ state }: { state: AppState }) {
           setSuggestOpen(suggestion.continueCompletion);
         }}>
         <Input ref={input} prefix={<SearchOutlined />} placeholder={t("搜索素材… type:video duration:>=10")}
-          aria-label={t("搜索素材或输入筛选语法")} aria-invalid={Boolean(parsed.error)} readOnly={busy} maxLength={8192}
+          aria-label={searchLabel} aria-invalid={Boolean(parsed.error)}
+          aria-describedby={parsed.error ? errorId : undefined} readOnly={busy} maxLength={8192}
           onSelect={(event) => setCaret(event.currentTarget.selectionStart ?? draft.length)}
           onPointerDown={cancelPendingSelection}
           onKeyDown={(event) => {
@@ -202,7 +206,7 @@ export function MediaFilters({ state }: { state: AppState }) {
     </div>
     {conflict && <Alert type="warning" title={t("筛选条件已在其他窗口更新，请重新加载后再应用")}
       action={<Button size="small" disabled={busy} onClick={reload}>{t("重新加载筛选")}</Button>} />}
-    {parsed.error && <p className="inline-error" role="alert">{t(parsed.error.key, parsed.error.values)}</p>}
+    {parsed.error && <p id={errorId} className="inline-error" role="alert">{t(parsed.error.key, parsed.error.values)}</p>}
     {error && <Alert type="error" title={translateBackend(error, locale)} />}
   </div>;
 }

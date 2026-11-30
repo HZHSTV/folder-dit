@@ -245,6 +245,8 @@ export function Preview({ state, item, image, send, run, isHost, active }: Props
       : null;
   const video = item?.mediaType === "video";
   const preview = state.preview;
+  const macShortcuts = navigator.platform.includes("Mac");
+  const rangeModifier = macShortcuts ? "⌘" : "Ctrl+";
   const canMark =
     video &&
     preview.duration !== null &&
@@ -395,22 +397,24 @@ export function Preview({ state, item, image, send, run, isHost, active }: Props
               <span aria-live="polite">{state.preferences.playbackSpeed}×</span>
             </Button></Tooltip>
           </div>
-          {video && <details className="range-disclosure"><summary>{t("片段范围与导出")}{" "}<span className="muted">{navigator.platform.includes("Mac") ? "⌘I / ⌘O" : "Ctrl+I / Ctrl+O"}</span></summary><div className="range-controls">
+          {video && <details className="range-disclosure"><summary>{t("片段范围与导出")}{" "}<span className="muted">{`${rangeModifier}I / ${rangeModifier}O`}</span></summary><div className="range-controls">
             {state.preferences.playbackMode === "source_tape" && <span className="muted export-caption">{t("入点、出点与导出仅作用于当前素材")}</span>}
             <div className="button-row">
               <Button
+                aria-keyshortcuts={macShortcuts ? "Meta+I" : "Control+I"}
                 disabled={!canMark}
                 onClick={() => {
                   void send({ type: "mark", markIn: true });
                 }}
-              >{t("标记入点")}{" "}<kbd>I</kbd>
+              >{t("标记入点")}{" "}<kbd>{rangeModifier}I</kbd>
               </Button>
               <Button
+                aria-keyshortcuts={macShortcuts ? "Meta+O" : "Control+O"}
                 disabled={!canMark}
                 onClick={() => {
                   void send({ type: "mark", markIn: false });
                 }}
-              >{t("标记出点")}{" "}<kbd>O</kbd>
+              >{t("标记出点")}{" "}<kbd>{rangeModifier}O</kbd>
               </Button>
               <span className="range-readout">
                 {preview.splitIn === null

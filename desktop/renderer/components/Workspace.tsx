@@ -158,7 +158,7 @@ export function Workspace({ layout, setLayout, panels }: Props) {
 }
 
 /** Pointer and keyboard alternative to dragging the workspace separators. */
-export function WorkspaceSizes({ layout, setLayout, open, close }: Omit<Props, "panels"> & { open: boolean; close: () => void }) {
+export function WorkspaceSizes({ layout, setLayout, open, close, afterClose }: Omit<Props, "panels"> & { open: boolean; close: () => void; afterClose: () => void }) {
   const { t, locale } = useI18n();
   const id = useId();
   const compact = useCompactWorkspace();
@@ -182,7 +182,15 @@ export function WorkspaceSizes({ layout, setLayout, open, close }: Omit<Props, "
   const minimum = width > 0 ? Math.min(50, WORKSPACE_COLUMN_MIN / width * 100) : 50;
   const rows = visibleWorkspaceRows(layout);
   const sizes = visibleWorkspaceSizes(layout);
-  return <Modal title={locale === "en" ? "Panel sizes" : "面板大小"} open={open} onCancel={close} footer={<Button onClick={close}>{t("完成")}</Button>}>
+  return <Modal title={locale === "en" ? "Panel sizes" : "面板大小"} open={open} onCancel={close}
+    focusable={{ focusTriggerAfterClose: false }} afterClose={afterClose}
+    wrapProps={{ onKeyDown: (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.nativeEvent.isComposing && !event.defaultPrevented) {
+        event.stopPropagation();
+        close();
+      }
+    } }}
+    footer={<Button onClick={close}>{t("完成")}</Button>}>
     <div className="settings-form">
       {compact && <p>{locale === "en" ? "Panels are stacked at this window width. Widen the window to adjust panel sizes." : "当前窗口宽度下，面板已纵向排列。请加宽窗口后调整面板大小。"}</p>}
       {rows.slice(0, -1).map((row, index) => <label key={row} className="setting-row" htmlFor={`${id}-row-${row}`}><span>{t(rowNames[row])} (%)</span>

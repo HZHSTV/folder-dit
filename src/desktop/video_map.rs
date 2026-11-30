@@ -1031,6 +1031,11 @@ impl VideoMapView {
                         assigned: false,
                     });
                     let button = Button::new(("clear-map-label", dimension_index))
+                        .accessibility_label(format!(
+                            "{} · {}",
+                            self.t("Clear dimension", "清除该维度"),
+                            dimension.name
+                        ))
                         .label(self.t("Clear dimension", "清除该维度"))
                         .small()
                         .disabled(clear.is_none() || self.command.pending())
@@ -1056,6 +1061,9 @@ impl VideoMapView {
                 }
                 content = content.child(
                     div()
+                        .id(("map-inspector-dimension", dimension_index))
+                        .role(Role::Group)
+                        .aria_label(dimension.name.clone())
                         .v_flex()
                         .gap_2()
                         .child(

@@ -38,6 +38,7 @@ test("playback snapshots reuse map layout while selection and changed tree input
     module, exports: module.exports,
     require(name: string) {
       const imports: Record<string, unknown> = {
+        "./NamedSelect": { NamedSelect: "Select", namedListbox: () => undefined },
         react, "react/jsx-runtime": { jsx, jsxs: jsx },
         antd: Object.fromEntries(["Alert", "Button", "Select", "Spin"].map((name) => [name, name])),
         "../format": format, "../videoMap": videoMap,
@@ -99,13 +100,19 @@ test("playback snapshots reuse map layout while selection and changed tree input
     const before = layouts; change(); state.mapRevision = String(Number(state.mapRevision) + 1); render();
     assert.equal(layouts, before + 1);
   }
-  const first = (tree: Node) => find(tree, (node) => node.type === "g" && node.props["aria-label"] === "race0.mp4 · day1/race0.mp4")!;
-  const second = (tree: Node) => find(tree, (node) => node.type === "g" && node.props["aria-label"] === "Finish · day2/race1.mp4")!;
+  const first = (tree: Node) => find(tree, (node) => node.type === "g" && node.props["aria-description"] === "race0.mp4 · day1/race0.mp4")!;
+  const second = (tree: Node) => find(tree, (node) => node.type === "g" && node.props["aria-description"] === "Finish · day2/race1.mp4")!;
   const beforeRender = render();
+  assert.match(first(beforeRender).props["aria-label"], /^race0\.mp4 (?:✓ )?Video$/);
   first(beforeRender).props.onClick();
   second(beforeRender).props.onClick();
   assert.equal(commands.length, 1, "same-render rapid clicks cannot reuse a command guard");
   assert.equal(second(render()).props["aria-disabled"], true);
+  const label = find(render(), (node) => node.props["data-map-drop"] === "inspector:1")!;
+  assert.equal(label.props["aria-disabled"], true);
+  assert.equal(label.props.disabled, false, "a pending assignment must keep its keyboard focus");
+  label.props.onClick();
+  assert.equal(commands.length, 1, "an aria-disabled inspector button blocks duplicate assignments");
   finish(); await Promise.resolve();
   second(render()).props.onClick();
   assert.equal(commands.length, 2);

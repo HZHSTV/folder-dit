@@ -1,6 +1,7 @@
 import { useI18n, translateBackend } from "../i18n";
 import { useEffect, useId, useRef, useState } from "react";
-import { Alert, Button, Input, InputNumber, Modal, Select } from "antd";
+import { Alert, Button, Input, InputNumber, Modal } from "antd";
+import { NamedSelect } from "./NamedSelect";
 import { PlusOutlined } from "@ant-design/icons";
 import type { AppState, TagRule, TagTree } from "../../shared/protocol";
 import { sortedRules, tagPath } from "../format";
@@ -150,7 +151,7 @@ export function RulesDialog({
       <h1>{locale === "en" ? "Tag Settings" : "标签设置"}</h1>
       <p className="dialog-help">{locale === "en" ? "Focus a dimension pane to use its shortcuts. Shared shortcuts toggle matching labels in open panes. App commands use Ctrl/Command." : "激活维度面板以使用其快捷键。共用快捷键会切换已打开面板中的对应标签。应用操作使用 Ctrl/Command。"}</p>
       <div className="dimension-editor">
-        <Select disabled={saving} aria-label={locale === "en" ? "Edit dimension" : "编辑维度"} value={dimensionEdit?.id ?? "new"} options={[{ value: "new", label: locale === "en" ? "New dimension" : "新建维度" }, ...state.dimensions.map((d) => ({ value: d.id, label: d.name }))]} onChange={(value) => { const d = state.dimensions.find((d) => d.id === value); setDimensionEdit(d ? { id: d.id, order: d.order, revision: state.rulesRevision } : null); setDimensionName(d?.name ?? ""); }} />
+        <NamedSelect disabled={saving} aria-label={locale === "en" ? "Edit dimension" : "编辑维度"} value={dimensionEdit?.id ?? "new"} options={[{ value: "new", label: locale === "en" ? "New dimension" : "新建维度" }, ...state.dimensions.map((d) => ({ value: d.id, label: d.name }))]} onChange={(value) => { const d = state.dimensions.find((d) => d.id === value); setDimensionEdit(d ? { id: d.id, order: d.order, revision: state.rulesRevision } : null); setDimensionName(d?.name ?? ""); }} />
         <Input disabled={saving} aria-label={locale === "en" ? "Dimension name" : "维度名称"} placeholder={locale === "en" ? "Day, Sport, Athlete…" : "日期、运动、运动员…"} value={dimensionName} onChange={(e) => setDimensionName(e.target.value)} maxLength={128} />
         <Button disabled={saving || !dimensionName.trim()} onClick={() => { void perform(async () => {
           await window.folder.command({ type: "save_dimension", id: dimensionEdit?.id ?? null, name: dimensionName, order: dimensionEdit?.order ?? state.dimensions.length, expectedRevision: dimensionEdit?.revision ?? state.rulesRevision });
@@ -168,7 +169,7 @@ export function RulesDialog({
         </div>
         <div className="rule-editor">
           <h2>{draft.id ? t("编辑标签") : t("新建标签")}</h2>
-          <label htmlFor={`${fields}-tree`}>{t("所属树")}<Select id={`${fields}-tree`}
+          <label htmlFor={`${fields}-tree`}>{t("所属树")}<NamedSelect id={`${fields}-tree`} aria-label={t("所属树")}
               value={draft.tree}
               disabled={draft.id !== 0}
               options={state.dimensions.map((d) => ({ value: d.id, label: d.name }))}
@@ -188,7 +189,7 @@ export function RulesDialog({
           </p>}
           {duplicate && <Alert type="warning" title={t("该位置已存在同名标签")}
             action={<Button size="small" onClick={() => setDraft({ ...duplicate })}>{t("编辑已有标签")}</Button>} />}
-          <label htmlFor={`${fields}-parent`}>{t("上级标签")}<Select id={`${fields}-parent`}
+          <label htmlFor={`${fields}-parent`}>{t("上级标签")}<NamedSelect id={`${fields}-parent`} aria-label={t("上级标签")}
               value={draft.parent ?? 0}
               options={[
                 { value: 0, label: t("根标签") },

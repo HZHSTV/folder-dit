@@ -156,7 +156,7 @@ pub fn video_timeline(
             ));
         }
         response
-            .on_hover_text("蓝色底线表示已完成的代理缓存；拖动时间轴预览；暂停时 ←/→ 逐帧预览 (24 fps)；I 标记入点，O 标记出点")
+            .on_hover_text("蓝色底线表示已完成的代理缓存；拖动时间轴预览；暂停时 ←/→ 逐帧预览 (24 fps)；Ctrl/⌘+I 标记入点，Ctrl/⌘+O 标记出点")
     })
     .inner
 }

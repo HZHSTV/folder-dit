@@ -82,7 +82,7 @@ fn tag_names_at_the_utf8_limit_round_trip_and_oversized_edits_preserve_the_saved
     // 170 CJK characters and two ASCII characters occupy exactly 512 bytes.
     let name = format!("{}AB", "镜".repeat(170));
     assert_eq!(name.len(), folder::tagging::MAX_TAG_NAME_BYTES);
-    let mut rule = json!({"id":0, "tree":"category", "parent":null, "name":name,
+    let mut rule = json!({"id":0, "tree":"category", "parent":null, "name":format!(" {name} "),
                           "shortcut":"Q", "order":0, "ignoreShortMedia":null});
     execute(&mut session, json!({"type":"save_rule","rule":rule})).unwrap();
     let saved = session.snapshot();

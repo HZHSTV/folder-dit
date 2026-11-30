@@ -374,6 +374,46 @@ test('rapid identical tag toggles use the previous acknowledgement and keep coll
   }
 });
 
+test('rapid Map entry and selection use the exact local pause acknowledgement', async (t) => {
+  for (const guestEdit of [false, true]) {
+    await t.test(guestEdit ? 'intervening guest edit' : 'two map entries followed by selection', async (t) => {
+      let selected = 0;
+      let revision = 0;
+      const pauseReply = gate();
+      const commands: GuardedCommand[] = [];
+      const snapshot = () => ({ state: { ...state(1), selected }, session: sharedSession(revision) });
+      const client = createBrowserClient({ token: 'host', pollInterval: 1, fetch: async (url, init) => {
+        if (String(url).startsWith('/api/poll')) return response({ revision: revision + 1, images: [], error: null, ...snapshot() });
+        const next: GuardedCommand = JSON.parse(String(init?.body));
+        commands.push(next);
+        if (next.commandRevision !== revision || next.expectedSelection !== selected) return response({ error: 'Stale shared edit' }, 409);
+        if (next.command.type === 'select') selected = next.command.index;
+        revision++;
+        const result = { ok: true, ...snapshot() };
+        if (commands.length === 1) await pauseReply.pending;
+        return response(result);
+      } });
+      t.after(() => client.dispose());
+      let published = -1;
+      client.onState((next) => { published = next.selected ?? -1; });
+      await until(() => published === 0);
+      const first = client.command({ type: 'pause_preview' });
+      const second = guestEdit ? Promise.resolve() : client.command({ type: 'pause_preview' });
+      const select = client.command({ type: 'select', index: 1, previewPaused: true });
+      await until(() => commands.length === 1);
+      if (guestEdit) {
+        selected = 2;
+        revision++;
+        await until(() => published === 2);
+      }
+      pauseReply.release();
+      await Promise.all([first, second, guestEdit ? assert.rejects(select, /Stale shared edit/) : select]);
+      assert.deepEqual(commands.map(({commandRevision}) => commandRevision), guestEdit ? [0, 1] : [0, 1, 2]);
+      assert.equal(selected, guestEdit ? 2 : 1);
+    });
+  }
+});
+
 test('a repeat uses its exact predecessor reply and rejects a newer collaborator selection', async (t) => {
   let selected = 0;
   let commandRevision = 0;

@@ -192,9 +192,15 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
       const commandRevision = session?.commandRevision ?? 0;
       const navigation = command.type === 'step' || command.type === 'navigate';
       const tagToggle = (command.type === 'apply_tag' || command.type === 'apply_tags') && command.toggle === true;
-      const repeatKey = navigation ? command.type : tagToggle ? JSON.stringify(command) : null;
-      const repeatPredecessor = repeatKey && pendingRepeat?.key === repeatKey
-        && (!tagToggle || pendingRepeat.selection === expectedSelection)
+      const repeatKey = navigation || command.type === 'pause_preview' ? command.type : tagToggle ? JSON.stringify(command) : null;
+      // Entering Map pauses playback. A second entry or an immediately invoked map action
+      // belongs after that local pause and must still reject any intervening collaborator edit.
+      const followsMapPause = pendingRepeat?.key === 'pause_preview' && (command.type === 'pause_preview'
+        || (command.type === 'select' && command.previewPaused) || command.type === 'map_reclassify'
+        || (command.type === 'apply_tag' && !command.toggle) || command.type === 'clear_tag');
+      const fixedSelection = tagToggle || followsMapPause;
+      const repeatPredecessor = pendingRepeat && (pendingRepeat.key === repeatKey || followsMapPause)
+        && (!fixedSelection || pendingRepeat.selection === expectedSelection)
         && pendingRepeat.projectGeneration === projectGeneration ? pendingRepeat : null;
       // View updates and host audio leave the selected media and shared revision intact.
       const preservesSelection = hostAudio || command.type === 'thumbnails' || command.type === 'preview_width';
@@ -226,7 +232,7 @@ export function createBrowserClient(options: ClientOptions): DesktopAPI & { disp
           // Use only this local predecessor, never a newer collaborator poll.
           const previous = await repeatPredecessor.result;
           if (!previous.state || !previous.session || previous.state.projectGeneration !== projectGeneration
-            || (tagToggle && previous.state.selected !== expectedSelection)) {
+            || (fixedSelection && previous.state.selected !== expectedSelection)) {
             throw new Error('项目或素材列表已更新，请等待界面刷新后重试');
           }
           selection = previous.state.selected;

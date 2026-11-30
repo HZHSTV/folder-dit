@@ -32,6 +32,7 @@ function mount() {
     }
   };
   const react = {
+    useId: () => "search-error",
     useState(initial: any) {
       const slot = index++;
       slots[slot] ??= { value: typeof initial === "function" ? initial() : initial };
@@ -47,6 +48,7 @@ function mount() {
     module, exports: module.exports,
     require(name: string) {
       const imports: Record<string, unknown> = {
+        "./NamedSelect": { NamedSelect: "Select", namedListbox: () => undefined },
         react, "react/jsx-runtime": { jsx, jsxs: jsx },
         antd: Object.fromEntries(["Alert", "AutoComplete", "Button", "Input"].map((name) => [name, name])),
         "@ant-design/icons": {}, "../mediaFilters": mediaFilters, "../mediaSearch": mediaSearch,
@@ -148,4 +150,13 @@ test("normal mid-query completion and chip selection still restore their exact r
   view.find("SearchChips")!.props.onEdit(6, 12); view.render(); view.flush();
   assert.equal(view.native.selectionStart, 6);
   assert.equal(view.native.selectionEnd, 12);
+});
+
+test("invalid media searches expose the parser error as the field description", () => {
+  const view = mount();
+  view.type("duration:banana");
+  assert.equal(view.find("Input")!.props["aria-invalid"], true);
+  assert.equal(view.find("Input")!.props["aria-describedby"], "search-error");
+  view.type("duration:10");
+  assert.equal(view.find("Input")!.props["aria-describedby"], undefined);
 });

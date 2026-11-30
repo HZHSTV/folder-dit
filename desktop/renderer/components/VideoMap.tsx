@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Alert, Button, Select, Spin } from "antd";
+import { Alert, Button, Spin } from "antd";
+import { NamedSelect } from "./NamedSelect";
 import type { AppState, Command, MediaItem, TagTree } from "../../shared/protocol";
 import type { Send } from "../useBackend";
 import { useMapPan } from "../useMapPan";
@@ -69,7 +70,9 @@ export function VideoMap({ state, send, active, isHost }: { state: AppState; sen
   // Transient playback snapshots must not rebuild grouping or layout. Selection
   // and inspector controls still read the current state outside this memo.
   }, [projectionKey, order, collapsed, project, english]);
-  const editable = active && !state.tagError && !state.scanning && !state.organizing && !busy;
+  const canEdit = active && !state.tagError && !state.scanning && !state.organizing;
+  const editable = canEdit && !busy;
+  const canClear = canEdit && Boolean(selected?.assignments[dimension]?.length);
   const pan = useMapPan(state.projectGeneration, active, (node) => {
     const index = node.getAttribute("data-map-video");
     if (index === null || !editable) return;
@@ -134,7 +137,7 @@ export function VideoMap({ state, send, active, isHost }: { state: AppState; sen
     <header className="video-map-header"><div><h1>{t("Video Map", "视频地图")}</h1><span>{project}</span></div>
       <div className="button-row"><Button onClick={() => changeOrder([...order].reverse())}>{t("Reverse order", "反转顺序")}</Button><Button onClick={() => changeOrder([])}>{t("All videos", "所有视频")}</Button></div>
     </header>
-    <div className="video-map-order"><span>{t("Group videos by", "视频分组顺序")}</span>{order.map((id, i) => <Button key={id} onClick={() => changeOrder(order.filter((_, n) => n !== i))}>{i + 1}. {state?.dimensions.find((d) => d.id === id)?.name} ×</Button>)}<Select aria-label={t("Add grouping dimension", "添加分组维度")} placeholder={t("Add dimension…", "添加维度…")} value={null} disabled={availableDimensions.length === 0} options={availableDimensions.map((d) => ({ value: d.id, label: d.name }))} onChange={(id: TagTree) => changeOrder([...order, id])} /></div>
+    <div className="video-map-order"><span>{t("Group videos by", "视频分组顺序")}</span>{order.map((id, i) => <Button key={id} onClick={() => changeOrder(order.filter((_, n) => n !== i))}>{i + 1}. {state?.dimensions.find((d) => d.id === id)?.name} ×</Button>)}<NamedSelect aria-label={t("Add grouping dimension", "添加分组维度")} placeholder={t("Add dimension…", "添加维度…")} value={null} disabled={availableDimensions.length === 0} options={availableDimensions.map((d) => ({ value: d.id, label: d.name }))} onChange={(id: TagTree) => changeOrder([...order, id])} /></div>
     {state?.tagError && <Alert type="error" title={translateBackend(state.tagError, locale)} />}
     <main className="video-map-body"><div className="video-map-viewport"><div ref={pan.canvas} tabIndex={0} role="group" aria-label={t("Video tree navigation", "视频树导航")} aria-describedby={`${mapId}-help`}
       onKeyDown={(event) => {
@@ -145,9 +148,13 @@ export function VideoMap({ state, send, active, isHost }: { state: AppState; sen
       }} className={`video-map-canvas${pan.dragging ? " is-dragging" : ""}`}>
       {!graph ? <Spin /> : "error" in graph ? <Alert type="info" title={graph.error} /> : <svg role="group" style={{ transform: `translate(${pan.offset.x}px, ${pan.offset.y}px)` }} width={graph.width * zoom} height={graph.height * zoom} viewBox={`0 0 ${graph.width} ${graph.height}`} aria-label={t("Project video tree", "项目视频树")}>
         {graph.nodes.map((n) => n.parent === undefined ? null : <path key={`edge:${n.node.key}`} d={`M ${graph.nodes[n.parent]!.x + 200} ${graph.nodes[n.parent]!.y + 26} C ${n.x - 20} ${graph.nodes[n.parent]!.y + 26}, ${n.x - 20} ${n.y + 26}, ${n.x} ${n.y + 26}`} className="map-edge" />)}
-        {graph.nodes.map(({ node, x, y }) => <g key={node.key} data-map-node data-map-video={node.video?.index} data-map-drop={node.drop?.length ? node.key : undefined} transform={`translate(${x},${y})`} role="button" tabIndex={0} aria-label={node.video ? `${node.title} · ${node.detail}` : node.title} aria-pressed={node.video ? node.video.index === selected?.index : undefined} aria-expanded={node.video ? undefined : !collapsed.has(node.key)} aria-disabled={Boolean(node.video && busy)} onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) revealNode(x, y); }} onClick={() => activate(node)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (e.key === "Enter" && !e.repeat) activate(node); } }} onKeyUp={(e) => { if (e.key === " ") { e.preventDefault(); activate(node); } }} className={`map-node${pan.dropTarget === node.key ? " drop-target" : ""}${node.video?.index === selected?.index && node.video ? " selected" : ""}`}>
-          <title>{node.title} · {node.detail}</title><rect width={200} height={54} rx={8} /><text x={12} y={22}>{node.title.length > 24 ? `${node.title.slice(0, 23)}…` : node.title}</text><text x={12} y={41} className="map-node-detail">{node.video ? `${node.video.index === selected?.index ? "✓ " : ""}${t("Video", "视频")}` : `${collapsed.has(node.key) ? "+ " : "− "}${node.detail}`}</text>
-        </g>)}
+        {graph.nodes.map(({ node, x, y }) => {
+          const title = Array.from(node.title);
+          const visibleTitle = title.length > 24 ? title.slice(0, 23).join("") + "…" : node.title;
+          const detail = node.video ? `${node.video.index === selected?.index ? "✓ " : ""}${t("Video", "视频")}` : `${collapsed.has(node.key) ? "+ " : "− "}${node.detail}`;
+          return <g key={node.key} data-map-node data-map-video={node.video?.index} data-map-drop={node.drop?.length ? node.key : undefined} transform={`translate(${x},${y})`} role="button" tabIndex={0} aria-label={`${visibleTitle} ${detail}`} aria-description={`${node.title} · ${node.detail}`} aria-pressed={node.video ? node.video.index === selected?.index : undefined} aria-expanded={node.video ? undefined : !collapsed.has(node.key)} aria-disabled={Boolean(node.video && busy)} onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) revealNode(x, y); }} onClick={() => activate(node)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (e.key === "Enter" && !e.repeat) activate(node); } }} onKeyUp={(e) => { if (e.key === " ") { e.preventDefault(); activate(node); } }} className={`map-node${pan.dropTarget === node.key ? " drop-target" : ""}${node.video?.index === selected?.index && node.video ? " selected" : ""}`}>
+          <title>{node.title} · {node.detail}</title><rect width={200} height={54} rx={8} /><text x={12} y={22}>{visibleTitle}</text><text x={12} y={41} className="map-node-detail">{` ${detail}`}</text>
+        </g>; })}
       </svg>}
     </div><div className="video-map-controls" role="group" aria-label={t("Map view controls", "地图视图控制")}>
       <div className="map-pan-buttons" role="group" aria-label={t("Pan map", "平移地图")}>
@@ -161,7 +168,7 @@ export function VideoMap({ state, send, active, isHost }: { state: AppState; sen
       <Button aria-label={t("Zoom in", "放大")} onClick={() => zoomBy(1.2)}>+</Button>
       <Button onClick={fitView} disabled={!graph || "error" in graph}>{t("Fit", "适应")}</Button>
       <Button onClick={() => { setCollapsed(new Set()); setZoom(.9); pan.resetPan(); }}>{t("Reset view", "重置视图")}</Button>
-    </div></div><aside className="video-map-inspector"><h2>{selected?.displayLabel ?? selected?.name ?? t("Select a video", "选择视频")}</h2><p className="muted">{selected?.path}</p><p className="muted">{t("Switch to Preview to play the selected video.", "切换到预览页面播放所选视频。")}</p><Select aria-label={t("Assignment dimension", "标记维度")} value={dimension} options={state?.dimensions.map((d) => ({ value: d.id, label: d.name }))} onChange={(id: TagTree) => { pan.cancelGesture(); setDimension(id); }} />
+    </div></div><aside className="video-map-inspector"><h2>{selected?.displayLabel ?? selected?.name ?? t("Select a video", "选择视频")}</h2><p className="muted">{selected?.path}</p><p className="muted">{t("Switch to Preview to play the selected video.", "切换到预览页面播放所选视频。")}</p><NamedSelect aria-label={t("Assignment dimension", "标记维度")} value={dimension} options={state?.dimensions.map((d) => ({ value: d.id, label: d.name }))} onChange={(id: TagTree) => { pan.cancelGesture(); setDimension(id); }} />
       <div className="map-value-list">
         {sortedRules(state.rules, dimension).map((rule) => {
           const path = tagPath(rule.id, state.rules);
@@ -169,14 +176,14 @@ export function VideoMap({ state, send, active, isHost }: { state: AppState; sen
           const dropKey = `inspector:${rule.id}`;
           return <Button key={rule.id} data-map-drop={dropKey} className={pan.dropTarget === dropKey ? "drop-target" : ""}
             title={path} type={assigned ? "primary" : "default"} aria-pressed={assigned}
-            disabled={busy || !selected || Boolean(state.tagError) || state.scanning || state.organizing}
+            aria-disabled={busy || !canEdit || !selected} disabled={!canEdit || !selected}
             onClick={() => command({ type: "apply_tag", id: rule.id })}>
             {assigned && <span aria-hidden="true">✓ </span>}<span className="tag-choice-name">{path}</span>
           </Button>;
         })}
       </div>
-      <span data-map-drop="inspector:clear" className={pan.dropTarget === "inspector:clear" ? "drop-target" : ""}><Button disabled={busy || !selected?.assignments[dimension]?.length} onClick={() => command({ type: "clear_tag", tree: dimension })}>{t("Clear dimension", "清除该维度")}</Button></span><p className="muted">{t("Edit dimensions and label shortcuts in the Tag Settings tab.", "在标签设置页面中编辑维度和标签快捷键。")}</p>
+      <span data-map-drop="inspector:clear" className={pan.dropTarget === "inspector:clear" ? "drop-target" : ""}><Button aria-disabled={busy || !canClear} tabIndex={canClear ? 0 : -1} onClick={() => { if (canClear) command({ type: "clear_tag", tree: dimension }); }}>{t("Clear dimension", "清除该维度")}</Button></span><p className="muted">{t("Edit dimensions and label shortcuts in the Tag Settings tab.", "在标签设置页面中编辑维度和标签快捷键。")}</p>
     </aside></main>
-    <footer id={`${mapId}-help`} className="video-map-footer">{t("Drag a video to a branch or inspector label to classify it. Drag the background to pan.", "将视频拖到分支或右侧标签进行分类，拖动背景可平移地图。")}</footer>
+    <footer id={`${mapId}-help`} className="video-map-footer">{t("Select a video and choose its labels in the inspector, or drag it to a branch or label. Drag the background to pan.", "选择视频后可在右侧面板中选择标签，也可将视频拖到分支或标签上。拖动背景可平移地图。")}</footer>
   </div>;
 }

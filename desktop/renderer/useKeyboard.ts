@@ -10,19 +10,21 @@ export function useKeyboard(
   send: Send,
   isHost: boolean,
   classification: Classification,
+  characterTagShortcuts = true,
 ) {
   const chordState = useRef({ held: new Set<string>(), pending: null as string | null, fired: false });
   const paneIds = classification.panes.map((pane) => pane.id).join(",");
   useEffect(() => {
     chordState.current = { held: new Set(), pending: null, fired: false };
-  }, [state?.projectGeneration, state?.selected, state?.rulesRevision, dialogOpen, classification.active, paneIds]);
+  }, [state?.projectGeneration, state?.selected, state?.rulesRevision, dialogOpen, classification.active, paneIds, characterTagShortcuts]);
   useEffect(() => {
     // Polling can replace the state snapshot between the two keys of a chord.
     const chord = chordState.current;
     const held = chord.held;
+    const enabled = (shortcut: string) => characterTagShortcuts || /(?:^|\+)(?:Ctrl|Alt|Cmd)\+/.test(shortcut);
     const activeShortcuts = new Set(state?.rules.filter((rule) => rule.tree === classification.active)
-      .flatMap((rule) => rule.shortcut ? [rule.shortcut] : []) ?? []);
-    if (classification.repeat) activeShortcuts.add(classification.repeat.key);
+      .flatMap((rule) => rule.shortcut && enabled(rule.shortcut) ? [rule.shortcut] : []) ?? []);
+    if (classification.repeat && enabled(classification.repeat.key)) activeShortcuts.add(classification.repeat.key);
     const sendShortcut = (shortcut: string) => {
       const tree = classification.repeat?.key === shortcut ? classification.repeat.tree : classification.active;
       if (!state || !tree) return;
@@ -38,7 +40,7 @@ export function useKeyboard(
       const textFocus = Boolean(
         target?.closest(
           // Native disclosures own Space/Enter as well as form/menu controls.
-          '[role="separator"], .ant-splitter-bar, summary, textarea, select, [contenteditable="true"], .ant-select, [role="dialog"], [role="menu"]',
+          'a[href], [role="tab"], [role="separator"], .ant-splitter-bar, summary, textarea, select, [contenteditable="true"], .ant-select, [role="dialog"], [role="menu"]',
         ) ||
           (target instanceof HTMLInputElement && !timeline),
       );
@@ -103,5 +105,5 @@ export function useKeyboard(
     window.addEventListener("blur", reset);
     window.addEventListener("focusin", reset);
     return () => { window.removeEventListener("keydown", listener); window.removeEventListener("keyup", release); window.removeEventListener("blur", reset); window.removeEventListener("focusin", reset); };
-  }, [state, dialogOpen, send, isHost, classification]);
+  }, [state, dialogOpen, send, isHost, classification, characterTagShortcuts]);
 }
