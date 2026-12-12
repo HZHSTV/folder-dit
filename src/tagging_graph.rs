@@ -663,6 +663,16 @@ mod tests {
         assert_eq!(fs::read_dir(&backups).unwrap().count(), 1);
         drop(original);
         assert_eq!(fs::read(&backup).unwrap(), bytes);
+
+        // Restore a copy as documented. Upgrading it again must keep both backups.
+        fs::rename(&path, directory.path().join("upgraded.lbug")).unwrap();
+        fs::copy(&backup, &path).unwrap();
+        assert_eq!(
+            TagStore::load_project(&path).unwrap().manual_dates[media],
+            "20260102"
+        );
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), 2);
+        assert_eq!(fs::read(&backup).unwrap(), bytes);
     }
 
     #[test]

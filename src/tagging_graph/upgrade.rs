@@ -128,7 +128,10 @@ fn upgrade(path: &Path, source: &mut File, previous: u64) -> Result<(), UpgradeE
     let backups = directory.join("backups");
     fs::create_dir_all(&backups)
         .map_err(|e| format!("Cannot create the project backup directory: {e}"))?;
-    let prefix = format!("project-before-upgrade-v{previous}");
+    // The verified copy keeps the source mtime. Put the upgrade time in
+    // the name so users can distinguish backups after a rollback.
+    let time = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    let prefix = format!("project-before-upgrade-v{previous}-{time}");
     let destination = unique_path(&backups, &prefix, "lbug");
     publish_file_without_overwrite(&backup, &destination)
         .map_err(|e| format!("Cannot save the pre-upgrade backup: {e}"))?;
