@@ -17,18 +17,23 @@ pub(super) fn prepare(path: &Path) -> Result<(), String> {
     prepare_existing(path).map_err(|error| format!("Cannot prepare project graph: {error}"))
 }
 
+// Both handles must allow the source to stay open and locked through the
+// identity probes and replacement. Keep Rust's default sharing explicit.
+#[cfg(windows)]
+const UPGRADE_SHARE_MODE: u32 = {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+};
+
 pub(super) fn open_source(path: &Path) -> io::Result<File> {
     let mut options = File::options();
     options.read(true).write(true);
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        };
-        // Keep Rust's default delete sharing explicit. The source must stay
-        // locked and open while the final rename replaces its directory entry.
-        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+        options.share_mode(UPGRADE_SHARE_MODE);
     }
     options.open(path)
 }
@@ -119,6 +124,7 @@ fn source_unchanged(path: &Path, source: &File, original: &fs::Metadata) -> io::
         };
         // Inspect the entry that rename will replace, without following a link.
         let current = File::options()
+            .share_mode(UPGRADE_SHARE_MODE)
             .access_mode(FILE_READ_ATTRIBUTES)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;

@@ -343,29 +343,32 @@ fn copy_contents(
     Ok(hash.map(|hash| hash.finalize().into()))
 }
 
+#[cfg(target_os = "macos")]
+fn rename_macos(from: &Path, to: &Path, flags: libc::c_uint) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: Both NUL-terminated paths live through the synchronous call.
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn exchange_files(first: &Path, second: &Path) -> std::io::Result<()> {
+    rename_macos(first, second, libc::RENAME_SWAP)
+}
+
 /// Publish a completed temporary file on the same filesystem without replacing
 /// any destination. macOS's exclusive rename also works on volumes without
 /// hard-link support. Other platforms use an atomic hard-link publication.
 pub fn publish_file_without_overwrite(source: &Path, destination: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
-        use std::ffi::CString;
-        use std::os::unix::ffi::OsStrExt;
-        unsafe extern "C" {
-            fn renamex_np(
-                from: *const std::ffi::c_char,
-                to: *const std::ffi::c_char,
-                flags: u32,
-            ) -> i32;
-        }
-        let from = CString::new(source.as_os_str().as_bytes())?;
-        let to = CString::new(destination.as_os_str().as_bytes())?;
-        // RENAME_EXCL from the macOS SDK's sys/stdio.h.
-        if unsafe { renamex_np(from.as_ptr(), to.as_ptr(), 0x00000004) } == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
-        }
+        rename_macos(source, destination, libc::RENAME_EXCL)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -525,6 +528,23 @@ mod tests {
             std::io::ErrorKind::AlreadyExists
         );
         assert_eq!(fs::read(&destination).unwrap(), data);
+    }
+
+    #[test]
+    fn publication_preserves_both_files_on_collision() {
+        let fixture = CopyFixture::new();
+        let staged = fixture.0.join("staged.lbug");
+        let existing = fixture.0.join("backup.lbug");
+        fs::write(&staged, b"new").unwrap();
+        fs::write(&existing, b"previous").unwrap();
+        assert_eq!(
+            publish_file_without_overwrite(&staged, &existing)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&staged).unwrap(), b"new");
+        assert_eq!(fs::read(&existing).unwrap(), b"previous");
     }
 
     #[test]
