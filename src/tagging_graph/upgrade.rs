@@ -8,13 +8,16 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek};
 use std::path::Path;
 
+#[path = "exchange.rs"]
+mod exchange;
+
 type UpgradeError = Box<dyn std::error::Error>;
 
 pub(super) fn prepare(path: &Path) -> Result<(), String> {
     prepare_existing(path).map_err(|error| format!("Cannot prepare project graph: {error}"))
 }
 
-fn prepare_existing(path: &Path) -> Result<(), UpgradeError> {
+pub(super) fn open_source(path: &Path) -> io::Result<File> {
     let mut options = File::options();
     options.read(true).write(true);
     #[cfg(windows)]
@@ -27,7 +30,11 @@ fn prepare_existing(path: &Path) -> Result<(), UpgradeError> {
         // locked and open while the final rename replaces its directory entry.
         options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
     }
-    let mut source = options.open(path)?;
+    options.open(path)
+}
+
+fn prepare_existing(path: &Path) -> Result<(), UpgradeError> {
+    let mut source = open_source(path)?;
     let previous = storage_version(&mut source)?;
     let current = lbug::get_storage_version();
     if previous == current {
@@ -36,7 +43,7 @@ fn prepare_existing(path: &Path) -> Result<(), UpgradeError> {
     if previous > current {
         return Err("Project graph requires a newer version of Folder DIT".into());
     }
-    upgrade(path, &mut source, previous)
+    upgrade(path, source, previous)
 }
 
 // The engine serializes four magic bytes followed by a native uint64_t.
@@ -53,7 +60,7 @@ fn storage_version(source: &mut File) -> Result<u64, UpgradeError> {
 }
 
 #[cfg(unix)]
-fn lock_source(source: &File) -> io::Result<()> {
+pub(super) fn lock_source(source: &File) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     // Match the engine's whole-file POSIX record lock. flock(2) is independent
     // of it on Linux. Hold the descriptor through publication.
@@ -72,8 +79,58 @@ fn lock_source(source: &File) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn lock_source(source: &File) -> io::Result<()> {
+pub(super) fn lock_source(source: &File) -> io::Result<()> {
     source.try_lock().map_err(Into::into)
+}
+
+#[cfg(windows)]
+fn file_identity(file: &File) -> io::Result<(u64, [u8; 16])> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+    // The older 64-bit file index is not unique on ReFS.
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: The borrowed handle lives through this synchronous call and the
+    // output buffer has the type and size required by FileIdInfo.
+    let success = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if success == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((info.VolumeSerialNumber, info.FileId.Identifier))
+}
+
+fn source_unchanged(path: &Path, source: &File, original: &fs::Metadata) -> io::Result<bool> {
+    if !same_snapshot(original, &source.metadata()?) {
+        return Ok(false);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        };
+        // Inspect the entry that rename will replace, without following a link.
+        let current = File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        Ok(same_snapshot(original, &current.metadata()?)
+            && file_identity(source)? == file_identity(&current)?)
+    }
+    #[cfg(not(windows))]
+    {
+        // same_snapshot checks device and inode on Unix. Opening and closing
+        // another handle here would drop our POSIX record lock.
+        Ok(same_snapshot(original, &fs::symlink_metadata(path)?))
+    }
 }
 
 fn require_standalone(path: &Path) -> Result<(), UpgradeError> {
@@ -93,13 +150,11 @@ fn snapshot(path: &Path) -> Result<(TagStore, i64), UpgradeError> {
     Ok(read(&connection)?)
 }
 
-fn upgrade(path: &Path, source: &mut File, previous: u64) -> Result<(), UpgradeError> {
-    lock_source(source).map_err(|e| format!("Cannot lock the project for upgrade: {e}"))?;
+fn upgrade(path: &Path, mut source: File, previous: u64) -> Result<(), UpgradeError> {
+    lock_source(&source).map_err(|e| format!("Cannot lock the project for upgrade: {e}"))?;
     let original = source.metadata()?;
     source.rewind()?;
-    if storage_version(source)? != previous
-        || !same_snapshot(&original, &fs::symlink_metadata(path)?)
-    {
+    if storage_version(&mut source)? != previous || !source_unchanged(path, &source, &original)? {
         return Err("Project graph changed before upgrade. Reopen the project.".into());
     }
     require_standalone(path)?;
@@ -109,7 +164,7 @@ fn upgrade(path: &Path, source: &mut File, previous: u64) -> Result<(), UpgradeE
         .tempdir_in(directory)?;
     let backup = work.path().join("original.lbug");
     source.rewind()?;
-    copy_verified_snapshot(source, &backup)?;
+    copy_verified_snapshot(&mut source, &backup)?;
     let (before, next_media) = snapshot(&backup)?;
 
     let staged = work.path().join("project.lbug");
@@ -150,11 +205,62 @@ fn upgrade(path: &Path, source: &mut File, previous: u64) -> Result<(), UpgradeE
     sync_directory(&backups)?;
     sync_directory(directory)?;
 
+    replace_if_unchanged(path, &staged, source, &original)
+}
+
+pub(super) fn replace_if_unchanged(
+    path: &Path,
+    staged: &Path,
+    source: File,
+    original: &fs::Metadata,
+) -> Result<(), UpgradeError> {
     require_standalone(path)?;
-    if !same_snapshot(&original, &fs::symlink_metadata(path)?) {
+    if !source_unchanged(path, &source, original)? {
         return Err("Project graph changed during upgrade. Reopen the project.".into());
     }
-    fs::rename(staged, path)?;
+    exchange_and_verify(path, staged, source, original)
+}
+
+// A writer can replace the directory entry after the last identity check.
+// Capture the file displaced by the operation itself outside TempDir cleanup.
+pub(super) fn exchange_and_verify(
+    path: &Path,
+    staged: &Path,
+    source: File,
+    original: &fs::Metadata,
+) -> Result<(), UpgradeError> {
+    let directory = path.parent().ok_or("Missing project graph directory")?;
+    let recovery = path.with_added_extension("upgrade");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(&recovery)?;
+    }
+    #[cfg(not(unix))]
+    fs::create_dir(&recovery)?;
+    sync_directory(directory)?;
+    let displaced = recovery.join("exchange.lbug");
+    if let Err(error) = exchange::replace(path, staged, &displaced) {
+        // An OS failure can leave one of the databases in recovery.
+        // Remove only an empty directory, never its contents.
+        let _ = fs::remove_dir(&recovery);
+        return Err(format!(
+            "Cannot exchange project databases: {error}. Keep any .upgrade directory for recovery."
+        )
+        .into());
+    }
+    sync_directory(&recovery)?;
+    sync_directory(directory)?;
+    if !source_unchanged(&displaced, &source, original)? {
+        return Err("Project graph changed during replacement. Preserve project.lbug and project.lbug.upgrade/exchange.lbug for recovery.".into());
+    }
+    require_standalone(path).map_err(|_| {
+        "Cannot confirm a clean exchange. Preserve the database, companion files and .upgrade directory for recovery."
+    })?;
+    // Only this verified old file may enter the disposable staging directory.
+    fs::rename(displaced, staged)?;
+    drop(source);
+    fs::remove_dir(&recovery)?;
     sync_directory(directory)?;
     Ok(())
 }

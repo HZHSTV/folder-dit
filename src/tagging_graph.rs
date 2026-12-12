@@ -130,6 +130,7 @@ fn open(path: &Path, readonly: bool, create: bool) -> Result<Arc<GraphDatabase>,
     }
     let identity = database_identity(path)?;
     let mut handles = handles()?;
+    crate::project_storage::check_upgrade_recovery(path)?;
     handles.retain(|_, handle| handle.strong_count() > 0);
     if let Some(handle) = handles.get(&identity).and_then(Weak::upgrade) {
         if !readonly && handle.readonly {
@@ -143,6 +144,7 @@ fn open(path: &Path, readonly: bool, create: bool) -> Result<Arc<GraphDatabase>,
     }
     if !new && !readonly {
         upgrade::prepare(path)?;
+        crate::project_storage::check_upgrade_recovery(path)?;
     }
     let database = open_database(path, readonly)?;
     if new {
@@ -690,6 +692,80 @@ mod tests {
         assert_eq!(retained, original);
         let current = lbug::get_storage_version().to_le_bytes();
         assert_eq!(fs::read(&path).unwrap()[4..12], current);
+    }
+
+    #[test]
+    fn upgrade_preserves_a_replacement_with_the_same_size_and_timestamp() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("project.lbug");
+        let displaced = directory.path().join("original.lbug");
+        let staged = directory.path().join("staged.lbug");
+        fs::write(&path, b"original").unwrap();
+        fs::write(&staged, b"upgraded").unwrap();
+        let source = upgrade::open_source(&path).unwrap();
+        upgrade::lock_source(&source).unwrap();
+        let original = source.metadata().unwrap();
+
+        // Another application restores a different file at the project path.
+        fs::rename(&path, &displaced).unwrap();
+        fs::write(&path, b"replaced").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(original.modified().unwrap())
+            .unwrap();
+        let current = fs::metadata(&path).unwrap();
+        assert_eq!(current.len(), original.len());
+        assert_eq!(current.modified().unwrap(), original.modified().unwrap());
+
+        let error = upgrade::replace_if_unchanged(&path, &staged, source, &original).unwrap_err();
+        assert!(
+            error.to_string().contains("changed during upgrade"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"replaced");
+        assert_eq!(fs::read(&displaced).unwrap(), b"original");
+        assert_eq!(fs::read(&staged).unwrap(), b"upgraded");
+    }
+
+    #[test]
+    fn upgrade_retains_the_actual_file_displaced_after_the_last_check() {
+        let project = tempfile::tempdir().unwrap();
+        let path = crate::project_storage::project_database_path(project.path());
+        let directory = path.parent().unwrap();
+        fs::create_dir(directory).unwrap();
+        let work = tempfile::tempdir_in(directory).unwrap();
+        let staged = work.path().join("project.lbug");
+        let moved = directory.join("moved.lbug");
+        fs::write(&path, b"original").unwrap();
+        fs::write(&staged, b"upgraded").unwrap();
+        let source = upgrade::open_source(&path).unwrap();
+        upgrade::lock_source(&source).unwrap();
+        let original = source.metadata().unwrap();
+
+        // Simulate a replacement between the preflight and the OS exchange.
+        fs::rename(&path, &moved).unwrap();
+        fs::write(&path, b"external").unwrap();
+        let error = upgrade::exchange_and_verify(&path, &staged, source, &original).unwrap_err();
+        assert!(
+            error.to_string().contains("changed during replacement"),
+            "{error}"
+        );
+        drop(work);
+        let other = path.with_added_extension("upgrade").join("exchange.lbug");
+        assert_eq!(fs::read(&other).unwrap(), b"external");
+        assert_eq!(fs::read(&moved).unwrap(), b"original");
+        assert_eq!(fs::read(&path).unwrap(), b"upgraded");
+        let error = TagStore::load_project(&path).unwrap_err();
+        assert!(error.contains("interrupted"), "{error}");
+
+        // Even a missing live name must not trigger empty project creation.
+        fs::rename(&path, directory.join("saved.lbug")).unwrap();
+        let result = crate::project_storage::open_project_database(project.path(), None, None);
+        assert!(result.unwrap_err().contains("interrupted"));
+        assert!(!path.exists());
+        assert_eq!(fs::read(&other).unwrap(), b"external");
     }
 
     #[test]
