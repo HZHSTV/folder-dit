@@ -15,7 +15,19 @@ pub(super) fn prepare(path: &Path) -> Result<(), String> {
 }
 
 fn prepare_existing(path: &Path) -> Result<(), UpgradeError> {
-    let mut source = File::options().read(true).write(true).open(path)?;
+    let mut options = File::options();
+    options.read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        // Keep Rust's default delete sharing explicit. The source must stay
+        // locked and open while the final rename replaces its directory entry.
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    }
+    let mut source = options.open(path)?;
     let previous = storage_version(&mut source)?;
     let current = lbug::get_storage_version();
     if previous == current {
