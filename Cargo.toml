@@ -26,6 +26,10 @@ sha2 = "0.11"
 lbug = "=0.23.1"
 tempfile = "3"
 
+[dev-dependencies]
+# The graph upgrade test uses a real, compressed 0.22.3 database.
+flate2 = "1"
+
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false, features = ["font-kit", "windows-manifest"], optional = true }
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.12", default-features = false, features = ["font-kit", "runtime_shaders"], optional = true }

@@ -2105,6 +2105,7 @@ dependencies = [
  "chrono",
  "ctrlc",
  "eframe",
+ "flate2",
  "getrandom 0.4.3",
  "gpui-component",
  "gpui-kit-assets",
