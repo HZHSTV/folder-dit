@@ -39,7 +39,7 @@ Rust 包 `folder` 采用 MVC。视图负责渲染、纹理、控件状态和输�
 
 - [项目存储](src/project_storage.rs)打开 `.dit-folder/project.lbug`。已有本地数据具有优先权。无效文件或未来版本须保留并报错。只读扫描不得迁移设置。
 - 旧 SQLite 使用在线备份 API，包含已提交的 WAL。校验 SQLite 完整性和外键。迁移前备份并校验 TSV、SQLite 和旧 `dit-config.json`。保留原主目录中的旧数据库。新数据库采用原子发布且不得覆盖，发布后从最终路径重新加载。
-- [图数据库升级](src/tagging_graph/upgrade.rs)须锁定原库，发现待恢复数据立即停止。校验逐字节一致的备份，在独立副本上升级，重新打开后核对元数据、ID、版本、计数器和历史。先保留备份再原子替换。只读来源保持不变。更新引擎时验证旧格式测试样本和[恢复步骤](README.zh-CN.md#恢复旧版项目数据库)。
+- [图数据库升级](src/tagging_graph/upgrade.rs)须锁定原库，发现待恢复数据立即停止。校验逐字节一致的备份，在独立副本上升级，重新打开后核对元数据、ID、版本、计数器和历史。先保留备份再[交换文件](src/tagging_graph/exchange.rs)，清理前确认实际换出的文件与锁定的原库一致。存在待处理的 `.upgrade` 数据时禁止打开或重建项目。只读来源保持不变。更新引擎时验证旧格式测试样本和[恢复步骤](README.zh-CN.md#恢复旧版项目数据库)。
 - [TagStore](src/tagging.rs) 校验维度、无环标签树，以及每个素材在每个维度最多一个可选终点。祖先由终点推导。[图存储](src/tagging_graph.rs)共享句柄、检查过期版本并以事务保存。保留 `Media → Assigned → Tag → InDimension → Dimension` 和 `Tag → Parent → Tag`。保留[旧库规范化](src/tagging_sqlite.rs)及[模式测试](src/tagging_schema_tests.rs)。
 - 保留稳定 ID、可选字段和历史路径。删除素材时将历史引用置空并保留快照。数据库导入只读打开来源，替换标签数据和显示名称。导出包含这些映射。两者都不得改动原片。
 - [预设](src/preset.rs)使用有大小限制的第 2 版 JSON，兼容第 1 版。仅包含维度、层级、快捷键、顺序和选项。按维度名和完整标签路径匹配，保留本地 ID 和标记。完整校验后一次事务提交。导出不覆盖已有文件。省略保留的 Ctrl/Command+R/D/I/O 绑定，保留标签和普通字母绑定。

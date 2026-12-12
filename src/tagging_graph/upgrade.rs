@@ -8,6 +8,9 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek};
 use std::path::Path;
 
+#[path = "exchange.rs"]
+mod exchange;
+
 type UpgradeError = Box<dyn std::error::Error>;
 
 pub(super) fn prepare(path: &Path) -> Result<(), String> {
@@ -40,7 +43,7 @@ fn prepare_existing(path: &Path) -> Result<(), UpgradeError> {
     if previous > current {
         return Err("Project graph requires a newer version of Folder DIT".into());
     }
-    upgrade(path, &mut source, previous)
+    upgrade(path, source, previous)
 }
 
 // The engine serializes four magic bytes followed by a native uint64_t.
@@ -147,11 +150,11 @@ fn snapshot(path: &Path) -> Result<(TagStore, i64), UpgradeError> {
     Ok(read(&connection)?)
 }
 
-fn upgrade(path: &Path, source: &mut File, previous: u64) -> Result<(), UpgradeError> {
-    lock_source(source).map_err(|e| format!("Cannot lock the project for upgrade: {e}"))?;
+fn upgrade(path: &Path, mut source: File, previous: u64) -> Result<(), UpgradeError> {
+    lock_source(&source).map_err(|e| format!("Cannot lock the project for upgrade: {e}"))?;
     let original = source.metadata()?;
     source.rewind()?;
-    if storage_version(source)? != previous || !source_unchanged(path, source, &original)? {
+    if storage_version(&mut source)? != previous || !source_unchanged(path, &source, &original)? {
         return Err("Project graph changed before upgrade. Reopen the project.".into());
     }
     require_standalone(path)?;
@@ -161,7 +164,7 @@ fn upgrade(path: &Path, source: &mut File, previous: u64) -> Result<(), UpgradeE
         .tempdir_in(directory)?;
     let backup = work.path().join("original.lbug");
     source.rewind()?;
-    copy_verified_snapshot(source, &backup)?;
+    copy_verified_snapshot(&mut source, &backup)?;
     let (before, next_media) = snapshot(&backup)?;
 
     let staged = work.path().join("project.lbug");
@@ -202,21 +205,62 @@ fn upgrade(path: &Path, source: &mut File, previous: u64) -> Result<(), UpgradeE
     sync_directory(&backups)?;
     sync_directory(directory)?;
 
-    replace_if_unchanged(path, &staged, source, &original)?;
-    sync_directory(directory)?;
-    Ok(())
+    replace_if_unchanged(path, &staged, source, &original)
 }
 
 pub(super) fn replace_if_unchanged(
     path: &Path,
     staged: &Path,
-    source: &File,
+    source: File,
     original: &fs::Metadata,
 ) -> Result<(), UpgradeError> {
     require_standalone(path)?;
-    if !source_unchanged(path, source, original)? {
+    if !source_unchanged(path, &source, original)? {
         return Err("Project graph changed during upgrade. Reopen the project.".into());
     }
-    fs::rename(staged, path)?;
+    exchange_and_verify(path, staged, source, original)
+}
+
+// A writer can replace the directory entry after the last identity check.
+// Capture the file displaced by the operation itself outside TempDir cleanup.
+pub(super) fn exchange_and_verify(
+    path: &Path,
+    staged: &Path,
+    source: File,
+    original: &fs::Metadata,
+) -> Result<(), UpgradeError> {
+    let directory = path.parent().ok_or("Missing project graph directory")?;
+    let recovery = path.with_added_extension("upgrade");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(&recovery)?;
+    }
+    #[cfg(not(unix))]
+    fs::create_dir(&recovery)?;
+    sync_directory(directory)?;
+    let displaced = recovery.join("exchange.lbug");
+    if let Err(error) = exchange::replace(path, staged, &displaced) {
+        // An OS failure can leave one of the databases in recovery.
+        // Remove only an empty directory, never its contents.
+        let _ = fs::remove_dir(&recovery);
+        return Err(format!(
+            "Cannot exchange project databases: {error}. Keep any .upgrade directory for recovery."
+        )
+        .into());
+    }
+    sync_directory(&recovery)?;
+    sync_directory(directory)?;
+    if !source_unchanged(&displaced, &source, original)? {
+        return Err("Project graph changed during replacement. Preserve project.lbug and project.lbug.upgrade/exchange.lbug for recovery.".into());
+    }
+    require_standalone(path).map_err(|_| {
+        "Cannot confirm a clean exchange. Preserve the database, companion files and .upgrade directory for recovery."
+    })?;
+    // Only this verified old file may enter the disposable staging directory.
+    fs::rename(displaced, staged)?;
+    drop(source);
+    fs::remove_dir(&recovery)?;
+    sync_directory(directory)?;
     Ok(())
 }

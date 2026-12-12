@@ -124,11 +124,12 @@ Back up original media and project metadata separately. Keep the whole `.dit-fol
 
 Close the previous app before opening a project with this version. LadybugDB 0.23.1 can upgrade a database even if you make no edits. Folder DIT verifies a SHA-256 copy and checks the metadata in a separate upgraded copy before replacing the original. It keeps the old database under `.dit-folder/backups/project-before-upgrade-v49-*.lbug` for projects from 0.22.3. Leave room for both copies. The backup name includes the upgrade time in UTC.
 
-If the app reports pending recovery, keep the database and its companion files together. Open and close the project in the previous app first. If the backup fails, check free space and write access before retrying.
+- For pending recovery in the old format, keep the database and companion files together. Open and close the project in the previous app first. For backup failures, check free space and write access.
+- If `project.lbug.upgrade/` remains after all instances quit, the app blocks reopening. Preserve the entire `.dit-folder` directory. Either `project.lbug` or `project.lbug.upgrade/exchange.lbug` may contain newer edits. Compare copies before choosing a version. Never delete the recovery folder to bypass this check.
 
 To return to the previous app, use the backup made just before this project was upgraded.
 
-1. Quit every instance. Move the current `project.lbug` and all `project.lbug.*` files together to a safe folder outside the project.
+1. Quit every instance. Move the current `project.lbug` (if present) and all `project.lbug.*` files and folders together to a safe folder outside the project.
 2. **Copy** the pre-upgrade backup to `.dit-folder/project.lbug`. Keep the backup itself.
 3. Reopen the project in the previous app and check the labels and dates. This restores metadata as of the backup. Later edits are absent and file moves stay in effect.
 
