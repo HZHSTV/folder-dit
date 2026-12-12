@@ -14,7 +14,7 @@ pub(super) fn prepare(path: &Path) -> Result<(), String> {
     prepare_existing(path).map_err(|error| format!("Cannot prepare project graph: {error}"))
 }
 
-fn prepare_existing(path: &Path) -> Result<(), UpgradeError> {
+pub(super) fn open_source(path: &Path) -> io::Result<File> {
     let mut options = File::options();
     options.read(true).write(true);
     #[cfg(windows)]
@@ -27,7 +27,11 @@ fn prepare_existing(path: &Path) -> Result<(), UpgradeError> {
         // locked and open while the final rename replaces its directory entry.
         options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
     }
-    let mut source = options.open(path)?;
+    options.open(path)
+}
+
+fn prepare_existing(path: &Path) -> Result<(), UpgradeError> {
+    let mut source = open_source(path)?;
     let previous = storage_version(&mut source)?;
     let current = lbug::get_storage_version();
     if previous == current {
@@ -53,7 +57,7 @@ fn storage_version(source: &mut File) -> Result<u64, UpgradeError> {
 }
 
 #[cfg(unix)]
-fn lock_source(source: &File) -> io::Result<()> {
+pub(super) fn lock_source(source: &File) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     // Match the engine's whole-file POSIX record lock. flock(2) is independent
     // of it on Linux. Hold the descriptor through publication.
@@ -72,7 +76,7 @@ fn lock_source(source: &File) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn lock_source(source: &File) -> io::Result<()> {
+pub(super) fn lock_source(source: &File) -> io::Result<()> {
     source.try_lock().map_err(Into::into)
 }
 
@@ -91,7 +95,7 @@ fn file_identity(file: &File) -> io::Result<(u64, [u8; 16])> {
             file.as_raw_handle(),
             FileIdInfo,
             (&raw mut info).cast(),
-            size_of::<FILE_ID_INFO>() as u32,
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
         )
     };
     if success == 0 {

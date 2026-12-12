@@ -700,12 +700,8 @@ mod tests {
         let staged = directory.path().join("staged.lbug");
         fs::write(&path, b"original").unwrap();
         fs::write(&staged, b"upgraded").unwrap();
-        let source = fs::File::options()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .unwrap();
-        source.try_lock().unwrap();
+        let source = upgrade::open_source(&path).unwrap();
+        upgrade::lock_source(&source).unwrap();
         let original = source.metadata().unwrap();
 
         // Another application restores a different file at the project path.
