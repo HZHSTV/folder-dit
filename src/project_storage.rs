@@ -14,6 +14,16 @@ pub fn project_database_path(project_root: &Path) -> PathBuf {
     project_root.join(".dit-folder").join("project.lbug")
 }
 
+/// A failed replacement can leave either name holding the newer graph.
+/// Never create an empty project or repeat legacy migration over that state.
+pub(crate) fn check_upgrade_recovery(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path.with_added_extension("upgrade")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+        Ok(_) => Err("Graph upgrade in progress or interrupted. Close other instances. If this persists, preserve the database, its .upgrade directory and backups for recovery.".into()),
+    }
+}
+
 /// Open the authoritative local database or create it from a checked snapshot.
 /// Legacy databases remain untouched recovery sources; future opens use only
 /// the published local database. Never copy a live SQLite database as a file.
@@ -23,6 +33,7 @@ pub fn open_project_database(
     legacy_tsv: Option<&Path>,
 ) -> Result<(PathBuf, TagStore), String> {
     let destination = project_database_path(project_root);
+    check_upgrade_recovery(&destination)?;
     if destination
         .try_exists()
         .map_err(|error| error.to_string())?
@@ -95,6 +106,7 @@ pub fn open_project_database(
         .open(&staged_graph)
         .and_then(|file| file.sync_all())
         .map_err(|e| e.to_string())?;
+    check_upgrade_recovery(&destination)?;
     match crate::file_ops::publish_file_without_overwrite(&staged_graph, &destination) {
         Ok(()) => {
             sync_directory(directory)?;
@@ -147,7 +159,7 @@ fn resolve_legacy_tsv(path: Option<&Path>) -> Result<Option<PathBuf>, String> {
     Ok(None)
 }
 
-fn unique_path(directory: &Path, prefix: &str, extension: &str) -> PathBuf {
+pub(crate) fn unique_path(directory: &Path, prefix: &str, extension: &str) -> PathBuf {
     loop {
         let path = directory.join(format!(
             "{prefix}-{}-{}.{extension}",
@@ -357,7 +369,7 @@ fn make_standalone(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn sync_directory(path: &Path) -> Result<(), String> {
+pub(crate) fn sync_directory(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     fs::File::open(path)
         .and_then(|directory| directory.sync_all())

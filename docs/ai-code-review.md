@@ -1,27 +1,17 @@
 # AI code review
 
-[English](ai-code-review.md) | [简体中文](ai-code-review.zh-CN.md)
+[English](ai-code-review.md) | [简体中文](ai-code-review.zh-CN.md) · [Repository guide](../AGENTS.md)
 
-`.github/copilot-instructions.md` guides Copilot to find actionable regressions in fewer review rounds. It supplements the repository context in `AGENTS.md`.
+Keep review criteria in [Copilot instructions](../.github/copilot-instructions.md). They cover evidence, scope, high-risk changes and follow-up reviews. Use the [verification table](development.md#choose-checks-by-change) to reproduce findings locally.
 
-## Review behavior
+## Review a pull request
 
-- Make the initial review comprehensive: inspect the actual PR diff and trace changed behavior through callers, validation, persistence and tests.
-- Verify each finding against surrounding guards and intended behavior. Include the triggering scenario and affected code; group instances with the same root cause.
-- Prioritize correctness, security, data preservation and concrete user-facing failures. Omit cosmetic suggestions and unrelated pre-existing issues.
-- On follow-up, use the prior reviewed commit and existing threads when available. Check the intervening changes and earlier fixes, including behavior affected in unchanged code. Avoid duplicate findings unless the issue persists or regresses.
-- Keep the repository's highest-risk boundaries explicit: controller-owned mutations, tag identity and assignments, owner/guest permissions, revision guards, subprocess cleanup and source preservation.
+1. Confirm the base and head commits. Trace each changed behavior through its callers, persistence and tests.
+2. For each finding, reproduce the trigger or explain the failure from the code. Group instances by root cause. Record the fix and the check that covers it.
+3. On later pushes, verify existing threads against the new head and inspect the intervening changes. Read review summaries as well as inline comments. If history is missing, review the complete diff and say so.
 
-## Copilot integration
+## Configure the reviewer
 
-GitHub's current documentation says Copilot reads instructions from the PR head branch. Keep the instruction file on branches that should use it. If guidance is not applied, check **Settings → Copilot → Code review → Use custom instructions when reviewing pull requests**.
+Follow GitHub’s guides for [custom instructions](https://docs.github.com/en/copilot/tutorials/customize-code-review) and [review settings](https://docs.github.com/en/copilot/how-tos/copilot-on-github/set-up-copilot/configure-code-review). Check the instructions on the PR branch and the repository settings when a review misses them. Review effort, automatic requests, billing and branch protection are configured separately.
 
-GitHub supports **Lite**, **Balanced** and **Max** review effort, subject to repository and organization limits. Higher effort consumes more AI credits and may use more Actions minutes. Automatic reviews on new pushes may be enabled by personal settings or branch rulesets; those settings are independent of this file.
-
-This document describes repository review guidance. It does not change hosted effort, billing, automatic-review triggers, approvals or branch protection. Instructions guide model behavior; they cannot guarantee incremental review, enforce a hard round cap, or install Anthropic's reviewer engine. Evaluate the result using confirmed defects, repeated or rejected findings, review rounds and regressions—not comment count alone.
-
-## References
-
-- [Anthropic: Solving code review at Anthropic](https://claude.dev/blog/solving-code-review-at-anthropic/) — the AI review principles adapted here: verified findings, root-cause grouping and focused follow-up.
-- [GitHub: Customizing Copilot code review](https://docs.github.com/en/copilot/tutorials/customize-code-review) — supported instruction files and limitations.
-- [GitHub: Configuring Copilot code review](https://docs.github.com/en/copilot/how-tos/copilot-on-github/set-up-copilot/configure-code-review) — effort levels and automatic-review settings.
+The [review principles](https://claude.dev/blog/solving-code-review-at-anthropic/) behind this guidance favor verified defects and focused follow-up. Track confirmed regressions, duplicate findings and review rounds when adjusting the instructions.

@@ -23,6 +23,7 @@ ESSENTIAL_TESTS = [
     "project_storage::tests::",
     "tagging::graph::tests::",
     "media_identity::tests::",
+    "file_ops::tests::publication_preserves_both_files_on_collision",
     "file_ops::tests::moves_refuse_collisions_and_remove_source_only_on_success",
     "file_ops::tests::native_hash_detects_same_size_corruption_and_cleans_only_its_output",
     "file_ops::tests::cancelled_moves_preserve_source_and_existing_destination",

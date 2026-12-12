@@ -1,6 +1,6 @@
 # Code review guidance
 
-Use `AGENTS.md` for the architecture, intentional behavior and verification commands. The goal is to catch regressions in fewer review rounds, without relaxing correctness or security.
+Use [AGENTS.md](../AGENTS.md) for architecture and intended behavior. Choose verification commands from the [development guide](../docs/development.md#choose-checks-by-change).
 
 ## Scope and evidence
 

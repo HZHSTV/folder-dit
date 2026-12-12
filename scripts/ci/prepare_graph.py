@@ -11,12 +11,12 @@ import tempfile
 import urllib.request
 import zipfile
 
-VERSION = "0.22.3"
-# Digests published on LadybugDB/ladybug's v0.22.3 GitHub release.
+VERSION = "0.23.1"
+# Digests published on the matching LadybugDB/ladybug GitHub release.
 ASSETS = {
-    ("macos", "arm64"): ("liblbug-static-osx-arm64.tar.gz", "9a6e6903ed36ad58fbc31412cf4aae6d269b90219137a8e29b47472a89c350c8"),
-    ("windows", "x86_64"): ("liblbug-static-windows-x86_64.zip", "341bbf49e849ca290da820e56c208593523f0ab00ac5cde9ccf17a74f209f341"),
-    ("linux", "x86_64"): ("liblbug-static-linux-x86_64-compat.tar.gz", "269bdde6173a35ba4a4e885ac187c37965df2becdbc4a48311651d3654f0e07a"),
+    ("macos", "arm64"): ("liblbug-static-osx-arm64.tar.gz", "eded81f952d251e092fdf6b486f2db98db7e369a0731755166b7c9f2b0befb01"),
+    ("windows", "x86_64"): ("liblbug-static-windows-x86_64.zip", "673be537a31fd831c8e74719b24ea34055cc3fdbaed96fd78e2efdd94bf581a0"),
+    ("linux", "x86_64"): ("liblbug-static-linux-x86_64-compat.tar.gz", "e7d0d5962a20cecadb6dd6474c49f0003e6f9af72d347e2b3d2c7cf760b7a510"),
 }
 
 
