@@ -676,6 +676,23 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_replaces_the_graph_while_an_open_reader_retains_the_original_bytes() {
+        use std::io::Read;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("project.lbug");
+        let original = old_graph(&path);
+        let mut reader = fs::File::open(&path).unwrap();
+
+        // Keep a second handle open through publication, including on Windows.
+        upgrade::prepare(&path).unwrap();
+        let mut retained = Vec::new();
+        reader.read_to_end(&mut retained).unwrap();
+        assert_eq!(retained, original);
+        let current = lbug::get_storage_version().to_le_bytes();
+        assert_eq!(fs::read(&path).unwrap()[4..12], current);
+    }
+
+    #[test]
     fn upgrade_requires_a_standalone_graph_and_preserves_recovery_files() {
         for suffix in ["wal", "wal.checkpoint", "shadow", "pinned.tmp"] {
             let directory = tempfile::tempdir().unwrap();
