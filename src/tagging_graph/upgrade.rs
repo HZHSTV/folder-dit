@@ -76,6 +76,56 @@ fn lock_source(source: &File) -> io::Result<()> {
     source.try_lock().map_err(Into::into)
 }
 
+#[cfg(windows)]
+fn file_identity(file: &File) -> io::Result<(u64, [u8; 16])> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+    // The older 64-bit file index is not unique on ReFS.
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: The borrowed handle lives through this synchronous call and the
+    // output buffer has the type and size required by FileIdInfo.
+    let success = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if success == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((info.VolumeSerialNumber, info.FileId.Identifier))
+}
+
+fn source_unchanged(path: &Path, source: &File, original: &fs::Metadata) -> io::Result<bool> {
+    if !same_snapshot(original, &source.metadata()?) {
+        return Ok(false);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        };
+        // Inspect the entry that rename will replace, without following a link.
+        let current = File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        Ok(same_snapshot(original, &current.metadata()?)
+            && file_identity(source)? == file_identity(&current)?)
+    }
+    #[cfg(not(windows))]
+    {
+        // same_snapshot checks device and inode on Unix. Opening and closing
+        // another handle here would drop our POSIX record lock.
+        Ok(same_snapshot(original, &fs::symlink_metadata(path)?))
+    }
+}
+
 fn require_standalone(path: &Path) -> Result<(), UpgradeError> {
     for suffix in ["wal", "wal.checkpoint", "shadow", "pinned.tmp"] {
         if path.with_added_extension(suffix).try_exists()? {
@@ -97,9 +147,7 @@ fn upgrade(path: &Path, source: &mut File, previous: u64) -> Result<(), UpgradeE
     lock_source(source).map_err(|e| format!("Cannot lock the project for upgrade: {e}"))?;
     let original = source.metadata()?;
     source.rewind()?;
-    if storage_version(source)? != previous
-        || !same_snapshot(&original, &fs::symlink_metadata(path)?)
-    {
+    if storage_version(source)? != previous || !source_unchanged(path, source, &original)? {
         return Err("Project graph changed before upgrade. Reopen the project.".into());
     }
     require_standalone(path)?;
@@ -150,11 +198,21 @@ fn upgrade(path: &Path, source: &mut File, previous: u64) -> Result<(), UpgradeE
     sync_directory(&backups)?;
     sync_directory(directory)?;
 
+    replace_if_unchanged(path, &staged, source, &original)?;
+    sync_directory(directory)?;
+    Ok(())
+}
+
+pub(super) fn replace_if_unchanged(
+    path: &Path,
+    staged: &Path,
+    source: &File,
+    original: &fs::Metadata,
+) -> Result<(), UpgradeError> {
     require_standalone(path)?;
-    if !same_snapshot(&original, &fs::symlink_metadata(path)?) {
+    if !source_unchanged(path, source, original)? {
         return Err("Project graph changed during upgrade. Reopen the project.".into());
     }
     fs::rename(staged, path)?;
-    sync_directory(directory)?;
     Ok(())
 }

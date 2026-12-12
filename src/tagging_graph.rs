@@ -693,6 +693,46 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_preserves_a_replacement_with_the_same_size_and_timestamp() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("project.lbug");
+        let displaced = directory.path().join("original.lbug");
+        let staged = directory.path().join("staged.lbug");
+        fs::write(&path, b"original").unwrap();
+        fs::write(&staged, b"upgraded").unwrap();
+        let source = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        source.try_lock().unwrap();
+        let original = source.metadata().unwrap();
+
+        // Another application restores a different file at the project path.
+        fs::rename(&path, &displaced).unwrap();
+        fs::write(&path, b"replaced").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(original.modified().unwrap())
+            .unwrap();
+        let current = fs::metadata(&path).unwrap();
+        assert_eq!(current.len(), original.len());
+        assert_eq!(current.modified().unwrap(), original.modified().unwrap());
+
+        let error = upgrade::replace_if_unchanged(&path, &staged, &source, &original).unwrap_err();
+        assert!(
+            error.to_string().contains("changed during upgrade"),
+            "{error}"
+        );
+        drop(source);
+        assert_eq!(fs::read(&path).unwrap(), b"replaced");
+        assert_eq!(fs::read(&displaced).unwrap(), b"original");
+        assert_eq!(fs::read(&staged).unwrap(), b"upgraded");
+    }
+
+    #[test]
     fn upgrade_requires_a_standalone_graph_and_preserves_recovery_files() {
         for suffix in ["wal", "wal.checkpoint", "shadow", "pinned.tmp"] {
             let directory = tempfile::tempdir().unwrap();
