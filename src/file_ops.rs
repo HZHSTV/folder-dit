@@ -228,17 +228,42 @@ fn copy_file_native_with_verifier(
     cancelled: &AtomicBool,
     verify: impl FnOnce(&Path, &[u8; 32], u64, &AtomicBool) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
+    check_copy_cancelled(cancelled)?;
+    let mut source_options = fs::OpenOptions::new();
+    source_options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        source_options.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
+    }
+    let mut input = source_options.open(source)?;
+    copy_open_file(&mut input, destination, options, cancelled, verify)
+}
+
+/// Use the caller's locked handle throughout the copy. Opening and closing a
+/// second descriptor for the same file would release its POSIX record lock.
+pub(crate) fn copy_verified_snapshot(
+    input: &mut fs::File,
+    destination: &Path,
+) -> std::io::Result<()> {
+    copy_open_file(
+        input,
+        destination,
+        CopyOptions { verify_hash: true },
+        &AtomicBool::new(false),
+        verification::verify,
+    )
+}
+
+fn copy_open_file(
+    input: &mut fs::File,
+    destination: &Path,
+    options: CopyOptions,
+    cancelled: &AtomicBool,
+    verify: impl FnOnce(&Path, &[u8; 32], u64, &AtomicBool) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let mut destination_created = false;
     let result = (|| {
-        check_copy_cancelled(cancelled)?;
-        let mut source_options = fs::OpenOptions::new();
-        source_options.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            source_options.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
-        }
-        let mut input = source_options.open(source)?;
         let source_metadata = input.metadata()?;
         if !source_metadata.is_file() {
             return Err(std::io::Error::new(
@@ -252,7 +277,7 @@ fn copy_file_native_with_verifier(
             .create_new(true)
             .open(destination)?;
         destination_created = true;
-        let hash = copy_contents(&mut input, &mut output, options.verify_hash, cancelled)?;
+        let hash = copy_contents(input, &mut output, options.verify_hash, cancelled)?;
         check_copy_cancelled(cancelled)?;
         let mut times = fs::FileTimes::new();
         if let Ok(modified) = source_metadata.modified() {

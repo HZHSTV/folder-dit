@@ -24,10 +24,11 @@ fn execute(
 }
 
 fn query(connection: &Connection<'_>, query: &str) -> Result<Vec<Vec<Value>>, String> {
-    Ok(connection
+    connection
         .query(query)
         .map_err(|e| e.to_string())?
-        .collect())
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())
 }
 
 fn text(value: &Value) -> Result<String, String> {

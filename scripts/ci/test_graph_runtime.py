@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import tarfile
+import tomllib
 import zipfile
 
 import prepare_graph
@@ -15,6 +16,16 @@ import graph_runtime
 
 
 class GraphRuntimeTests(unittest.TestCase):
+    def test_native_library_matches_the_exact_cargo_pin(self):
+        root = Path(__file__).resolve().parents[2]
+        manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+        lock = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["dependencies"]["lbug"], f"={prepare_graph.VERSION}")
+        self.assertEqual(
+            [p["version"] for p in lock["package"] if p["name"] == "lbug"],
+            [prepare_graph.VERSION],
+        )
+
     def test_windows_requires_both_libraries_and_includes_license(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

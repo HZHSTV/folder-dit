@@ -97,7 +97,7 @@ fn fingerprint_item(item: &MediaItem) -> Result<MediaFingerprint, String> {
     })
 }
 
-fn same_snapshot(left: &Metadata, right: &Metadata) -> bool {
+pub(crate) fn same_snapshot(left: &Metadata, right: &Metadata) -> bool {
     if left.len() != right.len() || left.modified().ok() != right.modified().ok() {
         return false;
     }
