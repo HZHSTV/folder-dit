@@ -17,23 +17,13 @@ pub(super) fn prepare(path: &Path) -> Result<(), String> {
     prepare_existing(path).map_err(|error| format!("Cannot prepare project graph: {error}"))
 }
 
-// Both handles must allow the source to stay open and locked through the
-// identity probes and replacement. Keep Rust's default sharing explicit.
-#[cfg(windows)]
-const UPGRADE_SHARE_MODE: u32 = {
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    };
-    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
-};
-
 pub(super) fn open_source(path: &Path) -> io::Result<File> {
     let mut options = File::options();
     options.read(true).write(true);
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(UPGRADE_SHARE_MODE);
+        options.share_mode(super::file_id::SHARE_MODE);
     }
     options.open(path)
 }
@@ -88,48 +78,16 @@ pub(super) fn lock_source(source: &File) -> io::Result<()> {
     source.try_lock().map_err(Into::into)
 }
 
-#[cfg(windows)]
-fn file_identity(file: &File) -> io::Result<(u64, [u8; 16])> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
-    };
-    // The older 64-bit file index is not unique on ReFS.
-    let mut info = FILE_ID_INFO::default();
-    // SAFETY: The borrowed handle lives through this synchronous call and the
-    // output buffer has the type and size required by FileIdInfo.
-    let success = unsafe {
-        GetFileInformationByHandleEx(
-            file.as_raw_handle(),
-            FileIdInfo,
-            (&raw mut info).cast(),
-            std::mem::size_of::<FILE_ID_INFO>() as u32,
-        )
-    };
-    if success == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok((info.VolumeSerialNumber, info.FileId.Identifier))
-}
-
 fn source_unchanged(path: &Path, source: &File, original: &fs::Metadata) -> io::Result<bool> {
     if !same_snapshot(original, &source.metadata()?) {
         return Ok(false);
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        };
-        // Inspect the entry that rename will replace, without following a link.
-        let current = File::options()
-            .share_mode(UPGRADE_SHARE_MODE)
-            .access_mode(FILE_READ_ATTRIBUTES)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
+        use super::file_id::{from_handle, open_entry};
+        let current = open_entry(path)?;
         Ok(same_snapshot(original, &current.metadata()?)
-            && file_identity(source)? == file_identity(&current)?)
+            && from_handle(source)? == from_handle(&current)?)
     }
     #[cfg(not(windows))]
     {
@@ -141,8 +99,11 @@ fn source_unchanged(path: &Path, source: &File, original: &fs::Metadata) -> io::
 
 fn require_standalone(path: &Path) -> Result<(), UpgradeError> {
     for suffix in ["wal", "wal.checkpoint", "shadow", "pinned.tmp"] {
-        if path.with_added_extension(suffix).try_exists()? {
-            return Err("Pending graph recovery. Open and close the project in the previous app before upgrading. Keep the database and its sidecars together.".into());
+        // Even a dangling link reserves a recovery name. Only a missing entry is safe.
+        match fs::symlink_metadata(path.with_added_extension(suffix)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+            Ok(_) => return Err("Pending graph recovery. Open and close the project in the previous app before upgrading. Keep the database and its sidecars together.".into()),
         }
     }
     Ok(())

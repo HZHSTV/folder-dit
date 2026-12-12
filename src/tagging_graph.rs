@@ -5,11 +5,14 @@ use super::*;
 use lbug::{Connection, Database, SystemConfig, Value};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+#[path = "tagging_graph/file_id.rs"]
+mod file_id;
 #[path = "tagging_graph/upgrade.rs"]
 mod upgrade;
 
 pub(super) struct GraphDatabase {
     database: Mutex<Database>,
+    file_id: file_id::FileId,
     readonly: bool,
 }
 
@@ -104,15 +107,53 @@ fn handles() -> Result<std::sync::MutexGuard<'static, Handles>, String> {
         .map_err(|_| "Graph handle lock failed".to_owned())
 }
 
+const REPLACED: &str = "Project database changed on disk. Close the project and reopen it.";
+
+impl GraphDatabase {
+    fn lock_for(&self, path: &Path) -> Result<std::sync::MutexGuard<'_, Database>, String> {
+        let database = self.database.lock().map_err(|_| "Graph lock failed")?;
+        // The path may have changed while waiting for another transaction.
+        if file_id::at(&database_identity(path)?).map_err(|e| e.to_string())? != self.file_id {
+            return Err(REPLACED.into());
+        }
+        Ok(database)
+    }
+}
+
+// A name can be reused while the engine still holds the original file.
+// Also reject a second name for a live file before probing its header.
+fn registered(handles: &Handles, path: &Path) -> Result<Option<Arc<GraphDatabase>>, String> {
+    if handles.is_empty() {
+        return Ok(None);
+    }
+    let live = handles.get(path).and_then(Weak::upgrade);
+    let current = match file_id::at(path) {
+        Ok(id) => id,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && live.is_none() => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    if let Some(handle) = live {
+        if handle.file_id != current {
+            return Err(REPLACED.into());
+        }
+        return Ok(Some(handle));
+    }
+    if handles
+        .values()
+        .filter_map(Weak::upgrade)
+        .any(|handle| handle.file_id == current)
+    {
+        return Err("Project database is already open under another path.".into());
+    }
+    Ok(None)
+}
+
 pub(super) fn is_legacy_sqlite(path: &Path) -> Result<bool, String> {
     use std::io::Read;
     // Closing any other descriptor for a locked file releases the process's
     // POSIX record lock. Serialize probes with upgrades and skip live graphs.
     let handles = handles()?;
-    if handles
-        .get(&database_identity(path)?)
-        .is_some_and(|h| h.strong_count() > 0)
-    {
+    if registered(&handles, &database_identity(path)?)?.is_some() {
         return Ok(false);
     }
     let mut header = [0u8; 16];
@@ -128,11 +169,11 @@ fn open(path: &Path, readonly: bool, create: bool) -> Result<Arc<GraphDatabase>,
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let identity = database_identity(path)?;
     let mut handles = handles()?;
+    let identity = database_identity(path)?;
     crate::project_storage::check_upgrade_recovery(path)?;
     handles.retain(|_, handle| handle.strong_count() > 0);
-    if let Some(handle) = handles.get(&identity).and_then(Weak::upgrade) {
+    if let Some(handle) = registered(&handles, &identity)? {
         if !readonly && handle.readonly {
             return Err("Project graph is open read-only".into());
         }
@@ -146,7 +187,17 @@ fn open(path: &Path, readonly: bool, create: bool) -> Result<Arc<GraphDatabase>,
         upgrade::prepare(path)?;
         crate::project_storage::check_upgrade_recovery(path)?;
     }
+    // A successful upgrade changes the file ID, so capture it after preparation.
+    let before = if new {
+        None
+    } else {
+        Some(file_id::at(&identity).map_err(|e| e.to_string())?)
+    };
     let database = open_database(path, readonly)?;
+    let file_id = file_id::at(&identity).map_err(|e| e.to_string())?;
+    if before.is_some_and(|id| id != file_id) || database_identity(path)? != identity {
+        return Err(REPLACED.into());
+    }
     if new {
         let c = Connection::new(&database).map_err(|e| e.to_string())?;
         transaction(&c, || {
@@ -171,6 +222,7 @@ fn open(path: &Path, readonly: bool, create: bool) -> Result<Arc<GraphDatabase>,
     }
     let handle = Arc::new(GraphDatabase {
         database: Mutex::new(database),
+        file_id,
         readonly,
     });
     handles.insert(identity, Arc::downgrade(&handle));
@@ -301,10 +353,7 @@ fn read(c: &Connection<'_>) -> Result<(TagStore, i64), String> {
 
 pub(super) fn load(path: &Path, readonly: bool) -> Result<TagStore, String> {
     let handle = open(path, readonly, false)?;
-    let database = handle
-        .database
-        .lock()
-        .map_err(|_| "Graph database lock failed")?;
+    let database = handle.lock_for(path)?;
     let c = Connection::new(&database).map_err(|e| e.to_string())?;
     let (mut store, _) = read(&c)?;
     store.database_origin = Some(database_identity(path)?);
@@ -315,10 +364,7 @@ pub(super) fn load(path: &Path, readonly: bool) -> Result<TagStore, String> {
 pub(super) fn save(source: &TagStore, path: &Path) -> Result<TagStore, String> {
     source.validate()?;
     let handle = open(path, false, true)?;
-    let database = handle
-        .database
-        .lock()
-        .map_err(|_| "Graph database lock failed")?;
+    let database = handle.lock_for(path)?;
     let c = Connection::new(&database).map_err(|e| e.to_string())?;
     let identity = database_identity(path)?;
     let mut result = transaction(&c, || {
@@ -545,7 +591,7 @@ pub(super) fn log_operation(
 ) -> Result<i64, String> {
     check_status(status)?;
     let handle = open(path, false, false)?;
-    let database = handle.database.lock().map_err(|_| "Graph lock failed")?;
+    let database = handle.lock_for(path)?;
     let c = Connection::new(&database).map_err(|e| e.to_string())?;
     transaction(&c, || {
         let (store, _) = read(&c)?;
@@ -584,7 +630,7 @@ pub(super) fn update_operation(
 ) -> Result<(), String> {
     check_status(status)?;
     let handle = open(path, false, false)?;
-    let database = handle.database.lock().map_err(|_| "Graph lock failed")?;
+    let database = handle.lock_for(path)?;
     let c = Connection::new(&database).map_err(|e| e.to_string())?;
     transaction(&c, || {
         let (mut store, _) = read(&c)?;
@@ -766,6 +812,59 @@ mod tests {
         assert!(result.unwrap_err().contains("interrupted"));
         assert!(!path.exists());
         assert_eq!(fs::read(&other).unwrap(), b"external");
+    }
+
+    #[test]
+    fn a_live_graph_handle_cannot_follow_a_replaced_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("project.lbug");
+        let moved = directory.path().join("moved.lbug");
+        TagStore::default().save_project(&path).unwrap();
+        let active = TagStore::load_project(&path).unwrap();
+        let reader = TagStore::load_project_readonly(&path).unwrap();
+        assert!(Arc::ptr_eq(
+            active.graph.as_ref().unwrap(),
+            reader.graph.as_ref().unwrap()
+        ));
+        drop(reader);
+
+        fs::rename(&path, &moved).unwrap();
+        let replacement = old_graph(&path);
+        assert!(matches!(
+            active.graph.as_ref().unwrap().lock_for(&path),
+            Err(error) if error == REPLACED
+        ));
+        assert_eq!(
+            TagStore::load_project_readonly(&path).unwrap_err(),
+            REPLACED
+        );
+        assert_eq!(TagStore::load_project(&path).unwrap_err(), REPLACED);
+        assert_eq!(active.save_project(&path).unwrap_err(), REPLACED);
+        // Opening a second descriptor by the renamed path could release the lock.
+        let alias = TagStore::load_project_readonly(&moved).unwrap_err();
+        assert!(alias.contains("another path"), "{alias}");
+        drop(active);
+        assert_eq!(fs::read(&path).unwrap(), replacement);
+        assert!(!directory.path().join("backups").exists());
+        let imported = TagStore::load_project_readonly(&path).unwrap();
+        assert_eq!(imported.manual_dates[Path::new("clip.mov")], "20260102");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_recovery_link_blocks_the_upgrade() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("project.lbug");
+        let bytes = old_graph(&path);
+        let recovery = path.with_added_extension("wal");
+        let target = directory.path().join("offline.wal");
+        std::os::unix::fs::symlink(&target, &recovery).unwrap();
+        let error = TagStore::load_project(&path).unwrap_err();
+        assert!(error.contains("previous app"), "{error}");
+        assert_eq!(fs::read_link(&recovery).unwrap(), target);
+        assert!(!target.exists());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(!directory.path().join("backups").exists());
     }
 
     #[test]
