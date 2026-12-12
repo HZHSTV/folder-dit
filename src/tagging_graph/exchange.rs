@@ -5,17 +5,22 @@ use std::path::Path;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) fn replace(path: &Path, staged: &Path, displaced: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    use crate::file_ops::exchange_files;
+
+    // The private recovery directory is newly reserved by this upgrader.
+    std::fs::rename(staged, displaced)?;
+    exchange_files(path, displaced)
+}
+
+#[cfg(target_os = "linux")]
+fn exchange_files(path: &Path, displaced: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
     let live = CString::new(path.as_os_str().as_bytes())?;
     let other = CString::new(displaced.as_os_str().as_bytes())?;
-    // The private recovery directory is newly reserved by this upgrader.
-    std::fs::rename(staged, displaced)?;
     // SAFETY: Both C strings are valid for the synchronous exchange call.
-    #[cfg(target_os = "macos")]
-    let result = unsafe { libc::renamex_np(live.as_ptr(), other.as_ptr(), libc::RENAME_SWAP) };
-    #[cfg(target_os = "linux")]
     let result = unsafe {
         libc::syscall(
             libc::SYS_renameat2,
