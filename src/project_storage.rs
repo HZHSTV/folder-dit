@@ -147,7 +147,7 @@ fn resolve_legacy_tsv(path: Option<&Path>) -> Result<Option<PathBuf>, String> {
     Ok(None)
 }
 
-fn unique_path(directory: &Path, prefix: &str, extension: &str) -> PathBuf {
+pub(crate) fn unique_path(directory: &Path, prefix: &str, extension: &str) -> PathBuf {
     loop {
         let path = directory.join(format!(
             "{prefix}-{}-{}.{extension}",
@@ -357,7 +357,7 @@ fn make_standalone(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn sync_directory(path: &Path) -> Result<(), String> {
+pub(crate) fn sync_directory(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     fs::File::open(path)
         .and_then(|directory| directory.sync_all())

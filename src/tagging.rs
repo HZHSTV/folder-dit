@@ -177,11 +177,7 @@ impl TagStore {
         graph::load(path, false)
     }
     pub fn load_project_readonly(path: &Path) -> Result<Self, String> {
-        use std::io::Read;
-        let mut header = [0u8; 16];
-        let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
-        let size = file.read(&mut header).map_err(|e| e.to_string())?;
-        if size == 16 && &header == b"SQLite format 3\0" {
+        if graph::is_legacy_sqlite(path)? {
             Self::load_sqlite_readonly(path)
         } else {
             graph::load(path, true)

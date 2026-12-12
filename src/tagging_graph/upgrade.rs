@@ -1,0 +1,148 @@
+//! A writable LadybugDB open can change the on-disk format at the next
+//! checkpoint, even without user edits. Only let it upgrade a private copy.
+use super::{Connection, TagStore, open_database, read, rows};
+use crate::file_ops::{copy_verified_snapshot, publish_file_without_overwrite};
+use crate::media_identity::same_snapshot;
+use crate::project_storage::{sync_directory, unique_path};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek};
+use std::path::Path;
+
+type UpgradeError = Box<dyn std::error::Error>;
+
+pub(super) fn prepare(path: &Path) -> Result<(), String> {
+    prepare_existing(path).map_err(|error| format!("Cannot prepare project graph: {error}"))
+}
+
+fn prepare_existing(path: &Path) -> Result<(), UpgradeError> {
+    let mut source = File::options().read(true).write(true).open(path)?;
+    let previous = storage_version(&mut source)?;
+    let current = lbug::get_storage_version();
+    if previous == current {
+        return Ok(());
+    }
+    if previous > current {
+        return Err("Project graph requires a newer version of Folder DIT".into());
+    }
+    upgrade(path, &mut source, previous)
+}
+
+// The engine serializes four magic bytes followed by a native uint64_t.
+// All supported targets use little-endian storage.
+fn storage_version(source: &mut File) -> Result<u64, UpgradeError> {
+    let mut magic = [0; 4];
+    source.read_exact(&mut magic)?;
+    if &magic != b"LBUG" {
+        return Err("Invalid project graph header".into());
+    }
+    let mut version = [0; 8];
+    source.read_exact(&mut version)?;
+    Ok(u64::from_le_bytes(version))
+}
+
+#[cfg(unix)]
+fn lock_source(source: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // Match the engine's whole-file POSIX record lock. flock(2) is independent
+    // of it on Linux. Hold the descriptor through publication.
+    let mut lock = libc::flock {
+        l_type: libc::F_WRLCK as _,
+        l_whence: libc::SEEK_SET as _,
+        // SAFETY: Zero is valid for the remaining numeric fields. A zero
+        // start and length cover the entire file, including future growth.
+        ..unsafe { std::mem::zeroed() }
+    };
+    // SAFETY: The descriptor and flock outlive this nonblocking call.
+    if unsafe { libc::fcntl(source.as_raw_fd(), libc::F_SETLK, &mut lock) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn lock_source(source: &File) -> io::Result<()> {
+    source.try_lock().map_err(Into::into)
+}
+
+fn require_standalone(path: &Path) -> Result<(), UpgradeError> {
+    for suffix in ["wal", "wal.checkpoint", "shadow", "pinned.tmp"] {
+        if path.with_added_extension(suffix).try_exists()? {
+            return Err("Pending graph recovery. Open and close the project in the previous app before upgrading. Keep the database and its sidecars together.".into());
+        }
+    }
+    Ok(())
+}
+
+// The caller holds the shared handle registry while opening the live graph.
+// Use private database handles for the staged files to avoid re-entering it.
+fn snapshot(path: &Path) -> Result<(TagStore, i64), UpgradeError> {
+    let db = open_database(path, true)?;
+    let connection = Connection::new(&db)?;
+    Ok(read(&connection)?)
+}
+
+fn upgrade(path: &Path, source: &mut File, previous: u64) -> Result<(), UpgradeError> {
+    lock_source(source).map_err(|e| format!("Cannot lock the project for upgrade: {e}"))?;
+    let original = source.metadata()?;
+    source.rewind()?;
+    if storage_version(source)? != previous
+        || !same_snapshot(&original, &fs::symlink_metadata(path)?)
+    {
+        return Err("Project graph changed before upgrade. Reopen the project.".into());
+    }
+    require_standalone(path)?;
+    let directory = path.parent().ok_or("Missing project graph directory")?;
+    let work = tempfile::Builder::new()
+        .prefix(".graph-upgrade-")
+        .tempdir_in(directory)?;
+    let backup = work.path().join("original.lbug");
+    source.rewind()?;
+    copy_verified_snapshot(source, &backup)?;
+    let (before, next_media) = snapshot(&backup)?;
+
+    let staged = work.path().join("project.lbug");
+    fs::copy(&backup, &staged)?;
+    {
+        let db = open_database(&staged, false)?;
+        let connection = Connection::new(&db)?;
+        rows(&connection, "CHECKPOINT")?;
+    }
+    require_standalone(&staged)?;
+    let mut upgraded = File::options().read(true).write(true).open(&staged)?;
+    upgraded.sync_all()?;
+    if storage_version(&mut upgraded)? != lbug::get_storage_version() {
+        return Err("LadybugDB did not finish upgrading the staged graph".into());
+    }
+    drop(upgraded);
+    let (after, upgraded_next_media) = snapshot(&staged)?;
+    before.verify_migration(&after)?;
+    if before.graph_revision != after.graph_revision
+        || before.next_id != after.next_id
+        || next_media != upgraded_next_media
+        || before.media_records != after.media_records
+        || before.marks != after.marks
+    {
+        return Err("The upgraded graph differs from the original project".into());
+    }
+
+    let backups = directory.join("backups");
+    fs::create_dir_all(&backups)
+        .map_err(|e| format!("Cannot create the project backup directory: {e}"))?;
+    // The verified copy keeps the source mtime. Put the upgrade time in
+    // the name so users can distinguish backups after a rollback.
+    let time = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    let prefix = format!("project-before-upgrade-v{previous}-{time}");
+    let destination = unique_path(&backups, &prefix, "lbug");
+    publish_file_without_overwrite(&backup, &destination)
+        .map_err(|e| format!("Cannot save the pre-upgrade backup: {e}"))?;
+    sync_directory(&backups)?;
+    sync_directory(directory)?;
+
+    require_standalone(path)?;
+    if !same_snapshot(&original, &fs::symlink_metadata(path)?) {
+        return Err("Project graph changed during upgrade. Reopen the project.".into());
+    }
+    fs::rename(staged, path)?;
+    sync_directory(directory)?;
+    Ok(())
+}
