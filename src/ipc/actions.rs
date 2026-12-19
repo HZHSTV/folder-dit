@@ -75,6 +75,7 @@ impl Session {
         if !matches!(
             command,
             Command::Appearance { .. }
+                | Command::FinishOnboarding
                 | Command::Language { .. }
                 | Command::FullscreenDefault { .. }
                 | Command::TogglePreviewMute
@@ -99,6 +100,7 @@ impl Session {
                     | Command::Shutdown
                     | Command::CancelOrganization
                     | Command::Appearance { .. }
+                    | Command::FinishOnboarding
                     | Command::Language { .. }
                     | Command::FullscreenDefault { .. }
                     | Command::TogglePreviewMute
@@ -123,11 +125,15 @@ impl Session {
         }
         match command {
             Command::CheckMediaTools => self.controller.check_media_tools(None, true, repaint)?,
+            Command::InstallMediaTools { retry } => {
+                self.controller.install_media_tools(retry, repaint)?
+            }
             Command::MediaToolsLocation { path } => {
                 self.controller
                     .check_media_tools(Some(PathBuf::from(path)), true, repaint)?
             }
             Command::Appearance { mode } => self.controller.set_appearance(mode)?,
+            Command::FinishOnboarding => self.controller.finish_onboarding()?,
             Command::Language { language } => self.controller.set_language(language)?,
             Command::FullscreenDefault { enabled } => self.controller.set_fullscreen(enabled)?,
             Command::TogglePreviewMute => self.controller.toggle_preview_mute()?,

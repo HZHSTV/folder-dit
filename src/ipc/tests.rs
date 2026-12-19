@@ -1072,6 +1072,74 @@ fn ipc_output_disconnect_stops_even_when_model_has_not_changed() {
 }
 
 #[test]
+fn ipc_onboarding_persists_only_on_dismissal_and_preserves_owner_preferences() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("appearance.json");
+    let mut session = Session::default();
+    session.controller.load_appearance(Ok(path.clone()));
+    assert_eq!(session.snapshot()["onboardingComplete"], false);
+    assert!(!path.exists());
+    std::fs::write(
+        &path,
+        br#"{"version":1,"mode":"dark","language":"en","fullscreen":true}"#,
+    )
+    .unwrap();
+    session.controller.load_appearance(Ok(path.clone()));
+    assert_eq!(session.snapshot()["onboardingComplete"], false);
+    session
+        .execute_scoped(Command::FinishOnboarding, Some(123), &Repaint::default())
+        .unwrap();
+    assert_eq!(session.snapshot()["onboardingComplete"], true);
+    let config = folder::appearance::load_config(&path).unwrap();
+    assert!(config.onboarding_complete && config.fullscreen);
+    assert_eq!(config.mode, folder::appearance::AppearanceMode::Dark);
+    assert_eq!(config.language, folder::appearance::Language::English);
+    execute(&mut session, json!({"type":"appearance","mode":"light"})).unwrap();
+    execute(&mut session, json!({"type":"language","language":"zh-CN"})).unwrap();
+    execute(
+        &mut session,
+        json!({"type":"fullscreen_default","enabled":false}),
+    )
+    .unwrap();
+    let mut restored = Session::default();
+    restored.controller.load_appearance(Ok(path.clone()));
+    assert_eq!(restored.snapshot()["onboardingComplete"], true);
+    std::fs::write(&path, b"invalid settings").unwrap();
+    restored.controller.load_appearance(Ok(path.clone()));
+    assert!(execute(&mut restored, json!({"type":"finish_onboarding"})).is_err());
+    assert_eq!(restored.snapshot()["onboardingComplete"], false);
+    assert_eq!(std::fs::read(path).unwrap(), b"invalid settings");
+}
+
+#[test]
+fn ipc_onboarding_rejects_installer_arguments_and_invalid_attempts() {
+    for command in [
+        json!({"type":"install_media_tools"}),
+        json!({"type":"install_media_tools","retry":"true"}),
+        json!({"type":"install_media_tools","retry":false,"manager":"brew"}),
+        json!({"type":"install_media_tools","retry":false,"command":"anything"}),
+    ] {
+        let line = serde_json::to_vec(&json!({"id":1,"command":command})).unwrap();
+        assert!(parse_request(&line).is_err());
+    }
+    let mut session = Session::default();
+    let install = json!({"type":"install_media_tools","retry":false});
+    assert!(execute(&mut session, install.clone()).is_err());
+    session.controller.model.media_tools_error = Some("missing".into());
+    session.controller.model.media_package_manager = Some("port");
+    assert!(execute(&mut session, install).is_err());
+    session.controller.model.media_package_manager = Some("brew");
+    assert!(
+        execute(
+            &mut session,
+            json!({"type":"install_media_tools","retry":true})
+        )
+        .is_err()
+    );
+    assert!(session.controller.tools_job.is_none());
+}
+
+#[test]
 fn ipc_first_snapshot_contains_persisted_appearance() {
     use folder::appearance::{self, AppearanceMode};
     let fixture = Fixture::new();

@@ -157,12 +157,27 @@ impl Controller {
     pub(crate) fn poll_workers(&mut self, context: &Repaint) {
         while let Ok(result) = self.worker_receiver.try_recv() {
             match result {
-                WorkerResult::MediaTools(refresh, result) => {
+                WorkerResult::MediaTools {
+                    refresh,
+                    invalid_config,
+                    result,
+                    package_manager,
+                    install_log,
+                    windows_build,
+                } => {
                     if let Some(job) = self.tools_job.take() {
                         let _ = job.worker.join();
                     }
-                    self.model.media_tools_checking = false;
-                    self.model.media_tools_error = result.err();
+                    self.model.windows_build = windows_build;
+                    self.finish_media_check(
+                        refresh && !invalid_config,
+                        result,
+                        package_manager,
+                        install_log,
+                    );
+                    if invalid_config {
+                        self.model.install_status = InstallStatus::Configuration;
+                    }
                     if refresh && self.model.media_tools_error.is_none() {
                         self.model.message = "FFmpeg、ffprobe、ffplay 已就绪".into();
                         if self.model.project_root.is_some() {

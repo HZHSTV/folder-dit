@@ -567,8 +567,11 @@ pub(super) fn execute_command(
     {
         return Err("请先完成本地文件选择".into());
     }
-    let host_audio = matches!(kind, "toggle_preview_mute" | "preview_volume");
-    let project_scoped = !host_audio
+    let host_preference = matches!(
+        kind,
+        "toggle_preview_mute" | "preview_volume" | "finish_onboarding"
+    );
+    let project_scoped = !host_preference
         && !matches!(
             kind,
             "preview_width" | "dialog" | "appearance" | "language" | "fullscreen_default"
@@ -580,9 +583,9 @@ pub(super) fn execute_command(
         return Err("素材列表已更新，请重试此操作".into());
     }
     let shared = guest.is_some() || bridge.sharing.lock().unwrap().is_some();
-    // Host speaker controls do not depend on a guest's latest media edit.
+    // Host audio and guide dismissal do not depend on the latest media edit.
     let changes_shared_state =
-        !host_audio && !matches!(kind, "thumbnails" | "preview_width" | "dialog");
+        !host_preference && !matches!(kind, "thumbnails" | "preview_width" | "dialog");
     if shared
         && changes_shared_state
         && value["commandRevision"].as_u64()
@@ -642,6 +645,8 @@ fn renderer_command_allowed(kind: &str) -> bool {
             | "hardware_decode"
             | "video_acceleration"
             | "check_media_tools"
+            | "install_media_tools"
+            | "finish_onboarding"
             | "preview_width"
             | "pause_preview"
             | "toggle_playback"
@@ -842,7 +847,13 @@ mod tests {
     #[test]
     fn guest_commands_exclude_file_mutations_settings_and_generic_shortcuts() {
         assert!(renderer_command_allowed("idle_delay"));
-        for kind in ["toggle_preview_mute", "preview_volume"] {
+        for kind in [
+            "toggle_preview_mute",
+            "preview_volume",
+            "finish_onboarding",
+            "install_media_tools",
+            "check_media_tools",
+        ] {
             assert!(renderer_command_allowed(kind));
             assert!(!guest_command_allowed(kind));
             assert!(!selection_command(kind));

@@ -575,6 +575,7 @@ fn command_changes_shared_state(kind: Option<&str>) -> bool {
                 | "preview_volume"
                 | "open_proxy_dialog"
                 | "close_proxy_dialog"
+                | "finish_onboarding"
         )
     )
 }
@@ -776,6 +777,7 @@ mod tests {
             "dialog",
             "open_proxy_dialog",
             "close_proxy_dialog",
+            "finish_onboarding",
             "toggle_preview_mute",
             "preview_volume",
         ] {

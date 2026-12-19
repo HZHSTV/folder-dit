@@ -85,6 +85,8 @@ pub struct AppearanceConfig {
     pub language: Language,
     #[serde(default)]
     pub fullscreen: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub onboarding_complete: bool,
     #[serde(default, skip_serializing_if = "PreviewAudio::is_default")]
     pub preview_audio: PreviewAudio,
 }
@@ -96,6 +98,7 @@ impl Default for AppearanceConfig {
             mode: AppearanceMode::default(),
             language: Language::default(),
             fullscreen: false,
+            onboarding_complete: false,
             preview_audio: PreviewAudio::default(),
         }
     }
@@ -173,6 +176,15 @@ pub fn save_fullscreen(path: &Path, enabled: bool) -> Result<(), String> {
 pub fn save_preview_audio(path: &Path, audio: PreviewAudio) -> Result<(), String> {
     let mut config = load_config(path)?;
     config.preview_audio = audio;
+    save_config(path, &config)
+}
+
+pub fn finish_onboarding(path: &Path) -> Result<(), String> {
+    let mut config = load_config(path)?;
+    if config.onboarding_complete {
+        return Ok(());
+    }
+    config.onboarding_complete = true;
     save_config(path, &config)
 }
 

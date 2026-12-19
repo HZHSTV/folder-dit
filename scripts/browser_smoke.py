@@ -313,6 +313,7 @@ def verify_appearance(host: BrowserHost) -> None:
     path = host.directory / "appearance.json"
     require(not path.exists(), "Startup wrote appearance settings without a user action")
     state = host.initial_state()
+    require(state.get("onboardingComplete") is False, "First launch did not request onboarding")
     require(state.get("appearance") == {"mode": "auto", "language": "auto", "fullscreen": False, "error": None}, "Missing preference did not default to Auto")
     status, _, body = host.request(
         "/api/command", method="POST",
@@ -333,6 +334,12 @@ def verify_appearance(host: BrowserHost) -> None:
     )
     require(status == 200 and json.loads(body)["state"]["appearance"]["fullscreen"] is True, "Fullscreen preference was not published")
     require(json.loads(path.read_text()) == {"version": 1, "mode": "dark", "language": "en", "fullscreen": True}, "Fullscreen did not preserve other preferences")
+    status, _, body = host.request(
+        "/api/command", method="POST",
+        value={"projectGeneration": 9999, "command": {"type": "finish_onboarding"}},
+    )
+    require(status == 200 and json.loads(body)["state"]["onboardingComplete"] is True, "Unable to finish onboarding without an open project")
+    require(json.loads(path.read_text()).get("onboarding_complete") is True, "Guide dismissal was not persisted")
     original = path.read_bytes()
     status, _, _ = host.request(
         "/api/command", method="POST",
@@ -376,7 +383,9 @@ def main() -> int:
         restored = BrowserHost(binary, Path(temporary))
         try:
             restored.start()
-            require(restored.initial_state().get("appearance") == {"mode": "dark", "language": "en", "fullscreen": True, "error": None}, "Appearance was lost across host/browser-origin restart")
+            state = restored.initial_state()
+            require(state.get("appearance") == {"mode": "dark", "language": "en", "fullscreen": True, "error": None}, "Appearance was lost across host/browser-origin restart")
+            require(state.get("onboardingComplete") is True, "Onboarding repeated on a fresh loopback origin")
             restored.shutdown()
             print("PASS appearance and language restored in a new host session", flush=True)
         finally:

@@ -12,10 +12,27 @@ use folder::tagging::{TagRule, TagStore, TagTree};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum InstallStatus {
+    #[default]
+    Idle,
+    Installing,
+    Retrying,
+    Failed,
+    Support,
+    Configuration,
+}
+
 pub(crate) struct AppModel {
     source_tape_cache: std::cell::RefCell<Option<source_tape::CachedTape>>,
     pub(crate) media_tools_checking: bool,
     pub(crate) media_tools_error: Option<String>,
+    pub(crate) media_package_manager: Option<&'static str>,
+    pub(crate) windows_build: Option<u32>,
+    pub(crate) install_status: InstallStatus,
+    pub(crate) install_log: Option<String>,
+    pub(crate) onboarding_complete: bool,
     pub(crate) appearance_mode: AppearanceMode,
     pub(crate) language: Language,
     pub(crate) fullscreen: bool,
@@ -75,6 +92,11 @@ impl Default for AppModel {
             source_tape_cache: std::cell::RefCell::new(None),
             media_tools_checking: false,
             media_tools_error: None,
+            media_package_manager: None,
+            windows_build: None,
+            install_status: InstallStatus::Idle,
+            install_log: None,
+            onboarding_complete: false,
             appearance_mode: AppearanceMode::default(),
             language: Language::default(),
             fullscreen: false,

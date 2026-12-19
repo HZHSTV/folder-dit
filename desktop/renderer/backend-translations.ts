@@ -157,6 +157,7 @@ export const backendEnglish: Record<string, string> = {
   "正在取消导出…": "Cancelling export…",
   "I / O 已用于视频范围标记，请选择其他快捷键": "I / O are reserved for video range marks; choose another shortcut",
   "正在检查视频工具，请稍候": "Checking video tools; please wait",
+  "请先重新检测视频工具": "Recheck the media tools first.",
   "请先完成或取消视频导出": "Finish or cancel the video export first",
   "正在取消整理；已完成的移动会保留，当前文件将完成安全清理…": "Cancelling organization; completed moves will remain while the current file is safely cleaned up…",
   "请先打开项目，再整理素材目录": "Open a project before organizing media folders",

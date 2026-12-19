@@ -90,7 +90,18 @@ export interface OrganizeMove {
   error: string | null;
 }
 export interface AppState {
-  mediaTools: { checking: boolean; error: string | null; platform: string };
+  /** Host-only. Guests never need to set up the application or install video tools. */
+  onboardingComplete?: boolean;
+  mediaTools: {
+    checking: boolean;
+    error: string | null;
+    platform: string;
+    windowsBuild?: number | null;
+    packageManager?: 'brew' | 'port' | 'winget' | null;
+    installCommand?: string | null;
+    installStatus?: 'idle' | 'installing' | 'retrying' | 'failed' | 'support' | 'configuration';
+    installLog?: string | null;
+  };
   previewAudio: { muted: boolean; volume: number };
   appearance: { mode: AppearanceMode; language: Language; fullscreen: boolean; error: string | null };
   rulesRevision: string;
@@ -131,6 +142,8 @@ export interface AppState {
 }
 export type Command =
   | { type: 'check_media_tools' }
+  | { type: 'install_media_tools'; retry: boolean }
+  | { type: 'finish_onboarding' }
   | { type: 'appearance'; mode: AppearanceMode }
   | { type: 'language'; language: Language }
   | { type: 'fullscreen_default'; enabled: boolean }

@@ -75,6 +75,7 @@ impl Session {
         };
         json!({
             "previewAudio": model.preview_audio,
+            "onboardingComplete": model.onboarding_complete,
             "appearance": { "mode": model.appearance_mode, "language": model.language, "fullscreen": model.fullscreen, "error": model.appearance_error },
             "rulesRevision": model.tags.rules_revision(),
             "mapRevision": model.map_revision.to_string(),
@@ -99,7 +100,16 @@ impl Session {
             "configError": model.config_error,
             "proxyLocationNeeded": model.show_proxy_location,
             "proxyStatus": proxy_status,
-            "mediaTools": { "checking": model.media_tools_checking, "error": model.media_tools_error, "platform": std::env::consts::OS },
+            "mediaTools": {
+                "checking": model.media_tools_checking,
+                "error": model.media_tools_error,
+                "platform": std::env::consts::OS,
+                "windowsBuild": model.windows_build,
+                "packageManager": model.media_package_manager,
+                "installCommand": folder::media_tools::install_command(model.media_package_manager, cfg!(target_arch = "aarch64")),
+                "installStatus": model.install_status,
+                "installLog": model.install_log,
+            },
             "sourceTape": source_tape,
             "preferences": { "autoplay": model.preferences.autoplay, "playbackSpeed": model.preferences.playback_speed, "playbackMode": model.preferences.playback_mode, "fileView": model.preferences.file_view, "copyVerifyHash": model.preferences.copy_verify_hash, "idleRender": model.preferences.proxy.idle_render, "idleSeconds": model.preferences.proxy.idle_seconds, "hardwareDecode": model.preferences.video.decode == folder::preferences::AccelerationMode::Hardware, "hardwareDecodeAvailable": cfg!(any(target_os = "macos", target_os = "windows")), "video": model.preferences.video },
             "filterRevision": model.filter_revision(),

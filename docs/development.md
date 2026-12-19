@@ -10,7 +10,7 @@ Run commands from the repository root. Use the Rust version declared in [Cargo.t
 | --- | --- |
 | Node.js and npm | Run `nvm install` and `nvm use` to select [.nvmrc](../.nvmrc). [package.json](../package.json) lists compatible versions and [.npmrc](../.npmrc) enforces them. Node.js is only needed to build or test the web assets. |
 | Native libraries | Install CMake, a C++ compiler and OpenSSL 3 development files. For macOS follow the [Homebrew setup](../README.md#build-from-source). On Windows match MSVC, Rust and OpenSSL to x64 or ARM64. Set `OPENSSL_ROOT_DIR` to the installation and `OPENSSL_DIR` to its matching import-library directory. Release builds need the Windows SDK shader compiler `fxc.exe` (`GPUI_FXC_PATH`). See the [Windows setup script](../scripts/ci/prepare_windows_graph.ps1). |
-| Media | Provide `ffmpeg`, `ffprobe` and `ffplay` with H.264/AAC support. Each executable override (`FOLDER_FFMPEG`, `FOLDER_FFPROBE`, `FOLDER_FFPLAY`) takes priority over the saved directory and then `PATH`. |
+| Media | Provide `ffmpeg`, `ffprobe` and `ffplay` with H.264/AAC support. Each executable override (`FOLDER_FFMPEG`, `FOLDER_FFPROBE`, `FOLDER_FFPLAY`) takes priority over the saved directory, `PATH` and standard Homebrew, MacPorts or WinGet locations, in that order. |
 | Test scripts | Use Python 3.11 or newer. Substitute `python` on Windows. A graphical session is needed for native UI checks. |
 
 [Cargo configuration](../.cargo/config.toml) builds the pinned LadybugDB C++ source locally. The first build can take several minutes. Keep the `lbug` dev/test overrides (`opt-level = 1`, `debug = false`) so CMake uses Release on MSVC without changing application assertions. SQLite is bundled for legacy data.
@@ -51,13 +51,15 @@ After building, run the relevant script with `python3 scripts/<name>.py`. Pass `
 
 | Script | Coverage |
 | --- | --- |
-| [browser_smoke](../scripts/browser_smoke.py) | Embedded assets, owner authentication, request limits and shutdown |
+| [browser_smoke](../scripts/browser_smoke.py) | Embedded assets, owner authentication, request limits, onboarding persistence across restarts and shutdown |
 | [dimensions_smoke](../scripts/dimensions_smoke.py) | Legacy migration, scoped shortcuts and persistence after reopening |
 | [filters_smoke](../scripts/filters_smoke.py) and [source_tape_smoke](../scripts/source_tape_smoke.py) | Search, stale proposals, tape indexing, playback and source preservation |
 | [host_failure_smoke](../scripts/host_failure_smoke.py) | Stops the isolated IPC child and checks error handling and shutdown |
 | [collaboration_smoke](../scripts/collaboration_smoke.py) | Temporarily enables private IPv4 sharing. Tests two clients on one host, permissions, stale edits, revocation and persistence. |
 
 The last two scripts accept `--native` on a graphical macOS/Windows desktop. Check that closing a companion browser leaves the native owner running and that backend failure closes its listener.
+
+For [first-run setup](../README.md#set-up-ffmpeg), check both owner views with fresh settings. Verify that Skip persists, Settings reopens the guide, a late tool failure is visible and guests receive no installer controls or diagnostics. Use the [installer fixtures](../src/media_tools/installer.rs) for failures, updates and cancellation. Keep real package managers and installations untouched.
 
 ## Hosted checks
 
