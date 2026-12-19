@@ -10,13 +10,19 @@ import unittest
 
 
 INSTALLER = Path(__file__).resolve().parents[1] / "install-ffmpeg.ps1"
-POWERSHELL = shutil.which("powershell.exe") if os.name == "nt" else None
+# Use the runner's native PowerShell 7 on Windows on Arm. Keep Windows
+# PowerShell 5.1 coverage on x64, including the emulated-Arm fixtures.
+SHELL_NAME = "pwsh.exe" if os.environ.get("RUNNER_ARCH") == "ARM64" else "powershell.exe"
+POWERSHELL = shutil.which(SHELL_NAME) if os.name == "nt" else None
 
 
-@unittest.skipUnless(POWERSHELL, "Windows PowerShell is required for executable fixtures")
+@unittest.skipUnless(os.name == "nt", "Windows is required for executable fixtures")
 class InstallFFmpegWindowsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if not POWERSHELL:
+            raise RuntimeError(f"Installer tests require {SHELL_NAME} on PATH")
+        print(f"Running Windows installer fixtures with {POWERSHELL}", flush=True)
         temporary = tempfile.TemporaryDirectory(prefix="folder-tool-executable-")
         cls.addClassCleanup(temporary.cleanup)
         root = Path(temporary.name)
