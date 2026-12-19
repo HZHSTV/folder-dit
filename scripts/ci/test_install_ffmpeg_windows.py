@@ -21,12 +21,15 @@ class InstallFFmpegWindowsTests(unittest.TestCase):
         cls.addClassCleanup(temporary.cleanup)
         root = Path(temporary.name)
         cls.executable = root / "fixture.exe"
-        compiler = root / "compile.ps1"
-        compiler.write_text(
-            """param([string]$OutputPath)
-$ErrorActionPreference = 'Stop'
-Add-Type -OutputAssembly $OutputPath -OutputType ConsoleApplication -TypeDefinition @'
-public static class FixtureTool {
+        # Invoke the in-box compiler directly. PowerShell 5.1's nested Add-Type
+        # compilation can hang on Windows on Arm before any installer test runs.
+        framework = Path(os.environ["SystemRoot"]) / "Microsoft.NET"
+        compiler = framework / "Framework" / "v4.0.30319" / "csc.exe"
+        if not compiler.is_file():
+            compiler = framework / "Framework64" / "v4.0.30319" / "csc.exe"
+        source = root / "fixture.cs"
+        source.write_text(
+            """public static class FixtureTool {
     public static int Main(string[] args) {
         if (args.Length != 1 || args[0] != "-version") return 2;
         string name = System.IO.Path.GetFileNameWithoutExtension(
@@ -35,20 +38,20 @@ public static class FixtureTool {
         return 0;
     }
 }
-'@
 """,
             encoding="utf-8",
         )
         result = subprocess.run(
-            [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-             "-File", str(compiler), "-OutputPath", str(cls.executable)],
+            [str(compiler), "/nologo", "/target:exe", "/platform:anycpu",
+             f"/out:{cls.executable}", str(source)],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=60,
             check=False,
         )
         if result.returncode:
-            raise RuntimeError(f"Could not compile local tool fixture: {result.stderr}")
+            raise RuntimeError(f"Could not compile local tool fixture: {result.stdout}{result.stderr}")
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="folder-windows-installer-")
@@ -119,8 +122,8 @@ if ($env:FIXTURE_PROCESS) {
         if direct_download:
             command.append("-DirectDownload")
         return subprocess.run(
-            command, cwd=self.root, env=self.env, capture_output=True,
-            text=True, timeout=30, check=False,
+            command, cwd=self.root, env=self.env, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=60, check=False,
         )
 
     def test_saved_utf8_portable_directory_is_reused_even_with_direct_download(self):
@@ -175,7 +178,9 @@ if ($env:FIXTURE_PROCESS) {
         expected = (Path(self.env["LOCALAPPDATA"]) / "Microsoft" / "WinGet" / "Packages"
                     / f"{package}_fixture" / "build" / "bin")
         saved = json.loads(self.config.read_text(encoding="utf-8-sig"))
-        self.assertEqual(Path(saved["directory"]), expected)
+        # Windows can give Python an 8.3 TEMP path while PowerShell expands
+        # the same directory to its long name when enumerating packages.
+        self.assertTrue(expected.samefile(saved["directory"]), saved["directory"])
         self.assertFalse(self.install_root.exists())
 
     def test_native_arm64_uses_native_winget_tools(self):
