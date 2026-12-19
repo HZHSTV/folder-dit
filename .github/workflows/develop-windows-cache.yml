@@ -26,7 +26,16 @@ concurrency:
 jobs:
   warm:
     if: github.ref == 'refs/heads/develop'
-    runs-on: windows-2025
+    name: Warm Windows / ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x86_64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     steps:
       - name: Check out source
@@ -39,16 +48,16 @@ jobs:
         uses: ./.github/actions/desktop-rust
         with:
           platform: windows
-          arch: x86_64
+          arch: ${{ matrix.arch }}
 
       - name: Prepare Windows graph dependencies
         if: steps.rust.outputs.cache-hit != 'true'
         shell: pwsh
-        run: ./scripts/ci/prepare_windows_graph.ps1
+        run: ./scripts/ci/prepare_windows_graph.ps1 -Arch '${{ matrix.arch }}'
 
       - name: Verify the pinned LadybugDB library
         if: steps.rust.outputs.cache-hit != 'true'
-        run: python scripts/ci/prepare_graph.py --platform windows --arch x86_64
+        run: python scripts/ci/prepare_graph.py --platform windows --arch ${{ matrix.arch }}
 
       - name: Compile dependencies for the headless regressions
         if: steps.rust.outputs.cache-hit != 'true'
@@ -57,3 +66,8 @@ jobs:
       - name: Compile dependencies for production Clippy
         if: steps.rust.outputs.cache-hit != 'true'
         run: cargo clippy --locked --lib --bin folder -- -D warnings
+
+      # The ARM64 PR smoke test also links GPUI, which Clippy only checks.
+      - name: Compile dependencies for the Windows ARM64 desktop build
+        if: matrix.arch == 'arm64' && steps.rust.outputs.cache-hit != 'true'
+        run: cargo build --locked --bin folder

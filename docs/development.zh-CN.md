@@ -68,12 +68,12 @@ npm start
 | 事件 | 预期任务 |
 | --- | --- |
 | [拉取请求](../.github/workflows/desktop.yml) | Desktop 跳过本仓库 `develop` 发起的 PR，忽略工作流中列出的指南、文档、审查和依赖配置路径。符合条件的 PR 在三个目标上构建网页资源，在 macOS 运行前端测试。仅浏览器变更到此结束。将测试的合并提交与第一父提交比较，共享数据、脚本、混合和未知路径均走原生检查。Windows ARM64 的原生检查还会编译调试版应用、验证 PE 机器类型为 ARM64 并对其运行 `scripts/browser_smoke.py`。PR 不打包。 |
-| 推送至 `develop` | [前端](../.github/workflows/develop-node.yml)检查匹配的浏览器和桥接变更。[Ubuntu](../.github/workflows/develop-rust.yml) 对匹配的 Rust 输入运行无界面回归和生产目标 Clippy，排除仅 GPUI 的文件。[Windows x86_64](../.github/workflows/develop-windows-cache.yml) 预热依赖缓存。不签名或打包。 |
+| 推送至 `develop` | [前端](../.github/workflows/develop-node.yml)检查匹配的浏览器和桥接变更。[Ubuntu](../.github/workflows/develop-rust.yml) 对匹配的 Rust 输入运行无界面回归和生产目标 Clippy，排除仅 GPUI 的文件。[Windows x86_64 和 ARM64](../.github/workflows/develop-windows-cache.yml) 分别预热依赖缓存。不签名或打包。 |
 | 推送至 `main` | macOS ARM64、Windows x86_64 和 Windows ARM64 执行完整构建，冒烟测试发布版可执行文件，上传测试 ZIP 和校验和。macOS 签名并公证，Windows 不签名。FFmpeg 需单独提供。不会公开发布或部署。 |
 
 原生 CI 在 Rust 编译前检查打包保护逻辑，每次使用前校验[锁定的原生库](../scripts/ci/prepare_graph.py)。文件缺失或校验失败即停止。版本须与 Cargo 精确匹配，同时更新各平台摘要。Windows ARM64 的 FFmpeg 下载须校验锁定的摘要。保留按平台和架构分开的缓存、精简调试符号、20 分钟编译和 10 分钟测试限制、本地源码构建的更长时限及 PR 任务 35 分钟总时限。
 
-仅当平台、工具链、输入文件、内嵌资源和依赖完全匹配时才复用[回归测试程序](../scripts/ci/regression_cache.py)。两份程序始终都要运行。打包任务重新编译。Dependabot PR 只恢复 Rust 缓存。可信 Windows 缓存任务复用桌面配置，未命中时预热测试及 Clippy 依赖。只有 `develop` 上手动启动的基准测试可以发布 Ubuntu 依赖镜像。采样使用全新运行器、不可变摘要及只读权限。保留共用的[安装脚本](../scripts/ci/ubuntu-deps/install.sh)。
+仅当平台、工具链、输入文件、内嵌资源和依赖完全匹配时才复用[回归测试程序](../scripts/ci/regression_cache.py)。两份程序始终都要运行。打包任务重新编译。Dependabot PR 只恢复 Rust 缓存。缓存未命中时，`develop` 工作流使用与桌面 CI 相同的 Windows 工具链和缓存键，编译测试及 Clippy 依赖。ARM64 还会构建调试版程序，为 PR 冒烟测试缓存 GPUI 依赖。以 `develop` 为目标分支的 PR 可复用这些缓存。PR 自身保存的缓存仅供该 PR 使用。只有 `develop` 上手动启动的基准测试可以发布 Ubuntu 依赖镜像。采样使用全新运行器、不可变摘要及只读权限。保留共用的[安装脚本](../scripts/ci/ubuntu-deps/install.sh)。
 
 ### 依赖更新
 
