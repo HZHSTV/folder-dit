@@ -175,7 +175,9 @@ if ($env:FIXTURE_PROCESS) {
         expected = (Path(self.env["LOCALAPPDATA"]) / "Microsoft" / "WinGet" / "Packages"
                     / f"{package}_fixture" / "build" / "bin")
         saved = json.loads(self.config.read_text(encoding="utf-8-sig"))
-        self.assertEqual(Path(saved["directory"]), expected)
+        # Windows can give Python an 8.3 TEMP path while PowerShell expands
+        # the same directory to its long name when enumerating packages.
+        self.assertTrue(expected.samefile(saved["directory"]), saved["directory"])
         self.assertFalse(self.install_root.exists())
 
     def test_native_arm64_uses_native_winget_tools(self):
