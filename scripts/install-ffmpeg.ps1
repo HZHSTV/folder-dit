@@ -37,6 +37,19 @@ function Test-Tools([string]$Directory) {
     }
     return $true
 }
+function Get-WindowsArchitecture {
+    if ($env:PROCESSOR_ARCHITEW6432) { $arch = $env:PROCESSOR_ARCHITEW6432 }
+    else { $arch = $env:PROCESSOR_ARCHITECTURE }
+    # An emulated x64 shell can report AMD64 on Windows on Arm.
+    if ($arch -eq 'AMD64') {
+        try {
+            if ((Get-CimInstance Win32_Processor -Property Architecture).Architecture -contains 12) {
+                return 'ARM64'
+            }
+        } catch { } # Keep the environment result if WMI is unavailable.
+    }
+    return $arch
+}
 function Find-Tools {
     $found = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
     if ($found -and (Test-Tools (Split-Path -Parent $found.Source))) { return (Split-Path -Parent $found.Source) }
@@ -44,9 +57,11 @@ function Find-Tools {
     if (Test-Tools $links) { return $links }
     $packages = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
     if (Test-Path -LiteralPath $packages) {
-        foreach ($package in Get-ChildItem -LiteralPath $packages -Directory -Filter 'Gyan.FFmpeg_*') {
-            foreach ($exe in Get-ChildItem -LiteralPath $package.FullName -Filter ffmpeg.exe -File -Recurse) {
-                if (Test-Tools $exe.DirectoryName) { return $exe.DirectoryName }
+        foreach ($id in $packageIds) {
+            foreach ($package in Get-ChildItem -LiteralPath $packages -Directory -Filter "${id}_*") {
+                foreach ($exe in Get-ChildItem -LiteralPath $package.FullName -Filter ffmpeg.exe -File -Recurse) {
+                    if (Test-Tools $exe.DirectoryName) { return $exe.DirectoryName }
+                }
             }
         }
     }
@@ -71,6 +86,9 @@ if ($saved -and (Test-Tools $saved.directory)) {
     Write-Ready $saved.directory
     return
 }
+$architecture = Get-WindowsArchitecture
+$packageIds = if ($architecture -eq 'ARM64') { 'BtbN.FFmpeg.GPL', 'Gyan.FFmpeg' }
+              else { 'Gyan.FFmpeg', 'BtbN.FFmpeg.GPL' }
 $directory = Find-Tools
 if (-not $directory -and -not $DirectDownload) {
     foreach ($manager in @('winget.exe', 'scoop', 'choco.exe')) {
@@ -78,7 +96,13 @@ if (-not $directory -and -not $DirectDownload) {
         Write-Host "Trying installed package manager: $manager"
         try {
             switch ($manager) {
-                'winget.exe' { & winget.exe install --id Gyan.FFmpeg --exact --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity }
+                'winget.exe' {
+                    if ($architecture -eq 'ARM64') {
+                        & winget.exe install --id BtbN.FFmpeg.GPL --exact --source winget --architecture arm64 --accept-source-agreements --accept-package-agreements --disable-interactivity
+                    } else {
+                        & winget.exe install --id Gyan.FFmpeg --exact --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity
+                    }
+                }
                 'scoop' { & scoop install ffmpeg }
                 'choco.exe' { & choco.exe install ffmpeg --yes --no-progress }
             }
@@ -89,8 +113,11 @@ if (-not $directory -and -not $DirectDownload) {
     }
 }
 if (-not $directory) {
-    if ($env:PROCESSOR_ARCHITECTURE -notin @('AMD64', 'ARM64') -and $env:PROCESSOR_ARCHITEW6432 -ne 'AMD64') {
+    if ($architecture -notin @('AMD64', 'ARM64')) {
         throw 'The portable build requires 64-bit Windows. Install a compatible FFmpeg build and select it in Folder DIT.'
+    }
+    if ($architecture -eq 'ARM64') {
+        Write-Warning 'The Gyan portable download uses x64 emulation on Windows 11 on Arm. For native ARM64 tools use BtbN.FFmpeg.GPL via WinGet.'
     }
     New-Item -ItemType Directory -Path $InstallRoot -Force | Out-Null
     $staging = Join-Path $InstallRoot ('download-' + [Guid]::NewGuid().ToString('N'))

@@ -6,3 +6,4 @@ LBUG_BUILD_FROM_SOURCE = "1"
 # Keep the Windows SDK's min/max macros out of C++ bindings. lbug 0.23.1
 # calls std::numeric_limits<uint64_t>::max() in its Rust bridge.
 CXXFLAGS_x86_64_pc_windows_msvc = "-DNOMINMAX"
+CXXFLAGS_aarch64_pc_windows_msvc = "-DNOMINMAX"

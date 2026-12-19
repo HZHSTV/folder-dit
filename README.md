@@ -10,10 +10,11 @@ Browse local photos and videos, tag clips, and export selected ranges. Folder DI
 
 ## Open a project
 
-1. In [Desktop builds](https://github.com/HZHSTV/folder-dit/actions/workflows/desktop.yml), open a successful push to `main` and download your platform’s artifact. Extract both the download and the ZIP inside. Open **Folder DIT.app** on Apple silicon or **folder.exe** on 64-bit Windows. Keep the bundled libraries alongside the app. The macOS artifact is signed and notarized. The Windows test build is unsigned.
-2. For video, install FFmpeg separately. Under **Settings → FFmpeg tools**, select `ffmpeg` in a folder that also contains `ffprobe` and `ffplay`. These tools process video, read metadata and play audio, respectively. You can also use the installer offered by the app. It runs only when you start it.
-3. Choose a project folder and a proxy location. Folder DIT scans subfolders for recognized media. A listed file may still lack decoder support. Switch between the tree and list views to change browsing order.
-4. Select an item in **Preview**. Drag dividers or choose a layout from **Workspace**. In **Settings → Preferences**, choose language, appearance and autoplay. On macOS, native menus appear in the system menu bar.
+1. In [Desktop builds](https://github.com/HZHSTV/folder-dit/actions/workflows/desktop.yml), open a successful push to `main` and download the artifact for your computer. On Windows 11 on Arm choose `folder-dit-windows-arm64`. On Intel or AMD Windows PCs choose `folder-dit-windows-x86_64`.
+2. Extract the download and the ZIP inside. Keep the bundled libraries alongside the app. On Apple silicon open **Folder DIT.app** (signed and notarized). On Windows open **folder.exe** (unsigned).
+3. For video, install FFmpeg separately. Under **Settings → FFmpeg tools**, select `ffmpeg` in a folder that also contains `ffprobe` and `ffplay`. These tools process video, read metadata and play audio, respectively. You can also use the installer offered by the app. It runs only when you start it.
+4. Choose a project folder and a proxy location. Folder DIT scans subfolders for recognized media. A listed file may still lack decoder support. Switch between the tree and list views to change browsing order.
+5. Select an item in **Preview**. Drag dividers or choose a layout from **Workspace**. In **Settings → Preferences**, choose language, appearance and autoplay. On macOS, native menus appear in the system menu bar.
 
 If the tools are missing at startup, set `FOLDER_FFMPEG`, `FOLDER_FFPROBE` and `FOLDER_FFPLAY` to their full executable paths or choose the directory again in Settings.
 

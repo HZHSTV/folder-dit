@@ -9,7 +9,7 @@
 | 依赖 | 准备方式 |
 | --- | --- |
 | Node.js 和 npm | 用 `nvm install` 和 `nvm use` 选取 [.nvmrc](../.nvmrc) 指定的版本。[package.json](../package.json) 列出兼容版本，[.npmrc](../.npmrc) 在安装时校验。仅构建或测试网页资源时需要 Node.js。 |
-| 原生库 | 安装 CMake、C++ 编译器和 OpenSSL 3 开发文件。macOS 参见 [Homebrew 配置](../README.zh-CN.md#从源码构建)。Windows 使用 MSVC，将 `OPENSSL_ROOT_DIR` 指向安装目录，`OPENSSL_DIR` 指向导入库目录。参见 [Windows 配置脚本](../scripts/ci/prepare_windows_graph.ps1)。 |
+| 原生库 | 安装 CMake、C++ 编译器和 OpenSSL 3 开发文件。macOS 参见 [Homebrew 配置](../README.zh-CN.md#从源码构建)。Windows 使用与 x64 或 ARM64 目标匹配的 MSVC、Rust 和 OpenSSL。将 `OPENSSL_ROOT_DIR` 指向安装目录，`OPENSSL_DIR` 指向相应的导入库目录。发布版构建需使用 Windows SDK 着色器编译器 `fxc.exe`（`GPUI_FXC_PATH`）。参见 [Windows 配置脚本](../scripts/ci/prepare_windows_graph.ps1)。 |
 | 媒体工具 | 准备支持 H.264/AAC 的 `ffmpeg`、`ffprobe` 和 `ffplay`。分别优先使用 `FOLDER_FFMPEG`、`FOLDER_FFPROBE`、`FOLDER_FFPLAY` 指定的路径，再查找已保存的目录和 `PATH`。 |
 | 测试脚本 | 使用 Python 3.11 或更高版本。Windows 上用 `python`。原生界面检查需要图形桌面。 |
 
@@ -65,11 +65,11 @@ npm start
 
 | 事件 | 预期任务 |
 | --- | --- |
-| [拉取请求](../.github/workflows/desktop.yml) | Desktop 跳过本仓库 `develop` 发起的 PR，忽略工作流中列出的指南、文档、审查和依赖配置路径。符合条件的 PR 在两个平台构建网页资源，在 macOS 运行前端测试。仅浏览器变更到此结束。将测试的合并提交与第一父提交比较，共享数据、脚本、混合和未知路径均走原生检查。PR 不打包。 |
-| 推送至 `develop` | [前端](../.github/workflows/develop-node.yml)检查匹配的浏览器和桥接变更。[Ubuntu](../.github/workflows/develop-rust.yml) 对匹配的 Rust 输入运行无界面回归和生产目标 Clippy，排除仅 GPUI 的文件。[Windows](../.github/workflows/develop-windows-cache.yml) 预热依赖缓存。不签名或打包。 |
-| 推送至 `main` | 两个平台执行完整构建，冒烟测试发布版可执行文件，上传测试 ZIP 和校验和。macOS 签名并公证，Windows 不签名。FFmpeg 需单独提供。不会公开发布或部署。 |
+| [拉取请求](../.github/workflows/desktop.yml) | Desktop 跳过本仓库 `develop` 发起的 PR，忽略工作流中列出的指南、文档、审查和依赖配置路径。符合条件的 PR 在三个目标上构建网页资源，在 macOS 运行前端测试。仅浏览器变更到此结束。将测试的合并提交与第一父提交比较，共享数据、脚本、混合和未知路径均走原生检查。Windows ARM64 的原生检查还会编译调试版应用、验证 PE 机器类型为 ARM64 并对其运行 `scripts/browser_smoke.py`。PR 不打包。 |
+| 推送至 `develop` | [前端](../.github/workflows/develop-node.yml)检查匹配的浏览器和桥接变更。[Ubuntu](../.github/workflows/develop-rust.yml) 对匹配的 Rust 输入运行无界面回归和生产目标 Clippy，排除仅 GPUI 的文件。[Windows x86_64](../.github/workflows/develop-windows-cache.yml) 预热依赖缓存。不签名或打包。 |
+| 推送至 `main` | macOS ARM64、Windows x86_64 和 Windows ARM64 执行完整构建，冒烟测试发布版可执行文件，上传测试 ZIP 和校验和。macOS 签名并公证，Windows 不签名。FFmpeg 需单独提供。不会公开发布或部署。 |
 
-原生 CI 在 Rust 编译前检查打包保护逻辑，每次使用前校验[锁定的原生库](../scripts/ci/prepare_graph.py)。文件缺失或校验失败即停止。版本须与 Cargo 精确匹配，同时更新各平台摘要。保留分平台缓存、精简调试符号、20 分钟编译和 10 分钟测试限制、本地源码构建的更长时限及 PR 任务 35 分钟总时限。
+原生 CI 在 Rust 编译前检查打包保护逻辑，每次使用前校验[锁定的原生库](../scripts/ci/prepare_graph.py)。文件缺失或校验失败即停止。版本须与 Cargo 精确匹配，同时更新各平台摘要。Windows ARM64 的 FFmpeg 下载须校验锁定的摘要。保留按平台和架构分开的缓存、精简调试符号、20 分钟编译和 10 分钟测试限制、本地源码构建的更长时限及 PR 任务 35 分钟总时限。
 
 仅当平台、工具链、输入文件、内嵌资源和依赖完全匹配时才复用[回归测试程序](../scripts/ci/regression_cache.py)。两份程序始终都要运行。打包任务重新编译。Dependabot PR 只恢复 Rust 缓存。可信 Windows 缓存任务复用桌面配置，未命中时预热测试及 Clippy 依赖。只有 `develop` 上手动启动的基准测试可以发布 Ubuntu 依赖镜像。采样使用全新运行器、不可变摘要及只读权限。保留共用的[安装脚本](../scripts/ci/ubuntu-deps/install.sh)。
 
@@ -81,9 +81,9 @@ npm start
 
 ### 打包和签名
 
-[打包脚本](../scripts/ci/package.py) 包含两份 README、OpenSSL 运行库及许可证。签名前重定位 macOS 库。保持 [Python 签名检查](../scripts/ci/sign_macos.py)、工作流条件、清理和产物命名一致。
+[打包脚本](../scripts/ci/package.py) 包含两份 README、OpenSSL 运行库及许可证。检查 `folder.exe` 和两个 OpenSSL DLL 的 PE 机器类型是否与对应的 Windows 架构一致。生成每个 Windows ZIP 前用 `--test-windows` 在 `PATH` 仅含 System32 的环境中运行待打包的 `folder.exe help`。签名前重定位 macOS 库。保持 [Python 签名检查](../scripts/ci/sign_macos.py)、工作流条件、清理和产物命名一致。
 
-- 手动运行 `main` 时打包两个平台，需设置 `sign_macos=true` 才会签名。在 `develop` 显式启用该选项只构建带 `-develop` 后缀的已签名 macOS 测试包。其他引用不可签名。手动运行使用独立并发组。
+- 手动运行 `main` 时打包三个目标，需设置 `sign_macos=true` 才会签名。在 `develop` 显式启用该选项只构建带 `-develop` 后缀的已签名 macOS 测试包。其他引用不可签名。手动运行使用独立并发组。
 - 保存凭据或手动触发签名构建需要所有者授权。中文所有者私有指南保留在 Git 之外。源码、日志、缓存和产物均不得包含密码、密钥或证书详情。
 - 凭据只在签名步骤中提供。使用 `MACOS_SIGNING_CERTIFICATE_BASE64`、`MACOS_SIGNING_CERTIFICATE_PASSWORD`、`MACOS_SIGNING_IDENTITY`、`APPLE_TEAM_ID`、`APPLE_ID` 和 `APPLE_APP_SPECIFIC_PASSWORD`。Apple 账户需启用双重认证并使用 App 专用密码。无需登录密码或 API 密钥。
 - 无论成功或失败均须清理随机密码保护的临时钥匙串。先签嵌套代码再签应用，启用强化运行时和时间戳。公证获批、装订票据并验证后，再生成最终 ZIP 和校验和。报告成功前核实远程结果。

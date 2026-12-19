@@ -15,6 +15,12 @@ import prepare_graph
 import graph_runtime
 
 
+def pe_header(machine):
+    dos = b"MZ".ljust(60, b"\0") + (128).to_bytes(4, "little")
+    coff = machine.to_bytes(2, "little") + bytes(18)
+    return dos.ljust(128, b"\0") + b"PE\0\0" + coff
+
+
 class GraphRuntimeTests(unittest.TestCase):
     def test_native_library_matches_the_exact_cargo_pin(self):
         root = Path(__file__).resolve().parents[2]
@@ -27,25 +33,55 @@ class GraphRuntimeTests(unittest.TestCase):
         )
 
     def test_windows_requires_both_libraries_and_includes_license(self):
+        for arch, machine, suffix, license_path in (
+            ("x86_64", 0x8664, "x64", "LICENSE.txt"),
+            ("arm64", 0xAA64, "arm64", "share/openssl/copyright"),
+        ):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                install = root / "openssl"
+                (install / "bin").mkdir(parents=True)
+                package = root / "package"
+                package.mkdir()
+                (package / "folder.exe").write_bytes(pe_header(machine))
+                names = (f"libssl-3-{suffix}.dll", f"libcrypto-3-{suffix}.dll")
+                with patch.dict(os.environ, {"OPENSSL_ROOT_DIR": str(install)}):
+                    for name in names:
+                        with self.assertRaisesRegex(RuntimeError, "Missing graph runtime"):
+                            graph_runtime.bundle_windows(package, arch)
+                        (install / "bin" / name).write_bytes(pe_header(machine) + name.encode())
+                    with self.assertRaisesRegex(RuntimeError, "license"):
+                        graph_runtime.bundle_windows(package, arch)
+                    license_file = install / license_path
+                    license_file.parent.mkdir(parents=True, exist_ok=True)
+                    license_file.write_text("OpenSSL test license")
+                    graph_runtime.bundle_windows(package, arch)
+                for name in names:
+                    self.assertEqual((package / name).read_bytes(), pe_header(machine) + name.encode())
+                self.assertEqual((package / "OpenSSL-LICENSE.txt").read_text(), "OpenSSL test license")
+
+    def test_windows_rejects_mislabeled_executable_or_runtime(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            install = root / "openssl"
-            (install / "bin").mkdir(parents=True)
+            (root / "bin").mkdir()
             package = root / "package"
             package.mkdir()
-            names = ("libssl-3-x64.dll", "libcrypto-3-x64.dll")
-            with patch.dict(os.environ, {"OPENSSL_ROOT_DIR": str(install)}):
-                with self.assertRaisesRegex(RuntimeError, "Missing graph runtime"):
-                    graph_runtime.bundle_windows(package)
-                for name in names:
-                    (install / "bin" / name).write_bytes(name.encode())
-                with self.assertRaisesRegex(RuntimeError, "license"):
-                    graph_runtime.bundle_windows(package)
-                (install / "LICENSE.txt").write_text("OpenSSL test license")
-                graph_runtime.bundle_windows(package)
-            for name in names:
-                self.assertEqual((package / name).read_bytes(), name.encode())
-            self.assertEqual((package / "OpenSSL-LICENSE.txt").read_text(), "OpenSSL test license")
+            paths = [package / "folder.exe", root / "bin/libssl-3-arm64.dll",
+                     root / "bin/libcrypto-3-arm64.dll"]
+            (root / "LICENSE.txt").write_text("OpenSSL test license")
+            for path in paths:
+                path.write_bytes(pe_header(0xAA64))
+            with patch.dict(os.environ, {"OPENSSL_ROOT_DIR": str(root)}):
+                for path in paths:
+                    with self.subTest(path=path.name):
+                        path.write_bytes(pe_header(0x8664))
+                        with self.assertRaisesRegex(RuntimeError, "Expected arm64 for " + path.name):
+                            graph_runtime.bundle_windows(package, "arm64")
+                    path.write_bytes(pe_header(0xAA64))
+                for invalid in (b"", pe_header(0xAA64)[:-1], bytes(160)):
+                    (package / "folder.exe").write_bytes(invalid)
+                    with self.assertRaisesRegex(RuntimeError, "Invalid .* header"):
+                        graph_runtime.bundle_windows(package, "arm64")
 
     def test_macos_relocates_binary_and_transitive_links_without_mutating_sources(self):
         with tempfile.TemporaryDirectory() as temporary:

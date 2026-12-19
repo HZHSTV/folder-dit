@@ -14,6 +14,18 @@ import zipfile
 from graph_runtime import bundle_macos, bundle_windows
 
 
+def smoke_windows(package):
+    # Exercise the staged runtime without the build machine's OpenSSL on PATH.
+    system = Path(os.environ["SYSTEMROOT"]) / "System32"
+    result = subprocess.run(
+        [str(package / "folder.exe"), "help"], cwd=package,
+        env={**os.environ, "PATH": str(system)}, capture_output=True,
+        check=True, timeout=30,
+    )
+    if b"Folder DIT" not in result.stdout:
+        raise RuntimeError("The staged Windows executable failed to display CLI help")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--platform", choices=("macos", "windows"), required=True)
@@ -24,9 +36,15 @@ def main():
         "--sign-macos", action="store_true",
         help="Developer ID sign, notarize and staple the macOS app before packaging",
     )
+    parser.add_argument(
+        "--test-windows", action="store_true",
+        help="Run the staged folder.exe help with only System32 on PATH before packaging",
+    )
     args = parser.parse_args()
     if args.sign_macos and args.platform != "macos":
         parser.error("--sign-macos is only valid with --platform macos")
+    if args.test_windows and args.platform != "windows":
+        parser.error("--test-windows is only valid with --platform windows")
     binary = args.binary.resolve(strict=True)
     if not binary.is_file():
         raise RuntimeError("The release executable is not a file")
@@ -83,15 +101,19 @@ def main():
             )
         else:
             shutil.copy2(binary, package / "folder.exe")
-            bundle_windows(package)
+            bundle_windows(package, args.arch)
+            if args.test_windows:
+                smoke_windows(package)
+            runtime = "ARM64" if args.arch == "arm64" else "x64"
             platform_notes = (
-                "Built and tested on Windows Server 2025 (x86_64).\n"
-                "Install FFmpeg, for example with Chocolatey: choco install ffmpeg\n"
-                "Ensure ffmpeg.exe, ffprobe.exe and ffplay.exe are available in PATH.\n"
-                "Then open folder.exe; run 'folder.exe help' from a terminal for CLI help.\n"
-                "Install Microsoft's Visual C++ 2015-2022 x64 Redistributable if the\n"
-                "system reports a missing VCRUNTIME or MSVCP runtime DLL.\n"
-                "This test executable is unsigned; Windows may show a reputation prompt.\n"
+                f"Built for Windows ({args.arch}).\n"
+                "Extract the entire ZIP and keep the DLLs alongside folder.exe.\n"
+                "Open folder.exe for FFmpeg setup or download the tools from\n"
+                "https://ffmpeg.org/download.html#build-windows\n"
+                "Run 'folder.exe help' in a terminal for CLI help.\n"
+                f"Install the Microsoft Visual C++ {runtime} Redistributable if Windows\n"
+                "reports a missing VCRUNTIME or MSVCP runtime DLL.\n"
+                "This test executable is unsigned. Windows may show a reputation prompt.\n"
             )
         notes = (
             "Folder DIT " + version + " - CI test build\n\n" + platform_notes + "\n"
