@@ -1,4 +1,4 @@
-//! Small embedded transport symbols; no system-font or network dependency.
+//! Embedded desktop symbols with no system-font or network dependency.
 use gpui::{AssetSource, SharedString};
 use gpui_component::IconNamed;
 use std::borrow::Cow;
@@ -28,7 +28,8 @@ impl IconNamed for TransportIcon {
     }
 }
 
-gpui_component_assets::icon_assets!(PreviewAudioIcons, [VolumeX, Volume2]);
+// The catalog has more named icons than the default GPUI component bundle.
+gpui_component_assets::icon_assets!(DesktopIcons, [VolumeX, Volume2, CirclePlay, Tags]);
 
 pub(super) struct DesktopAssets;
 impl AssetSource for DesktopAssets {
@@ -36,7 +37,7 @@ impl AssetSource for DesktopAssets {
         if let Some((_, bytes)) = ICONS.iter().find(|(name, _)| *name == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
-        if let Some(bytes) = PreviewAudioIcons.load(path)? {
+        if let Some(bytes) = DesktopIcons.load(path)? {
             return Ok(Some(bytes));
         }
         gpui_component_assets::Assets.load(path)
@@ -44,7 +45,7 @@ impl AssetSource for DesktopAssets {
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
         let mut entries = gpui_component_assets::Assets.list(path)?;
-        entries.extend(PreviewAudioIcons.list(path)?);
+        entries.extend(DesktopIcons.list(path)?);
         entries.extend(
             ICONS
                 .iter()
@@ -52,5 +53,32 @@ impl AssetSource for DesktopAssets {
                 .map(|(name, _)| (*name).into()),
         );
         Ok(entries)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_component_assets::IconName;
+
+    #[test]
+    fn guide_setup_and_audio_symbols_are_bundled() {
+        let listed = DesktopAssets.list("icons/").unwrap();
+        for name in [
+            IconName::VolumeX,
+            IconName::Volume2,
+            IconName::FolderOpen,
+            IconName::CirclePlay,
+            IconName::Tags,
+            IconName::LoaderCircle,
+            IconName::CircleCheck,
+            IconName::TriangleAlert,
+            IconName::ExternalLink,
+        ] {
+            let path = name.path();
+            assert!(listed.contains(&path), "{path}");
+            let svg = DesktopAssets.load(&path).unwrap().unwrap();
+            assert!(svg.windows(4).any(|part| part == b"<svg"), "{path}");
+        }
     }
 }

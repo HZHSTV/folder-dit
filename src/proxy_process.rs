@@ -681,12 +681,53 @@ impl Progress {
 }
 
 pub(crate) fn run(
-    mut command: Command,
+    command: Command,
     files: Files,
     permit: Permit,
     cancelled: &AtomicBool,
     slot: &Mutex<Option<Child>>,
     limits: Limits,
+    on_failure: impl FnOnce(),
+) -> Result<Completed, String> {
+    run_captured(
+        command,
+        (files, permit),
+        cancelled,
+        slot,
+        limits,
+        64 * 1024,
+        on_failure,
+    )
+}
+
+/// Package updates can emit long warnings on stderr. Keep the larger budget
+/// local to setup and use the same admission, cancellation and reaper as media.
+pub(crate) fn run_installer(command: Command, cancelled: &AtomicBool) -> Result<Completed, String> {
+    const STREAM_LIMIT: usize = 1024 * 1024;
+    let permit = Permit::acquire(cancelled, false)?.ok_or("No installer process slot")?;
+    let files = Files::new(&std::env::temp_dir().join("folder-tool-install"))?;
+    run_captured(
+        command,
+        (files, permit),
+        cancelled,
+        &Mutex::new(None),
+        Limits {
+            wall: Duration::from_secs(600),
+            stalled: None,
+            stdout_bytes: STREAM_LIMIT,
+        },
+        STREAM_LIMIT,
+        || {},
+    )
+}
+
+fn run_captured(
+    mut command: Command,
+    (files, permit): (Files, Permit),
+    cancelled: &AtomicBool,
+    slot: &Mutex<Option<Child>>,
+    limits: Limits,
+    stderr_bytes: usize,
     on_failure: impl FnOnce(),
 ) -> Result<Completed, String> {
     let mut running = Running {
@@ -698,7 +739,7 @@ pub(crate) fn run(
     let result = (|| {
         let files = running.files.as_ref().unwrap();
         let mut stdout = OutputCapture::open(&files.stdout, limits.stdout_bytes)?;
-        let mut stderr = OutputCapture::open(&files.stderr, 64 * 1024)?;
+        let mut stderr = OutputCapture::open(&files.stderr, stderr_bytes)?;
         command
             .stdin(Stdio::null())
             .stdout(

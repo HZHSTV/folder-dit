@@ -16,6 +16,7 @@ VERSION = "0.23.1"
 ASSETS = {
     ("macos", "arm64"): ("liblbug-static-osx-arm64.tar.gz", "eded81f952d251e092fdf6b486f2db98db7e369a0731755166b7c9f2b0befb01"),
     ("windows", "x86_64"): ("liblbug-static-windows-x86_64.zip", "673be537a31fd831c8e74719b24ea34055cc3fdbaed96fd78e2efdd94bf581a0"),
+    ("windows", "arm64"): ("liblbug-static-windows-arm64.zip", "3435feab6ff6b366d930910fa15d3596dbbd7595316ae617d231210beed4fc38"),
     ("linux", "x86_64"): ("liblbug-static-linux-x86_64-compat.tar.gz", "e7d0d5962a20cecadb6dd6474c49f0003e6f9af72d347e2b3d2c7cf760b7a510"),
 }
 

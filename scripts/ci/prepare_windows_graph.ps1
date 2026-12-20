@@ -1,3 +1,13 @@
+param(
+  [ValidateSet('x86_64', 'arm64')]
+  [string]$Arch = 'x86_64'
+)
+
+$abi = if ($Arch -eq 'arm64') { 'arm64' } else { 'x64' }
+$rustArch = if ($abi -eq 'arm64') { 'aarch64' } else { 'x86_64' }
+if ((rustc -vV) -notcontains "host: $rustArch-pc-windows-msvc") {
+  throw "Expected a native $abi MSVC toolchain"
+}
 $candidates = @($env:OPENSSL_ROOT_DIR,
   (Join-Path $env:ProgramFiles 'OpenSSL'),
   (Join-Path $env:ProgramFiles 'OpenSSL-Win64'))
@@ -10,7 +20,9 @@ foreach ($candidate in ($candidates | Where-Object { $_ } | Select-Object -Uniqu
   if (-not (Test-Path $program)) { continue }
   $version = & $program version
   if ($LASTEXITCODE -ne 0 -or $version -notmatch '^OpenSSL 3\.') { continue }
-  foreach ($relative in @('lib\VC\x64\MD', 'lib')) {
+  if (-not (Test-Path (Join-Path $candidate "bin\libssl-3-$abi.dll")) -or
+      -not (Test-Path (Join-Path $candidate "bin\libcrypto-3-$abi.dll"))) { continue }
+  foreach ($relative in @("lib\VC\$abi\MD", 'lib')) {
     $libraries = Join-Path $candidate $relative
     if ((Test-Path (Join-Path $candidate 'include\openssl\ssl.h')) -and
         (Test-Path (Join-Path $libraries 'libssl.lib')) -and
@@ -22,7 +34,7 @@ foreach ($candidate in ($candidates | Where-Object { $_ } | Select-Object -Uniqu
   }
   if ($opensslRoot) { break }
 }
-if (-not $opensslRoot) { throw 'Install OpenSSL 3 x64 development files or set OPENSSL_ROOT_DIR to their installation directory' }
+if (-not $opensslRoot) { throw "Install OpenSSL 3 $abi development files or set OPENSSL_ROOT_DIR to their installation directory" }
 Write-Host "Using OpenSSL at $opensslRoot"
 cmake --version
 if ($LASTEXITCODE -ne 0) { throw 'CMake is required to build LadybugDB' }

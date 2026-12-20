@@ -118,6 +118,8 @@ def run(binary: Path, native: bool = False):
             guest = snapshot(origin, token)
             require(guest["session"]["role"] == "guest" and guest["session"]["inviteUrl"] is None and guest["session"]["addresses"] == [], "Guest received host capabilities")
             def check_guest_paths(value):
+                require("onboardingComplete" not in value["state"], "Guest received owner onboarding status")
+                require(not {"packageManager", "installCommand", "installLog", "installStatus", "windowsBuild"}.intersection(value["state"]["mediaTools"]), "Guest received installation details")
                 require(value["state"]["projectRoot"] == project.name, "Guest did not receive the project display name")
                 require(all(path not in json.dumps(value) for path in (str(root), str(root.resolve()))), "Guest response exposed a host absolute path")
                 require([item["path"] for item in value["state"]["items"]] == ["one.png", "two.png"], "Guest relative media paths changed")
@@ -140,7 +142,7 @@ def run(binary: Path, native: bool = False):
             for header in ({"Origin": "https://example.invalid"}, {"Host": "example.invalid"}, {"Sec-Fetch-Site": "cross-site"}):
                 status, _ = request(origin, token, "/api/state", headers=header)
                 require(status == 403, "Guest origin protection failed")
-            for kind in ("trash", "shortcut", "save_rule", "execute_organization", "appearance", "language", "playback_speed", "preview_width", "dialog", "open_project", "shutdown"):
+            for kind in ("trash", "shortcut", "save_rule", "execute_organization", "appearance", "language", "finish_onboarding", "check_media_tools", "install_media_tools", "playback_speed", "preview_width", "dialog", "open_project", "shutdown"):
                 status, _ = command(origin, token, guest["state"], guest["session"], {"type": kind})
                 require(status == 400, f"Guest command was not restricted: {kind}")
             for audio_command in ({"type": "toggle_preview_mute"}, {"type": "preview_volume", "volume": 85}):

@@ -171,6 +171,7 @@ impl Desktop {
                 ("video", self.t("Video processing…", "视频处理…")),
                 ("proxy", self.t("Proxy location…", "代理位置…")),
                 ("tools", self.t("FFmpeg tools…", "FFmpeg 工具…")),
+                ("guide", self.t("Getting started…", "入门指南…")),
             ],
             _ => vec![
                 ("balanced", self.t("Balanced layout", "均衡布局")),
@@ -405,6 +406,7 @@ impl Desktop {
             "preferences" => self.open_panel(Panel::Settings, window, cx),
             "video" => self.open_panel(Panel::Video, window, cx),
             "tools" => self.open_panel(Panel::Tools, window, cx),
+            "guide" => self.open_panel(Panel::Guide, window, cx),
             "proxy" => self.open_panel(Panel::Proxy, window, cx),
             "balanced" | "preview" | "classification" => {
                 self.preset = match action {

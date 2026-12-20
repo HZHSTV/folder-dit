@@ -18,7 +18,7 @@ import { Workspace, WorkspaceSizes, useWorkspaceLayout } from "./components/Work
 import { WorkspaceTabs, type WorkspacePage } from "./components/WorkspaceTabs";
 import { VideoMap } from "./components/VideoMap";
 import type { WorkspacePanel, WorkspacePreset } from "./workspace";
-import type { AccelerationMode, AppearanceMode } from "../shared/protocol";
+import type { AccelerationMode, AppearanceMode, Command } from "../shared/protocol";
 import {
   CheckOutlined,
   FolderOpenOutlined,
@@ -34,6 +34,7 @@ import { Preview } from "./components/Preview";
 import { Details } from "./components/Details";
 import { MediaStrip } from "./components/MediaStrip";
 import { SessionDialog, useBrowserSession } from "./components/SessionDialog";
+import { SetupDialog, setupPanel, type SetupRequest } from "./components/SetupDialog";
 import { RulesDialog } from "./components/RulesDialog";
 import { IdleDelayInput } from "./components/IdleDelayInput";
 import { useAppearance } from "./useAppearance";
@@ -106,8 +107,8 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   }, [isHost, state?.appearance.language, language, setLanguage]);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [videoOpen, setVideoOpen] = useState(false);
-  const [toolsOpen, setToolsOpen] = useState(false);
-  const [toolsDismissed, setToolsDismissed] = useState(false);
+  const [setupRequest, setSetupRequest] = useState<SetupRequest>("startup");
+  const [setupPending, setSetupPending] = useState(false);
   const [videoDraft, setVideoDraft] = useState<{ decode: AccelerationMode; encode: AccelerationMode }>({ decode: "software", encode: "hardware" });
   const [closed, setClosed] = useState(false);
   const [copySettingsBusy, setCopySettingsBusy] = useState(false);
@@ -115,9 +116,9 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   const appearanceTheme = useAppearance(appearance);
   const proxyOpen = isHost && Boolean(state?.proxyLocationNeeded);
   const organizeOpen = isHost && state?.organizePlan !== null && state?.organizePlan !== undefined;
-  const toolsVisible = isHost && (toolsOpen || Boolean(state?.mediaTools.error && !toolsDismissed));
-  const localDialogOpen =
-    layoutOpen || rulesModalOpen || proxyOpen || organizeOpen || settingsOpen || sharingOpen || appearanceOpen || videoOpen || toolsVisible;
+  const otherDialogOpen = layoutOpen || rulesModalOpen || organizeOpen || settingsOpen || sharingOpen || appearanceOpen || videoOpen;
+  const setup = !closed && !otherDialogOpen && menuOpen === null ? setupPanel(isHost, state, setupRequest) : null;
+  const localDialogOpen = otherDialogOpen || proxyOpen || setup !== null;
   const dialogOpen = localDialogOpen || menuOpen !== null || nativeBusy || closed || Boolean(state?.organizing);
   const selected = state?.items.find((item) => item.index === state.selected);
   const classification = useClassification(state, selected, run);
@@ -144,6 +145,24 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
   async function native(action: () => Promise<void>) {
     await run(() => nativeAction(action));
   }
+  function closeSetup(chooseFolder = false) {
+    if (!setup || !state) return;
+    // A quick skip must not lose a late FFmpeg check or installation failure.
+    setSetupRequest(state.mediaTools.checking ? "pending-check" : null);
+    const finish = setup === "guide" && state.onboardingComplete === false
+      ? send({ type: "finish_onboarding" }) : Promise.resolve();
+    if (chooseFolder) void native(async () => {
+      await finish;
+      await window.folder.chooseProject();
+    });
+  }
+  async function checkTools(action: Extract<Command, { type: "check_media_tools" | "install_media_tools" }>) {
+    // Keep an automatic prompt open for progress and the result, even on success.
+    setSetupRequest(setup);
+    setSetupPending(true);
+    try { await send(action); }
+    finally { setSetupPending(false); }
+  }
   const workspaceMounted = Boolean(state?.projectRoot && !closed);
   const projectReady = workspaceMounted && !nativeBusy && !state?.organizing;
   // Entering the map (including a direct map link or a newly scanned project)
@@ -161,7 +180,10 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
     ...(isHost ? [{ key: "tags", label: tagSettingsTitle, disabled: !projectReady }] : []),
     { key: "video", label: t("视频处理…"), disabled: !configReady || state?.exporting },
     { key: "proxy", label: t("代理位置…"), disabled: !isHost || !projectReady },
-    { key: "tools", label: t("FFmpeg 工具…"), disabled: !isHost || !state || nativeBusy || closed || state.exporting || state.organizing },
+    ...(isHost ? [
+      { key: "tools", label: t("FFmpeg 工具…"), disabled: !state || nativeBusy || closed || state.exporting || state.organizing },
+      { key: "guide", label: t("入门指南…"), disabled: !state || nativeBusy || closed || state.organizing },
+    ] : []),
   ];
   function openSetting(key: string) {
     setMenuOpen(null);
@@ -174,7 +196,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
     }
     if (key === "video" && state) { setVideoDraft(state.preferences.video); setVideoOpen(true); }
     if (key === "proxy") void send({ type: "open_proxy_dialog" });
-    if (key === "tools") setToolsOpen(true);
+    if (key === "tools" || key === "guide") setSetupRequest(key);
   }
   const projectName = state?.projectRoot
     ?.replaceAll("\\", "/")
@@ -350,7 +372,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
               disabled={!isHost}
               type="primary"
               size="large"
-              icon={<FolderOpenOutlined />}
+              icon={<FolderOpenOutlined aria-hidden="true" />}
               loading={nativeBusy}
               onClick={() => {
                 void native(() => window.folder.chooseProject());
@@ -507,23 +529,15 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
             ))}
           </div>
         </Modal>
-        <Modal
-          title={t("FFmpeg 视频工具")}
-          open={toolsVisible}
-          onCancel={() => { setToolsOpen(false); setToolsDismissed(true); }}
-          footer={<Button onClick={() => { setToolsOpen(false); setToolsDismissed(true); }}>{t("关闭")}</Button>}
-        >
-          <p>{t("视频预览、导出和音频播放需要 FFmpeg、ffprobe 与 ffplay。")}</p>
-          {state?.mediaTools.checking ? <Spin tip={t("正在检查视频工具…")}><div style={{ height: 48 }} /></Spin> : state?.mediaTools.error ? <Alert type="warning" title={t("视频工具尚未就绪")} description={<span style={{ whiteSpace: "pre-wrap" }}>{translateBackend(state.mediaTools.error, locale)}</span>} /> : <Alert type="success" title={t("视频工具已就绪")} />}
-          <p>{t("已安装？选择 ffmpeg 可执行文件。它所在的目录需同时包含 ffprobe 和 ffplay；位置会保存到本机。")}</p>
-          <div className="button-row">
-            <Button disabled={nativeBusy || state?.mediaTools.checking || state?.exporting} onClick={() => { void native(() => window.folder.chooseMediaTools()); }}>{t("选择 ffmpeg…")}</Button>
-            <Button disabled={nativeBusy || state?.mediaTools.checking || state?.exporting} onClick={() => { void send({ type: "check_media_tools" }); }}>{t("重新检测")}</Button>
-          </div>
-          <p>{t("尚未安装？下载安装脚本，运行后点击“重新检测”。脚本会安装工具并保存位置。")}</p>
-          <Button href={state?.mediaTools.platform === "windows" ? "/install-ffmpeg.ps1" : "/install-ffmpeg.sh"} download>{t("下载安装脚本")}</Button>
-          <p className="muted">{state?.mediaTools.platform === "windows" ? t("Windows：在下载目录打开 PowerShell，运行 powershell -ExecutionPolicy Bypass -File .\\install-ffmpeg.ps1。优先使用已安装的 winget、Scoop 或 Chocolatey，再尝试发布者下载。") : t("macOS：在下载目录打开终端，运行 bash ./install-ffmpeg.sh。优先使用 Homebrew 或 MacPorts；Intel Mac 可回退到发布者下载，Apple Silicon 需要原生安装。")}</p>
-        </Modal>
+        {state && isHost && <SetupDialog
+          panel={setup}
+          state={state}
+          nativeBusy={nativeBusy || setupPending}
+          onClose={closeSetup}
+          onChoose={() => { setSetupRequest(setup); void native(() => window.folder.chooseMediaTools()); }}
+          onRecheck={() => void checkTools({ type: "check_media_tools" })}
+          onInstall={(retry) => void checkTools({ type: "install_media_tools", retry })}
+        />}
         <Modal
           title={t("视频处理")}
           open={videoOpen}
@@ -556,7 +570,7 @@ function AppContent({ language, setLanguage }: { language: LanguagePreference; s
         </Modal>
         <Modal
           title={t("代理缓存位置")}
-          open={proxyOpen && !toolsVisible}
+          open={proxyOpen && !setup}
           onCancel={() => {
             void send({ type: "close_proxy_dialog" });
           }}

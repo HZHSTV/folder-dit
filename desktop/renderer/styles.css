@@ -1083,6 +1083,61 @@ summary > .muted { margin-left: 12px; }
 .strip-scroll .media-name { font-size: 10px; }
 .strip-scroll .ant-empty { margin: auto; }
 .strip-scroll .ant-empty-image { display: none; }
+.setup-steps {
+  display: grid;
+  gap: 14px;
+  list-style: none;
+  margin: 0;
+  padding: 12px 0 18px;
+  border-bottom: 1px solid var(--border);
+}
+.setup-steps li { display: flex; align-items: center; gap: 12px; }
+.setup-steps li > .anticon {
+  display: grid;
+  place-content: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  font-size: 18px;
+  color: var(--accent);
+  background: var(--welcome-icon-background);
+  border-radius: 8px;
+}
+.setup-steps p, .setup-tools details { color: var(--text-secondary); }
+.setup-tools {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 0 6px;
+  overflow-wrap: anywhere;
+}
+.setup-tools .anticon-warning { color: var(--warning); }
+.setup-tools .anticon-check-circle { color: var(--success); }
+.setup-tools .setup-link { color: var(--accent); text-decoration: underline; }
+.setup-link:focus-visible, .setup-log:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.setup-tools details > * + * { margin-top: 8px; }
+.setup-diagnostics { white-space: pre-wrap; }
+.setup-command {
+  align-self: stretch;
+  padding: 8px 10px;
+  background: var(--surface-toolbar);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.setup-command code { flex-basis: 100%; user-select: all; }
+.setup-log {
+  width: 100%;
+  padding: 8px;
+  color: var(--text);
+  background: var(--surface-toolbar);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  font: 1rem/1.5 ui-monospace, monospace;
+  resize: vertical;
+}
+.setup-actions { justify-content: flex-end; }
+
 .settings-form { display: flex; flex-direction: column; gap: 16px; padding-block: 12px; }
 .setting-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
 .setting-row .ant-select, .setting-row .ant-input { width: 220px; }

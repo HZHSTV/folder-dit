@@ -10,14 +10,33 @@ Browse local photos and videos, tag clips, and export selected ranges. Folder DI
 
 ## Open a project
 
-1. In [Desktop builds](https://github.com/HZHSTV/folder-dit/actions/workflows/desktop.yml), open a successful push to `main` and download your platform’s artifact. Extract both the download and the ZIP inside. Open **Folder DIT.app** on Apple silicon or **folder.exe** on 64-bit Windows. Keep the bundled libraries alongside the app. The macOS artifact is signed and notarized. The Windows test build is unsigned.
-2. For video, install FFmpeg separately. Under **Settings → FFmpeg tools**, select `ffmpeg` in a folder that also contains `ffprobe` and `ffplay`. These tools process video, read metadata and play audio, respectively. You can also use the installer offered by the app. It runs only when you start it.
-3. Choose a project folder and a proxy location. Folder DIT scans subfolders for recognized media. A listed file may still lack decoder support. Switch between the tree and list views to change browsing order.
-4. Select an item in **Preview**. Drag dividers or choose a layout from **Workspace**. In **Settings → Preferences**, choose language, appearance and autoplay. On macOS, native menus appear in the system menu bar.
-
-If the tools are missing at startup, set `FOLDER_FFMPEG`, `FOLDER_FFPROBE` and `FOLDER_FFPLAY` to their full executable paths or choose the directory again in Settings.
+1. In [Desktop builds](https://github.com/HZHSTV/folder-dit/actions/workflows/desktop.yml), open a successful push to `main` and download the artifact for your computer. On Windows 11 on Arm choose `folder-dit-windows-arm64`. On Intel or AMD Windows PCs choose `folder-dit-windows-x86_64`.
+2. Extract the download and the ZIP inside. Keep the bundled libraries alongside the app. On Apple silicon open **Folder DIT.app** (signed and notarized). On Windows open **folder.exe** (unsigned).
+3. **Welcome to Folder DIT** introduces the workspace and checks the [FFmpeg video tools](#set-up-ffmpeg). Choose **Skip** to continue without setup. The app remembers your choice across projects and owner views. Reopen the guide under **Settings → Getting started…**.
+4. Choose a project folder and a proxy location. Folder DIT scans subfolders for recognized media without moving the originals. A listed file may still lack decoder support. Switch between the tree and list views to change browsing order.
+5. Select an item in **Preview**. Drag dividers or choose a layout from **Workspace**. In **Settings → Preferences**, choose language, appearance and autoplay. On macOS, native menus appear in the system menu bar.
 
 Use **File → Open browser view** to join the same session. Closing a companion tab leaves the native session running. Quitting the native app ends it. The browser view uses embedded assets. A packaged app needs neither Node.js nor a separate database server.
+
+### Set up FFmpeg
+
+Only the host needs `ffmpeg`, `ffprobe` and `ffplay` for video processing, metadata and audio. If any tool fails its startup check, follow the prompt or open **Settings → FFmpeg tools…**. Installation starts only on request.
+
+| System | If the package manager is missing | Install FFmpeg |
+| --- | --- | --- |
+| macOS | Install [Homebrew](https://brew.sh/) or [MacPorts](https://www.macports.org/install.php), then click **Recheck**. | Click **Install with Homebrew**. With MacPorts, run [`sudo port install ffmpeg`](https://ports.macports.org/port/ffmpeg/) in Terminal and click **Recheck**. |
+| Windows | [WinGet](https://learn.microsoft.com/en-us/windows/package-manager/winget/) requires Windows 10 version 1809 (build 17763) or later. Run `winver` if unsure. On older builds, [upgrade Windows](https://www.microsoft.com/software-download/windows11) first. Then install or update [Microsoft App Installer](https://apps.microsoft.com/detail/9nblggh4nns1) and click **Recheck**. | Click **Install with WinGet**. The ARM64 app requests native ARM64 tools. |
+| Linux | Use your distribution’s package manager. | Install an FFmpeg package with all three tools and click **Recheck**. |
+
+For manual setup, use **Copy command** when available and run it in Terminal or PowerShell. You can also choose a build from the [FFmpeg download page](https://ffmpeg.org/download.html). On macOS and Windows, the owner browser also offers optional scripts under **Check results and other setup options**. Click **Recheck** after installation.
+
+If already installed, use **Choose ffmpeg…** to select `ffmpeg` (`ffmpeg.exe` on Windows) alongside `ffprobe` and `ffplay`. The app saves the validated location for all projects. The overrides `FOLDER_FFMPEG`, `FOLDER_FFPROBE` and `FOLDER_FFPLAY` take precedence.
+
+If setup fails, choose **Update Homebrew & retry** or **Refresh WinGet source & retry** when offered. With MacPorts, run `sudo port selfupdate`, repeat the install command and click **Recheck**.
+
+If the problem persists, review the error log, remove private details such as usernames and paths, then use **Copy error log** to share it with the developer. Nothing is sent automatically.
+
+If the app reports unreadable settings, repair `~/.folder/media-tools.json` or check `FOLDER_MEDIA_TOOLS_CONFIG` before rechecking. The app preserves the file.
 
 ## Classify and find clips
 
