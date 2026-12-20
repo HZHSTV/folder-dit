@@ -10,10 +10,11 @@
 
 ## 打开项目
 
-1. 进入 [Desktop builds](https://github.com/HZHSTV/folder-dit/actions/workflows/desktop.yml)，选择一次成功的 `main` 分支推送构建，下载对应平台的产物。解压下载文件，再解压其中的 ZIP。Apple 芯片的 Mac 打开 **Folder DIT.app**，64 位 Windows 打开 **folder.exe**。请保留随应用提供的库文件。macOS 构建已签名并公证，Windows 测试包未签名。
-2. 处理视频需单独安装 FFmpeg。在**设置 → FFmpeg 工具**中选择 `ffmpeg`，确保同一目录下还有 `ffprobe` 和 `ffplay`。三者分别负责视频处理、读取元数据和播放声音。也可以使用应用提供的安装脚本，脚本仅在手动启动后运行。
-3. 选择项目文件夹和代理位置。Folder DIT 会递归扫描可识别的素材，列出的文件仍可能因缺少解码支持而无法预览。切换**目录树**和**列表**可改变浏览顺序。
-4. 在**预览**页选择素材。拖动分隔条或通过**工作区**菜单切换布局。在**设置 → 偏好设置**中选择语言、外观和自动播放选项。macOS 原生窗口的菜单位于系统菜单栏。
+1. 进入 [Desktop builds](https://github.com/HZHSTV/folder-dit/actions/workflows/desktop.yml)，选择一次成功的 `main` 分支推送构建，下载适用于本机的产物。Arm 版 Windows 11 选择 `folder-dit-windows-arm64`，使用 Intel 或 AMD 处理器的 Windows 电脑选择 `folder-dit-windows-x86_64`。
+2. 解压下载文件，再解压其中的 ZIP。请保留随应用提供的库文件。Apple 芯片的 Mac 打开 **Folder DIT.app**（已签名并公证），Windows 打开 **folder.exe**（未签名）。
+3. 处理视频需单独安装 FFmpeg。在**设置 → FFmpeg 工具**中选择 `ffmpeg`，确保同一目录下还有 `ffprobe` 和 `ffplay`。三者分别负责视频处理、读取元数据和播放声音。也可以使用应用提供的安装脚本，脚本仅在手动启动后运行。
+4. 选择项目文件夹和代理位置。Folder DIT 会递归扫描可识别的素材，列出的文件仍可能因缺少解码支持而无法预览。切换**目录树**和**列表**可改变浏览顺序。
+5. 在**预览**页选择素材。拖动分隔条或通过**工作区**菜单切换布局。在**设置 → 偏好设置**中选择语言、外观和自动播放选项。macOS 原生窗口的菜单位于系统菜单栏。
 
 若启动时找不到媒体工具，可将 `FOLDER_FFMPEG`、`FOLDER_FFPROBE` 和 `FOLDER_FFPLAY` 设为各自的可执行文件完整路径，或在设置中重新选择工具所在目录。
 

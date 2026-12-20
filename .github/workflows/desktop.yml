@@ -45,7 +45,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' && inputs.sign_macos && '[{"runner":"macos-15","platform":"macos","arch":"arm64","python":"python3","binary":"target/release/folder"}]' || '[{"runner":"macos-15","platform":"macos","arch":"arm64","python":"python3","binary":"target/release/folder"},{"runner":"windows-2025","platform":"windows","arch":"x86_64","python":"python","binary":"target/release/folder.exe"}]') }}
+        include: >-
+          ${{ fromJSON(github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' && inputs.sign_macos &&
+          '[{"runner":"macos-15","platform":"macos","arch":"arm64","python":"python3","binary":"target/release/folder"}]' ||
+          '[{"runner":"macos-15","platform":"macos","arch":"arm64","python":"python3","binary":"target/release/folder"},
+            {"runner":"windows-2025","platform":"windows","arch":"x86_64","python":"python","binary":"target/release/folder.exe"},
+            {"runner":"windows-11-arm","platform":"windows","arch":"arm64","python":"python","binary":"target/release/folder.exe"}]') }}
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,6 +85,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
+          architecture: ${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}
           cache: npm
 
       - name: Install frontend dependencies
@@ -110,10 +116,22 @@ jobs:
         if: steps.scope.outputs.browser_only != 'true' && runner.os == 'Windows'
         shell: pwsh
         run: |
-          choco install ffmpeg --yes --no-progress
-          if ($LASTEXITCODE -ne 0) { throw "FFmpeg installation failed" }
-          # Use the actual programs, not Chocolatey process-launching shims.
-          $package = Join-Path $env:ChocolateyInstall 'lib/ffmpeg'
+          if ('${{ matrix.arch }}' -eq 'arm64') {
+            # Use a retained monthly FFmpeg-Builds release with native ARM64 tools.
+            $release = 'autobuild-2026-11-30-12-45'
+            $asset = 'ffmpeg-n8.1.3-1018-g945159fc5b-winarm64-gpl-8.1.zip'
+            $sha256 = '2c33782b84f6f6693a6a850a0905cfe570cc49016514c72c4c20b71ae52bfdd8'
+            $archive = Join-Path $env:RUNNER_TEMP $asset
+            $package = Join-Path $env:RUNNER_TEMP 'ffmpeg-arm64'
+            Invoke-WebRequest "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$release/$asset" -OutFile $archive
+            if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $sha256) { throw 'FFmpeg archive checksum mismatch' }
+            Expand-Archive -LiteralPath $archive -DestinationPath $package
+          } else {
+            choco install ffmpeg --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "FFmpeg installation failed" }
+            # Use the actual programs, not Chocolatey process-launching shims.
+            $package = Join-Path $env:ChocolateyInstall 'lib/ffmpeg'
+          }
           $encoder = Get-ChildItem $package -Recurse -Filter ffmpeg.exe -File |
             Where-Object {
               (Test-Path (Join-Path $_.DirectoryName 'ffprobe.exe')) -and
@@ -142,7 +160,7 @@ jobs:
       - name: Prepare graph dependencies on Windows
         if: steps.scope.outputs.browser_only != 'true' && runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/ci/prepare_windows_graph.ps1
+        run: ./scripts/ci/prepare_windows_graph.ps1 -Arch '${{ matrix.arch }}'
 
       - name: Prepare checksum-pinned LadybugDB library
         if: steps.scope.outputs.browser_only != 'true'
@@ -184,6 +202,29 @@ jobs:
         if: steps.scope.outputs.browser_only != 'true'
         run: cargo clippy --locked --lib --bin folder -- -D warnings
 
+      # The headless tests omit GPUI. Link the actual app on Arm, check its
+      # machine type (Windows can emulate x64), and start its embedded host.
+      - name: Build and smoke-test native Windows ARM64 on PRs
+        if: github.event_name == 'pull_request' && steps.scope.outputs.browser_only != 'true' && matrix.platform == 'windows' && matrix.arch == 'arm64'
+        run: |
+          cargo build --locked --bin folder
+          python -c "from pathlib import Path; from scripts.ci.graph_runtime import require_windows_arch; require_windows_arch(Path('target/debug/folder.exe'), 'arm64')"
+          python scripts/browser_smoke.py --binary target/debug/folder.exe
+
+      - name: Select Windows SDK shader compiler on Arm
+        if: env.PACKAGE_BUILD == 'true' && matrix.platform == 'windows' && matrix.arch == 'arm64'
+        shell: pwsh
+        run: |
+          # GPUI uses fxc.exe to generate DirectX bytecode. Some SDKs ship only an x64 host tool.
+          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          foreach ($arch in @('arm64', 'x64')) {
+            $fxc = Get-ChildItem "$sdk\10.*\$arch\fxc.exe" -File -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending | Select-Object -First 1
+            if ($fxc) { break }
+          }
+          if (-not $fxc) { throw 'Windows SDK shader compiler fxc.exe is required' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+
       - name: Build release executable
         if: env.PACKAGE_BUILD == 'true'
         run: cargo build --release --locked
@@ -198,6 +239,7 @@ jobs:
           ${{ matrix.python }} scripts/ci/package.py
           --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
           --binary "${{ matrix.binary }}" --output "$RUNNER_TEMP/artifacts"
+          ${{ matrix.platform == 'windows' && '--test-windows' || '' }}
 
       - name: Sign, notarize and package macOS app
         if: env.SIGN_MACOS == 'true'
