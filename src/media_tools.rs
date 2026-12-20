@@ -1,5 +1,11 @@
 //! Machine-local FFmpeg discovery. Environment overrides take precedence over
-//! the saved installation directory, then the inherited PATH. No shell is used.
+//! the saved installation directory, inherited PATH and finally known package
+//! manager locations. No shell is used.
+mod discovery;
+mod installer;
+pub use discovery::package_manager;
+pub use installer::{install_command, run_installer};
+
 use crate::proxy_process::{self, Files, Limits, Permit};
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
@@ -55,6 +61,14 @@ fn load(path: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Some(config.directory))
 }
 
+/// Settings errors cannot be repaired by installing another copy of FFmpeg.
+/// Check before offering an installer and again when the owner starts one.
+pub fn validated_config_path() -> Result<PathBuf, String> {
+    let path = default_path()?;
+    load(&path)?;
+    Ok(path)
+}
+
 fn tool_path(directory: &Path, tool: &str) -> PathBuf {
     directory.join(if cfg!(windows) {
         format!("{tool}.exe")
@@ -66,7 +80,7 @@ fn tool_path(directory: &Path, tool: &str) -> PathBuf {
 fn resolve(tool: &str, directory: Option<&Path>, override_value: Option<OsString>) -> OsString {
     override_value.unwrap_or_else(|| {
         directory.map_or_else(
-            || tool.into(),
+            || discovery::path_or_package(tool),
             |path| tool_path(path, tool).into_os_string(),
         )
     })
@@ -261,7 +275,10 @@ mod tests {
             resolve("ffprobe", Some(&root), None),
             tool_path(&root, "ffprobe").into_os_string()
         );
-        assert_eq!(resolve("ffplay", None, None), OsString::from("ffplay"));
+        assert_eq!(
+            resolve("ffplay", None, Some("custom-ffplay".into())),
+            OsString::from("custom-ffplay")
+        );
     }
 
     #[test]

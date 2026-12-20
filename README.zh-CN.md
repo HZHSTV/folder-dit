@@ -12,13 +12,31 @@
 
 1. 进入 [Desktop builds](https://github.com/HZHSTV/folder-dit/actions/workflows/desktop.yml)，选择一次成功的 `main` 分支推送构建，下载适用于本机的产物。Arm 版 Windows 11 选择 `folder-dit-windows-arm64`，使用 Intel 或 AMD 处理器的 Windows 电脑选择 `folder-dit-windows-x86_64`。
 2. 解压下载文件，再解压其中的 ZIP。请保留随应用提供的库文件。Apple 芯片的 Mac 打开 **Folder DIT.app**（已签名并公证），Windows 打开 **folder.exe**（未签名）。
-3. 处理视频需单独安装 FFmpeg。在**设置 → FFmpeg 工具**中选择 `ffmpeg`，确保同一目录下还有 `ffprobe` 和 `ffplay`。三者分别负责视频处理、读取元数据和播放声音。也可以使用应用提供的安装脚本，脚本仅在手动启动后运行。
-4. 选择项目文件夹和代理位置。Folder DIT 会递归扫描可识别的素材，列出的文件仍可能因缺少解码支持而无法预览。切换**目录树**和**列表**可改变浏览顺序。
+3. **欢迎使用 Folder DIT** 指南会介绍工作区并检查 [FFmpeg 视频工具](#设置-ffmpeg)。可点击**跳过**继续使用。应用会在各项目、原生窗口和主机浏览器间记住你的选择。通过**设置 → 入门指南…**可重新打开指南。
+4. 选择项目文件夹和代理位置。Folder DIT 会递归扫描可识别的素材，原文件保留在原处。列出的文件仍可能因缺少解码支持而无法预览。切换**目录树**和**列表**可改变浏览顺序。
 5. 在**预览**页选择素材。拖动分隔条或通过**工作区**菜单切换布局。在**设置 → 偏好设置**中选择语言、外观和自动播放选项。macOS 原生窗口的菜单位于系统菜单栏。
 
-若启动时找不到媒体工具，可将 `FOLDER_FFMPEG`、`FOLDER_FFPROBE` 和 `FOLDER_FFPLAY` 设为各自的可执行文件完整路径，或在设置中重新选择工具所在目录。
-
 选择**文件 → 打开浏览器界面**可加入同一会话。关闭附属浏览器标签页后，原生会话继续运行。退出原生应用会结束会话。网页资源已内嵌，运行打包好的应用无需 Node.js 或独立数据库服务器。
+
+### 设置 FFmpeg
+
+仅主机需要安装 `ffmpeg`、`ffprobe` 和 `ffplay`，分别用于视频处理、读取元数据和播放声音。启动时若有工具未通过检查，可按提示操作或打开**设置 → FFmpeg 工具…**。只有你主动操作后，应用才会开始安装。
+
+| 系统 | 缺少包管理器时 | 安装 FFmpeg |
+| --- | --- | --- |
+| macOS | 安装 [Homebrew](https://brew.sh/) 或 [MacPorts](https://www.macports.org/install.php)，再点击**重新检测**。 | 点击**使用 Homebrew 安装**。使用 MacPorts 时，在“终端”运行 [`sudo port install ffmpeg`](https://ports.macports.org/port/ffmpeg/)，再点击**重新检测**。 |
+| Windows | [WinGet](https://learn.microsoft.com/zh-cn/windows/package-manager/winget/) 需要 Windows 10 1809（内部版本 17763）或更高版本。可运行 `winver` 查看版本。若版本过旧，请先[升级 Windows](https://www.microsoft.com/software-download/windows11)。然后安装或更新 [Microsoft 应用安装程序](https://apps.microsoft.com/detail/9nblggh4nns1)，再点击**重新检测**。 | 点击**使用 WinGet 安装**。ARM64 版应用会请求原生 ARM64 工具。 |
+| Linux | 使用发行版的软件包管理器。 | 安装包含上述三个工具的 FFmpeg 软件包，再点击**重新检测**。 |
+
+若显示**复制命令**，可点击后在“终端”或 PowerShell 中手动运行。也可从 [FFmpeg 官方下载页](https://ffmpeg.org/download.html) 选择合适的版本。macOS 和 Windows 的主机浏览器还可在**查看检测结果和其他安装方式**下下载可选脚本。安装后点击**重新检测**。
+
+若已安装，请点击**选择 ffmpeg…**，选择与 `ffprobe` 和 `ffplay` 位于同一目录的 `ffmpeg`（Windows 下为 `ffmpeg.exe`）。验证通过的位置可供所有项目使用。环境变量 `FOLDER_FFMPEG`、`FOLDER_FFPROBE` 和 `FOLDER_FFPLAY` 指定的路径优先。
+
+如果安装失败，可按提示点击**更新 Homebrew 并重试**或**刷新 WinGet 源并重试**。使用 MacPorts 时，先运行 `sudo port selfupdate`，再执行安装命令并点击**重新检测**。
+
+若问题仍未解决，请检查错误日志，删除用户名、路径等隐私信息，再点击**复制错误日志**，将日志提供给开发者。应用不会自动发送日志。
+
+若应用提示配置无法读取，请修复 `~/.folder/media-tools.json` 或检查 `FOLDER_MEDIA_TOOLS_CONFIG`，然后重新检测。应用会保留原文件。
 
 ## 分类和查找素材
 

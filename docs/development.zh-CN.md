@@ -10,7 +10,7 @@
 | --- | --- |
 | Node.js 和 npm | 用 `nvm install` 和 `nvm use` 选取 [.nvmrc](../.nvmrc) 指定的版本。[package.json](../package.json) 列出兼容版本，[.npmrc](../.npmrc) 在安装时校验。仅构建或测试网页资源时需要 Node.js。 |
 | 原生库 | 安装 CMake、C++ 编译器和 OpenSSL 3 开发文件。macOS 参见 [Homebrew 配置](../README.zh-CN.md#从源码构建)。Windows 使用与 x64 或 ARM64 目标匹配的 MSVC、Rust 和 OpenSSL。将 `OPENSSL_ROOT_DIR` 指向安装目录，`OPENSSL_DIR` 指向相应的导入库目录。发布版构建需使用 Windows SDK 着色器编译器 `fxc.exe`（`GPUI_FXC_PATH`）。参见 [Windows 配置脚本](../scripts/ci/prepare_windows_graph.ps1)。 |
-| 媒体工具 | 准备支持 H.264/AAC 的 `ffmpeg`、`ffprobe` 和 `ffplay`。分别优先使用 `FOLDER_FFMPEG`、`FOLDER_FFPROBE`、`FOLDER_FFPLAY` 指定的路径，再查找已保存的目录和 `PATH`。 |
+| 媒体工具 | 准备支持 H.264/AAC 的 `ffmpeg`、`ffprobe` 和 `ffplay`。分别优先使用 `FOLDER_FFMPEG`、`FOLDER_FFPROBE`、`FOLDER_FFPLAY` 指定的路径，再依次查找已保存的目录、`PATH` 和 Homebrew、MacPorts 或 WinGet 的常用安装位置。 |
 | 测试脚本 | 使用 Python 3.11 或更高版本。Windows 上用 `python`。原生界面检查需要图形桌面。 |
 
 [Cargo 配置](../.cargo/config.toml) 在本地编译锁定版本的 LadybugDB C++ 源码。首次构建可能需要几分钟。保留 `lbug` 的 dev/test 覆盖配置（`opt-level = 1`、`debug = false`），让 MSVC 下的 CMake 使用 Release，应用断言保持不变。兼容旧数据所需的 SQLite 已内置。
@@ -51,13 +51,15 @@ npm start
 
 | 脚本 | 覆盖范围 |
 | --- | --- |
-| [browser_smoke](../scripts/browser_smoke.py) | 内嵌资源、主机身份验证、请求限制和关闭 |
+| [browser_smoke](../scripts/browser_smoke.py) | 内嵌资源、主机身份验证、请求限制、重启后保留指南状态和关闭 |
 | [dimensions_smoke](../scripts/dimensions_smoke.py) | 旧版迁移、维度内快捷键和重开后的持久化 |
 | [filters_smoke](../scripts/filters_smoke.py) 和 [source_tape_smoke](../scripts/source_tape_smoke.py) | 搜索、过期请求、磁带索引、播放和原片保护 |
 | [host_failure_smoke](../scripts/host_failure_smoke.py) | 终止隔离的 IPC 子进程，检查错误处理和关闭 |
 | [collaboration_smoke](../scripts/collaboration_smoke.py) | 短暂开启私有 IPv4 共享，在同一主机上用两个客户端验证权限、过期编辑、撤销和持久化 |
 
 最后两个脚本在 macOS 和 Windows 图形桌面支持 `--native`。确认关闭附属浏览器不会停止原生宿主，后端失败会关闭监听端口。
+
+验证[首次启动设置](../README.zh-CN.md#设置-ffmpeg)时，使用全新的临时配置检查两种主机界面。确认跳过指南的选择会保留、可从设置重新打开指南、稍后返回的检测失败仍会提示，且访客收不到安装控件或诊断信息。使用[模拟安装器](../src/media_tools/installer.rs)验证失败、更新和取消，保留真实包管理器及安装环境不变。
 
 ## 远程检查
 

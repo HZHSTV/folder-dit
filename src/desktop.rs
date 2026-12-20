@@ -6,6 +6,7 @@ mod icons;
 mod menus;
 mod panels;
 mod search;
+mod setup;
 use search::SearchCompletionView;
 pub(crate) mod video_map;
 mod workspace;
@@ -34,6 +35,7 @@ enum Panel {
     Sharing,
     Confirm,
     Video,
+    Guide,
     Tools,
     Proxy,
     Organize,
@@ -68,6 +70,7 @@ struct Desktop {
     page_focus: [FocusHandle; 3],
     map_view: Option<Entity<video_map::VideoMapView>>,
     panel: Option<Panel>,
+    setup: setup::Setup,
     confirm: Option<(String, Value, Value)>,
     rule: Value,
     classification: classification::Classification,
@@ -281,6 +284,7 @@ impl Desktop {
             page_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             map_view: None,
             panel: None,
+            setup: setup::Setup::default(),
             confirm: None,
             rule: Value::Null,
             classification: classification::Classification::default(),
@@ -781,6 +785,12 @@ impl Desktop {
                 self.timeline_gesture = None;
                 self.scrub_seconds = None;
             }
+            if self.state()["mediaTools"]["installLog"]
+                != snapshot["state"]["mediaTools"]["installLog"]
+            {
+                self.setup
+                    .update_log(&snapshot["state"]["mediaTools"]["installLog"], window, cx);
+            }
             self.snapshot = snapshot;
             if generation_changed
                 && self.page == WorkspacePage::Map
@@ -842,7 +852,10 @@ impl Desktop {
                 self.rule = Value::Null;
                 self.editing_dimension = None;
                 self.set_value("dimension", "", window, cx);
-                self.panel = None;
+                // Global setup survives a rescan from a successful tool check.
+                if !matches!(self.panel, Some(Panel::Guide | Panel::Tools)) {
+                    self.panel = None;
+                }
                 self.filter_baseline = None;
                 self.pending_search = None;
             }
@@ -903,15 +916,24 @@ impl Desktop {
                 self.theme_mode = mode;
                 workspace::apply_theme(cx, self.ui_scale);
             }
-            if self.panel.is_none() && self.state()["proxyLocationNeeded"] == true {
-                self.panel = Some(Panel::Proxy);
-            }
             if !self.initialized && self.state().is_object() {
                 self.initialized = true;
                 self.update_placeholders(window, cx);
                 if self.state()["appearance"]["fullscreen"] == true && !window.is_fullscreen() {
                     window.toggle_fullscreen();
                 }
+            }
+        }
+        if self.initialized && !self.native_dialog_pending && self.menu.is_none() {
+            let state = &self.snapshot["state"];
+            if let Some(panel) = self.setup.prompt(state, self.panel) {
+                self.open_panel(panel, window, cx);
+            } else if changed
+                && self.panel.is_none()
+                && state["proxyLocationNeeded"] == true
+                && state["mediaTools"]["checking"] != true
+            {
+                self.panel = Some(Panel::Proxy);
             }
         }
         changed |= self.finish_classification(update.completed_label, window, cx);

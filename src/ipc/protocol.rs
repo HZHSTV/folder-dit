@@ -52,6 +52,10 @@ pub(super) enum Command {
         path: String,
     },
     CheckMediaTools,
+    InstallMediaTools {
+        retry: bool,
+    },
+    FinishOnboarding,
     MediaToolsLocation {
         path: String,
     },

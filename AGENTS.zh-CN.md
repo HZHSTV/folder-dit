@@ -99,7 +99,9 @@ Rust 包 `folder` 采用 MVC。视图负责渲染、纹理、控件状态和输�
 
 - [项目设置](src/preferences.rs)管理 `.dit-folder/config.json`。保留默认值 `autoplay=true`、`file_view=tree`、`playback_mode=clip` 和 `playback_speed=1.0`。无效值须报错并保留已有文件。允许倍速 0.25、0.5、0.75、1、1.25、1.5、2 和 4。只在缺少代理位置时提示，从项目根解析相对路径。`proxy.idle_render` 默认为 true。`proxy.idle_seconds` 限 5 到 3600 的整数，默认 15。即使关闭闲时准备，也可在 Enter 或失焦时通过 `idle_delay` 或 `set_idle_proxy_delay` 单次提交。
 - 分别保存 `video.decode` 和 `video.encode`。Windows 默认软件解码、macOS 默认硬件解码，编码均优先硬件。保留 D3D11VA、NVENC/QSV/AMF 和 VideoToolbox 路径。仅在缺少 `video` 时读取旧 `proxy.hardware_decode`。取消过期工作且保留位置和暂停状态。
-- `~/.folder/appearance.json` 中的[全局偏好](src/appearance.rs)同时保留外观、语言、全屏和 `preview_audio`。通过 Rust 跨会话保存，保留无关字段。自动模式实时跟随系统外观及支持的区域语言，回退到英语。可明确选择 `light`/`dark` 和 `zh-CN`/`en`。主机语言仅限所有者修改，校验对话框语言，访客语言仅本地生效。禁止替换翻译文件名、路径、标签或未知诊断。
+- `~/.folder/appearance.json` 中的[全局偏好](src/appearance.rs)同时保留外观、语言、全屏、`preview_audio` 和 `onboarding_complete`。通过 Rust 跨会话保存，保留无关字段。自动模式实时跟随系统外观及支持的区域语言，回退到英语。可明确选择 `light`/`dark` 和 `zh-CN`/`en`。主机语言仅限所有者修改，校验对话框语言，访客语言仅本地生效。禁止替换翻译文件名、路径、标签或未知诊断。
 - 主机音频默认静音且音量为 50。静音时也接受 0–100 整数。跨素材生效，不重置播放或使编辑失效。原生全屏仅启动时应用一次。浏览器全屏作用于文档根，启动时被拒绝可在用户操作时静默重试一次，尊重明确退出。
-- [媒体工具](src/media_tools.rs)检查和路径验证由工作线程执行。保留无效配置。内嵌安装脚本仅应用户要求运行，校验并复用已有工具，优先包管理器，保留发布方下载和缺少 Python 时的手工选择。
+- [GPUI](src/desktop/setup.rs) 与[主机浏览器](desktop/renderer/components/SetupDialog.tsx)共用首次启动指南。缺少 `onboarding_complete` 时默认为 false，通过 `finish_onboarding` 保存关闭指南的选择。设置中可重开指南，跳过后仍须提示检测失败。访客响应中不得包含指南状态、安装详情和日志。
+- 在[控制器工作线程](src/controller/media_tools.rs)执行[媒体工具检查](src/media_tools.rs)、[包管理器查找](src/media_tools/discovery.rs)、安装和路径验证。保留无效配置并提示修复。安装后重新检测三个工具。提供[分系统指引](README.zh-CN.md#设置-ffmpeg)，Windows 内部版本低于 17763 且缺少 WinGet 时先提示升级系统。
+- 每次 `install_media_tools` 请求都必须由主机所有者明确触发。仅使用[固定的 Homebrew 或 WinGet 命令](src/media_tools/installer.rs)，支持取消并限制时间和输出。MacPorts 提权操作仅在“终端”进行。失败后提供更新包管理器或刷新软件源的选项，仍失败时提供可在本地编辑并手动分享的错误日志。禁止上传日志。内嵌的可选脚本由用户手动运行，复用验证通过的工具，优先使用包管理器，再尝试发布方下载。保留无效配置和缺少 Python 时的手动选择。
 - 以 WCAG 2.2 AA 和适用的 WCAG2ICT 指南为目标。共用[配色值](desktop/shared/colors.json)和对比度测试。保留无障碍名称、可见焦点、制表顺序、模态隔离和焦点恢复。保留完整标签、可见快捷键、拖动替代按钮和键盘分隔条。布局限本地，窄屏时堆叠。保留预览、素材库、素材串、分类和默认折叠的元数据。分隔条支持方向键、Shift 和 Home/End。原生几何、虚拟化和文字同步缩放。保留浏览器缩放、页面滚动和 Shift+滚动平移地图。在[审计记录](docs/accessibility-audit.md)中注明限制。

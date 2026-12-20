@@ -133,7 +133,14 @@ pub(crate) struct SelectedProxyScope {
 }
 
 pub(crate) enum WorkerResult {
-    MediaTools(bool, Result<(), String>),
+    MediaTools {
+        refresh: bool,
+        invalid_config: bool,
+        result: Result<(), String>,
+        package_manager: Option<&'static str>,
+        windows_build: Option<u32>,
+        install_log: Option<String>,
+    },
     Scan(
         u64,
         PathBuf,

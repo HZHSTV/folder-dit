@@ -62,6 +62,10 @@ pub(super) fn redact_payload(value: &mut Value) {
         state.insert(name.into(), Value::Null);
     }
     state.insert("proxyLocationNeeded".into(), Value::Bool(false));
+    state.remove("onboardingComplete");
+    if let Some(tools) = state.get_mut("mediaTools").and_then(Value::as_object_mut) {
+        tools.retain(|key, _| matches!(key.as_str(), "checking" | "error" | "platform"));
+    }
     for name in ["appearance", "mediaTools", "preview"] {
         if let Some(error) = state.get_mut(name).and_then(|value| value.get_mut("error")) {
             hide_details(error);
@@ -95,7 +99,8 @@ mod tests {
                 "organizePlan":[{"source":format!("{root}/original.mp4"),"destination":"/outside/private.mp4"}],
                 "organizationReport":"Failure at /outside/private.mp4",
                 "appearance":{"mode":"auto","error":format!("{root}/appearance.json")},
-                "mediaTools":{"checking":false,"error":"C:\\private-tools\\ffmpeg.exe failed"},
+                "onboardingComplete":false,
+                "mediaTools":{"checking":false,"error":"C:\\private-tools\\ffmpeg.exe failed","packageManager":"brew","installCommand":"brew install ffmpeg","installStatus":"support","installLog":"private host diagnostics"},
                 "preview":{"seconds":2,"error":format!("{root}/original.mp4 failed")},
                 "items":[{"index":0,"path":"category/original.mp4","name":"original.mp4","displayLabel":"Literal label","error":format!("{root}/original.mp4 failed")}],
                 "rules":[{"name":"Literal tag"}],"filters":{"query":"literal search"}
@@ -105,6 +110,11 @@ mod tests {
             assert_eq!(guest["stateRevision"], 42);
             assert_eq!(owner["state"]["projectRoot"], root);
             assert_eq!(guest["state"]["projectRoot"], "Footage");
+            assert!(guest["state"].get("onboardingComplete").is_none());
+            assert_eq!(
+                guest["state"]["mediaTools"],
+                json!({"checking":false, "error":HOST_DETAILS})
+            );
             assert!(!guest.to_string().contains("private"));
             assert_eq!(guest["state"]["tagError"], HOST_DETAILS);
             assert!(guest["state"]["configError"].is_null());

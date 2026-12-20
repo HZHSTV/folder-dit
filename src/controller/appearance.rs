@@ -8,6 +8,7 @@ impl Controller {
         self.model.appearance_mode = AppearanceMode::Auto;
         self.model.language = Language::default();
         self.model.fullscreen = false;
+        self.model.onboarding_complete = false;
         self.model.preview_audio = PreviewAudio::default();
         self.model.appearance_path = None;
         let result = path.and_then(|path| {
@@ -19,11 +20,30 @@ impl Controller {
                 self.model.appearance_mode = config.mode;
                 self.model.language = config.language;
                 self.model.fullscreen = config.fullscreen;
+                self.model.onboarding_complete = config.onboarding_complete;
                 self.model.preview_audio = config.preview_audio;
                 self.model.appearance_error = None;
             }
             Err(error) => self.model.appearance_error = Some(error),
         }
+    }
+
+    pub(crate) fn finish_onboarding(&mut self) -> Result<(), String> {
+        let result = self
+            .model
+            .appearance_path
+            .as_deref()
+            .ok_or_else(|| {
+                self.model
+                    .appearance_error
+                    .clone()
+                    .unwrap_or_else(|| "外观配置尚未初始化".into())
+            })
+            .and_then(appearance::finish_onboarding);
+        self.model.appearance_error = result.as_ref().err().cloned();
+        result?;
+        self.model.onboarding_complete = true;
+        Ok(())
     }
 
     pub(crate) fn set_appearance(&mut self, mode: AppearanceMode) -> Result<(), String> {

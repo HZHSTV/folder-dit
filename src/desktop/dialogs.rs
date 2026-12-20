@@ -4,11 +4,11 @@ fn dialog_body() -> Div {
     div().v_flex().min_w_0().p_2().gap_4()
 }
 
-fn dialog_row() -> Div {
+pub(super) fn dialog_row() -> Div {
     div().h_flex().items_center().flex_wrap().py_1().gap_3()
 }
 
-fn dialog_action(id: impl Into<ElementId>) -> Button {
+pub(super) fn dialog_action(id: impl Into<ElementId>) -> Button {
     Button::new(id).min_h(rems(36. / 16.)).px_4()
 }
 
@@ -51,6 +51,7 @@ impl Desktop {
             Some(Panel::Layout) => self.t("Panel sizes", "面板大小"),
             Some(Panel::Sharing) => self.t("Local-network collaboration", "局域网协作"),
             Some(Panel::Video) => self.t("Video processing", "视频处理"),
+            Some(Panel::Guide) => self.t("Welcome to Folder DIT", "欢迎使用 Folder DIT"),
             Some(Panel::Tools) => self.t("FFmpeg video tools", "FFmpeg 视频工具"),
             Some(Panel::Proxy) => self.t("Proxy location", "代理位置"),
             Some(Panel::Organize) => {
@@ -63,7 +64,7 @@ impl Desktop {
             Some(Panel::Layout) => self.layout_controls(window, cx).into_any_element(),
             Some(Panel::Sharing) => self.sharing(cx).into_any_element(),
             Some(Panel::Video) => self.video_settings(cx).into_any_element(),
-            Some(Panel::Tools) => self.tools(cx).into_any_element(),
+            Some(Panel::Guide | Panel::Tools) => self.setup_content(cx).into_any_element(),
             Some(Panel::Proxy) => self.proxy(cx).into_any_element(),
             Some(Panel::Organize) => self.organization(cx).into_any_element(),
             _ => self.confirmation(cx).into_any_element(),
@@ -89,10 +90,10 @@ impl Desktop {
                     .occlude()
                     .v_flex()
                     .w(rems(
-                        if matches!(self.panel, Some(Panel::Organize)) {
-                            900. / 16.
-                        } else {
-                            560. / 16.
+                        match self.panel {
+                            Some(Panel::Organize) => 900. / 16.,
+                            Some(Panel::Guide | Panel::Tools) => 620. / 16.,
+                            _ => 560. / 16.,
                         },
                     ))
                     .max_w(relative(0.95))
@@ -151,12 +152,16 @@ impl Desktop {
                         }).child(
                             dialog_action("done-dialog")
                                 .min_w(rems(80. / 16.))
-                                .label(self.t("Done", "完成"))
+                                .label(if self.panel == Some(Panel::Guide) && self.state()["onboardingComplete"] == false {
+                                    self.t("Skip", "跳过")
+                                } else {
+                                    self.t("Done", "完成")
+                                })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.close_panel();
                                     cx.notify();
                                 })),
-                        ),
+                        ).when(self.panel == Some(Panel::Guide), |footer| footer.child(self.guide_start(cx))),
                     ),
             )
     }
@@ -172,6 +177,7 @@ impl Desktop {
             .filter(|(action, _)| *action != "preferences")
         {
             let enabled = match action {
+                "guide" => self.state()["organizing"] != true,
                 "tools" => self.state()["exporting"] != true && self.state()["organizing"] != true,
                 "video" => {
                     project_ready
@@ -367,34 +373,6 @@ impl Desktop {
         }
         content
     }
-    fn tools(&self, cx: &Context<Self>) -> impl IntoElement {
-        dialog_body()
-            .child(self.t(
-                "Video preview, export and audio playback require FFmpeg, ffprobe and ffplay.",
-                "视频预览、导出和音频播放需要 FFmpeg、ffprobe 与 ffplay。",
-            ))
-            .child(
-                self.state()["mediaTools"]["error"]
-                    .as_str()
-                    .unwrap_or(self.t("Video tools are ready.", "视频工具已就绪。"))
-                    .to_owned(),
-            )
-            .child(
-                dialog_row()
-                    .child(self.dialog_file_button(
-                        "tools",
-                        self.t("Choose ffmpeg…", "选择 ffmpeg…"),
-                        "chooseMediaTools",
-                        cx,
-                    ))
-                    .child(self.dialog_command_button(
-                        "check-tools",
-                        self.t("Recheck", "重新检测"),
-                        json!({"type":"check_media_tools"}),
-                        cx,
-                    )),
-            )
-    }
     fn proxy(&self, cx: &Context<Self>) -> impl IntoElement {
         dialog_body()
             .child(self.t(
@@ -493,6 +471,16 @@ impl Desktop {
             )
     }
     pub(super) fn close_panel(&mut self) {
+        if matches!(self.panel, Some(Panel::Guide | Panel::Tools)) {
+            if self.panel == Some(Panel::Guide) && self.state()["onboardingComplete"] == false {
+                self.send(json!({"type":"finish_onboarding"}));
+            }
+            self.setup.dismiss();
+            self.panel = (self.state()["proxyLocationNeeded"] == true
+                && self.state()["mediaTools"]["checking"] != true)
+                .then_some(Panel::Proxy);
+            return;
+        }
         if self.panel == Some(Panel::Organize) {
             self.send(json!({"type":"close_organization"}));
         }
